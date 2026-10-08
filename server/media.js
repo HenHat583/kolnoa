@@ -1,0 +1,128 @@
+// ffprobe / ffmpeg powered media helpers: probe, live transcode/remux to fragmented MP4, subtitles, OpenSubtitles hash, HTTP proxy.
+import { spawn } from 'node:child_process';
+import { Readable } from 'node:stream';
+import { decode, parse, osHash } from './subs.js';
+
+const TEXT_SUBS = new Set(['subrip', 'srt', 'ass', 'ssa', 'webvtt', 'mov_text', 'text']);
+
+export function assertHttp(url) {
+  const u = new URL(url); // throws on garbage
+  if (u.protocol !== 'http:' && u.protocol !== 'https:') throw Object.assign(new Error('only http(s) urls'), { status: 400 });
+  return url;
+}
+
+const ffHeaders = (h) => (h && Object.keys(h).length ? ['-headers', Object.entries(h).map(([k, v]) => `${k}: ${v}\r\n`).join('')] : []);
+// Keep ffmpeg from following a playlist/redirect onto file: or other local protocols.
+const SAFE = ['-protocol_whitelist', 'http,https,tcp,tls,crypto'];
+
+function run(cmd, args, timeoutMs = 120000) {
+  return new Promise((resolve, reject) => {
+    const p = spawn(cmd, args, { windowsHide: true });
+    const out = [], err = [];
+    p.stdout.on('data', (d) => out.push(d));
+    p.stderr.on('data', (d) => err.push(d));
+    const t = setTimeout(() => p.kill(), timeoutMs);
+    p.on('error', reject);
+    p.on('close', (code) => {
+      clearTimeout(t);
+      code === 0 ? resolve(Buffer.concat(out)) : reject(new Error(Buffer.concat(err).toString().trim().split('\n').pop() || `${cmd} exited ${code}`));
+    });
+  });
+}
+
+const cache = (fn, max = 200) => {
+  const m = new Map();
+  return (key, ...args) => {
+    if (!m.has(key)) {
+      if (m.size >= max) m.delete(m.keys().next().value);
+      const p = fn(key, ...args);
+      p.catch(() => m.delete(key));
+      m.set(key, p);
+    }
+    return m.get(key);
+  };
+};
+
+export const probe = cache(async (url, headers) => {
+  const raw = JSON.parse((await run('ffprobe', ['-v', 'error', ...SAFE, ...ffHeaders(headers), '-print_format', 'json', '-show_format', '-show_streams', '-i', url], 60000)).toString());
+  const tag = (s, k) => s.tags?.[k] || s.tags?.[k.toUpperCase()] || '';
+  const v = raw.streams.find((s) => s.codec_type === 'video' && !s.disposition?.attached_pic);
+  return {
+    duration: +raw.format?.duration || 0,
+    format: raw.format?.format_name || '',
+    video: v && { codec: v.codec_name, profile: v.profile, pixFmt: v.pix_fmt, width: v.width, height: v.height, hdr: /smpte2084|arib-std-b67/.test(v.color_transfer || '') },
+    audio: raw.streams.filter((s) => s.codec_type === 'audio').map((s) => ({
+      index: s.index, codec: s.codec_name, channels: s.channels, lang: tag(s, 'language'), title: tag(s, 'title'), default: !!s.disposition?.default,
+    })),
+    subs: raw.streams.filter((s) => s.codec_type === 'subtitle').map((s) => ({
+      index: s.index, codec: s.codec_name, lang: tag(s, 'language'), title: tag(s, 'title'), forced: !!s.disposition?.forced, text: TEXT_SUBS.has(s.codec_name),
+    })),
+  };
+});
+
+let nvenc;
+const encoderFor = async (pref) => {
+  if (pref === 'libx264') return 'libx264';
+  if (pref === 'nvenc') return 'h264_nvenc';
+  nvenc ??= run('ffmpeg', ['-hide_banner', '-f', 'lavfi', '-i', 'color=black:s=256x256:d=0.2', '-c:v', 'h264_nvenc', '-f', 'null', '-'], 20000).then(() => true, () => false);
+  return (await nvenc) ? 'h264_nvenc' : 'libx264';
+};
+
+// GET /transcode?url&t&audio&v=copy|enc&a=copy|enc&h={headers}
+export async function transcode(req, res, q, settings) {
+  const url = assertHttp(q.get('url'));
+  const headers = q.get('h') ? JSON.parse(q.get('h')) : null;
+  const t = Math.max(0, +q.get('t') || 0);
+  const audio = q.get('audio');
+  const venc = q.get('v') === 'enc' ? await encoderFor(settings.encoder) : 'copy';
+  const vargs = venc === 'copy' ? ['-c:v', 'copy']
+    : venc === 'h264_nvenc' ? ['-c:v', 'h264_nvenc', '-preset', 'p4', '-rc', 'vbr', '-cq', '23', '-b:v', '0', '-profile:v', 'high', '-g', '48', '-vf', 'format=yuv420p']
+    : ['-c:v', 'libx264', '-preset', 'veryfast', '-crf', '21', '-profile:v', 'high', '-g', '48', '-pix_fmt', 'yuv420p'];
+  const aargs = q.get('a') === 'copy' ? ['-c:a', 'copy'] : ['-c:a', 'aac', '-ac', '2', '-b:a', '192k'];
+  // ponytail: input seek snaps to the previous keyframe in copy mode, so the clock can lead by a few seconds; HLS segments would fix it.
+  const args = ['-hide_banner', '-loglevel', 'error', ...SAFE, ...ffHeaders(headers), ...(t ? ['-ss', String(t)] : []), '-i', url,
+    '-map', '0:v:0', '-map', audio ? `0:${+audio}` : '0:a:0?', '-sn', '-dn', '-map_chapters', '-1',
+    ...vargs, ...aargs, '-f', 'mp4', '-movflags', 'frag_keyframe+empty_moov+default_base_moof', 'pipe:1'];
+  const ff = spawn('ffmpeg', args, { windowsHide: true });
+  let err = '';
+  ff.stderr.on('data', (d) => { err = (err + d).slice(-2000); });
+  ff.on('close', (code) => { if (code && !res.destroyed) console.warn('ffmpeg', code, err.trim()); });
+  res.writeHead(200, { 'Content-Type': 'video/mp4', 'Cache-Control': 'no-store', 'Access-Control-Allow-Origin': '*' });
+  ff.stdout.pipe(res);
+  res.once('close', () => ff.kill('SIGKILL'));
+}
+
+export const subtitles = cache(async (url, lang) => {
+  const r = await fetch(assertHttp(url), { redirect: 'follow' });
+  if (!r.ok) throw new Error(`subtitle fetch ${r.status}`);
+  return parse(decode(Buffer.from(await r.arrayBuffer()), lang));
+});
+
+export const embeddedSubtitles = cache(async (key, url, index, headers) =>
+  parse((await run('ffmpeg', ['-hide_banner', '-loglevel', 'error', ...SAFE, ...ffHeaders(headers), '-i', assertHttp(url), '-map', `0:${+index}`, '-f', 'srt', 'pipe:1'], 300000)).toString('utf8')));
+
+export const videoHash = cache(async (url, headers) => {
+  const chunk = async (range) => {
+    const r = await fetch(assertHttp(url), { headers: { ...headers, Range: range } });
+    if (r.status !== 206) throw new Error('range requests unsupported');
+    return { buf: Buffer.from(await r.arrayBuffer()), total: +r.headers.get('content-range').split('/')[1] };
+  };
+  const head = await chunk('bytes=0-65535');
+  const tail = await chunk(`bytes=${Math.max(0, head.total - 65536)}-${head.total - 1}`);
+  return { hash: osHash(head.total, head.buf, tail.buf), size: head.total };
+});
+
+// GET /proxy?url&h={headers} — for streams that need request headers or lack CORS.
+export async function proxy(req, res, q) {
+  const url = assertHttp(q.get('url'));
+  const ac = new AbortController();
+  res.once('close', () => ac.abort());
+  const headers = { ...(q.get('h') ? JSON.parse(q.get('h')) : {}) };
+  if (req.headers.range) headers.Range = req.headers.range;
+  const r = await fetch(url, { headers, signal: ac.signal, redirect: 'follow' });
+  const out = { 'Access-Control-Allow-Origin': '*' };
+  for (const k of ['content-type', 'content-length', 'content-range', 'accept-ranges']) if (r.headers.get(k)) out[k] = r.headers.get(k);
+  res.writeHead(r.status, out);
+  if (req.method === 'HEAD' || !r.body) return res.end();
+  Readable.fromWeb(r.body).on('error', () => res.destroy()).pipe(res);
+}
