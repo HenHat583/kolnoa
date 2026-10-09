@@ -1,6 +1,17 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { parseM3U } from './iptv.js';
+import { parseM3U, fillCatchup } from './iptv.js';
+
+test('catch-up template placeholders', () => {
+  const s = Date.UTC(2026, 9, 9, 18, 30), e = s + 3600e3, now = s + 7200e3;
+  assert.equal(fillCatchup('?utc={utc}&lutc={lutc}&dur={duration}&t=${start}&day={Y}-{m}-{d}T{H}:{M}&x={unknown}&fmt={utc:Y-m-d}', s, e, now),
+    `?utc=${s / 1000}&lutc=${now / 1000}&dur=3600&t=${s / 1000}&day=2026-10-09T18:30&x={unknown}&fmt=${s / 1000}`);
+});
+
+test('m3u catch-up header attributes', () => {
+  const { header, entries } = parseM3U('#EXTM3U max-conn="2" url-tvg="http://e/x.xml" catchup-type="shift"\n#EXTINF:0 group-title="Israel" tvg-id="k" tvg-rec="7" catchup-days="7",9 Канал HD\n#EXTGRP:I\nhttp://s/1.m3u8');
+  assert.deepEqual([header['max-conn'], header['catchup-type'], entries[0]['catchup-days'], entries[0].name, entries[0]['group-title']], ['2', 'shift', '7', '9 Канал HD', 'Israel']);
+});
 import { xmltvTime, parseChunk, forChannel, resolveId, clear } from './epg.js';
 
 test('m3u parse', () => {

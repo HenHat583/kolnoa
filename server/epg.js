@@ -22,7 +22,8 @@ export function xmltvTime(s) {
   return { ms: Date.UTC(+m[1], +m[2] - 1, +m[3], +m[4], +m[5], +(m[6] || 0)) - off * 60000, wall: `${m[1]}-${m[2]}-${m[3]}:${m[4]}-${m[5]}` };
 }
 
-export function parseChunk(buf, now = Date.now(), { programmes, byName, names } = cur) {
+// keep (optional): { ids: Set, names: Set<norm(name)> } — programmes of other channels are skipped to save memory.
+export function parseChunk(buf, now = Date.now(), { programmes, byName, names, keep } = cur) {
   const re = /<channel\b([^>]*)>([\s\S]*?)<\/channel>|<programme\b([^>]*)>([\s\S]*?)<\/programme>/g;
   let m, last = 0;
   while ((m = re.exec(buf))) {
@@ -33,12 +34,14 @@ export function parseChunk(buf, now = Date.now(), { programmes, byName, names } 
         const n = unxml(d[1]).trim();
         byName.set(norm(n), id);
         if (!names.has(id)) names.set(id, n);
+        if (keep?.names.has(norm(n))) keep.ids.add(id);
       }
       continue;
     }
     const s = xmltvTime(attr(m[3], 'start')), e = xmltvTime(attr(m[3], 'stop'));
     if (!s || !e || e.ms < now - PAST_MS || s.ms > now + FUTURE_MS) continue;
     const ch = unxml(attr(m[3], 'channel') || '');
+    if (keep && !keep.ids.has(ch)) continue;
     let list = programmes.get(ch);
     if (!list) programmes.set(ch, (list = []));
     list.push({ s: s.ms, e: e.ms, t: child(m[4], 'title'), d: child(m[4], 'desc'), w: s.wall });
@@ -62,8 +65,8 @@ async function load(url, headers, t) {
 }
 
 // Builds a new guide from every [url, headers] and swaps it in only when done.
-export async function loadAll(list, onError) {
-  const t = fresh();
+export async function loadAll(list, onError, keep) {
+  const t = { ...fresh(), keep };
   for (const [url, headers] of list) {
     try { await load(url, headers, t); } catch (e) { onError?.(url, e); }
   }

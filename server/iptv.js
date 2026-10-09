@@ -48,7 +48,7 @@ const kindOf = (e) => (/\/series\//.test(e.url) || (EP.test(e.name) && /\.(mp4|m
 
 function fromM3U(src, text) {
   const { header, entries } = parseM3U(text);
-  const out = { channels: [], movies: [], series: [], epgUrl: header['url-tvg'] || header['x-tvg-url'] || '' };
+  const out = { channels: [], movies: [], series: [], epgUrl: (header['url-tvg'] || header['x-tvg-url'] || '').split(',')[0].trim(), maxConn: +header['max-conn'] || null };
   const seen = new Set(), shows = new Map();
   for (const e of entries) {
     const group = e['group-title'] || 'Uncategorized';
@@ -57,8 +57,13 @@ function fromM3U(src, text) {
     while (seen.has(key)) key = h10(key + e.url);
     seen.add(key);
     if (kind === 'live') {
+      // Catch-up (M3U conventions): catchup[-type] = shift | append | default | flussonic | xc, catchup-source = template, catchup-days / tvg-rec = days.
+      const type = (e.catchup || e['catchup-type'] || header.catchup || header['catchup-type'] || '').toLowerCase();
+      const source = e['catchup-source'] || header['catchup-source'] || '';
+      const days = +(e['catchup-days'] || e['tvg-rec'] || header['catchup-days'] || 0);
       out.channels.push({ id: `${src.id}:${key}`, name: e['tvg-name'] && !e.name ? e['tvg-name'] : e.name, logo: e['tvg-logo'] || '', group,
-        num: +e['tvg-chno'] || 0, epgId: e['tvg-id'] || '', url: e.url, ua: e.ua || e['http-user-agent'], referer: e.referer || e['http-referrer'], archive: 0 });
+        num: +e['tvg-chno'] || 0, epgId: e['tvg-id'] || '', url: e.url, ua: e.ua || e['http-user-agent'], referer: e.referer || e['http-referrer'],
+        archive: type || source ? days || 1 : 0, catchup: type || source ? { type: type || 'default', source } : null });
     } else if (kind === 'movie') {
       out.movies.push({ key, name: e.name, poster: e['tvg-logo'] || '', group, url: e.url });
     } else {
@@ -123,7 +128,7 @@ export async function refresh(src) {
   content.set(src.id, c);
   fs.mkdirSync(DIR, { recursive: true });
   fs.writeFileSync(cacheFile(src.id), JSON.stringify(c));
-  Object.assign(src, { updatedAt: c.updatedAt, counts: { channels: c.channels.length, movies: c.movies.length, series: c.series.length }, error: null, expires: c.expires || null });
+  Object.assign(src, { updatedAt: c.updatedAt, counts: { channels: c.channels.length, movies: c.movies.length, series: c.series.length }, error: null, expires: c.expires || null, maxConn: c.maxConn || null });
   store.save();
   return c;
 }
@@ -165,7 +170,9 @@ export async function reloadEpg() {
   try {
     const list = sources().filter((s) => s.enabled && (s.epgUrl || content.get(s.id)?.epgUrl))
       .map((s) => [s.epgUrl || content.get(s.id).epgUrl, { 'User-Agent': uaOf(s) }]);
-    await epg.loadAll(list, (url, e) => console.warn('EPG', e.message));
+    const chans = enabled().flatMap((s) => content.get(s.id).channels);
+    const keep = { ids: new Set([...chans.map((c) => c.epgId).filter(Boolean), ...Object.values(store.get().iptv.epgMap || {})]), names: new Set(chans.map((c) => epg.norm(c.name))) };
+    await epg.loadAll(list, (url, e) => console.warn('EPG', e.message), keep);
   } finally { epgBusy = false; }
 }
 export const epgStatus = () => ({ loading: epgBusy, ...epg.stats() });
@@ -189,7 +196,7 @@ const all = (kind) => enabled().flatMap((s) => content.get(s.id)[kind].map((x) =
 
 export const channels = () => {
   const map = store.get().iptv.epgMap || {};
-  return all('channels').map(({ url, ua, referer, ...c }) => ({ ...c, epgId: map[c.id] || c.epgId, epgMapped: !!map[c.id] })); // stream URLs stay server-side
+  return all('channels').map(({ url, ua, referer, catchup, ...c }) => ({ ...c, epgId: map[c.id] || c.epgId, epgMapped: !!map[c.id] })); // stream URLs stay server-side
 };
 export const epgChannels = () => epg.channelList();
 export function setEpgMap(patch) {
@@ -197,6 +204,7 @@ export function setEpgMap(patch) {
   s.iptv.epgMap = { ...s.iptv.epgMap };
   for (const [ch, id] of Object.entries(patch)) id ? (s.iptv.epgMap[ch] = id) : delete s.iptv.epgMap[ch];
   store.save();
+  reloadEpg(); // a manually matched guide channel may not have been kept
 }
 export function channelById(id) {
   const src = sourceById(id.split(':')[0]);
@@ -214,12 +222,44 @@ export function guide(ids, from, to) {
   return out;
 }
 
-// Xtream catch-up: /timeshift/{user}/{pass}/{minutes}/{YYYY-MM-DD:HH-MM}/{stream}.ts
-export function catchupUrl(id, startWall, minutes) {
+const pad = (n) => String(n).padStart(2, '0');
+// Fill catch-up template placeholders: {utc} {start} {utcend} {end} {lutc} {now} {timestamp} {duration} {offset} {Y} {m} {d} {H} {M} {S} (also ${...}).
+export function fillCatchup(tpl, startMs, endMs, now = Date.now()) {
+  const d = new Date(startMs), sec = (ms) => Math.floor(ms / 1000);
+  const v = {
+    utc: sec(startMs), start: sec(startMs), utcend: sec(endMs), end: sec(endMs), lutc: sec(now), now: sec(now), timestamp: sec(now),
+    duration: sec(endMs - startMs), offset: sec(now - startMs),
+    Y: d.getUTCFullYear(), m: pad(d.getUTCMonth() + 1), d: pad(d.getUTCDate()), H: pad(d.getUTCHours()), M: pad(d.getUTCMinutes()), S: pad(d.getUTCSeconds()),
+  };
+  return tpl.replace(/\$?\{(\w+)(?::[^}]*)?\}/g, (m, k) => (k in v ? String(v[k]) : m));
+}
+
+// Catch-up URL for a past programme. Xtream: /timeshift/{user}/{pass}/{minutes}/{YYYY-MM-DD:HH-MM}/{stream}.ts; M3U: per catchup type.
+export function catchupUrl(id, { start, end, wall }) {
   const ch = channelById(id);
-  if (!ch?.archive || ch.src.type !== 'xtream') throw Object.assign(new Error('catch-up not available for this channel'), { status: 400 });
-  if (!/^\d{4}-\d\d-\d\d:\d\d-\d\d$/.test(startWall)) throw Object.assign(new Error('bad start'), { status: 400 });
-  return { url: `${xtBase(ch.src)}/timeshift/${enc(ch.src.username)}/${enc(ch.src.password)}/${Math.max(1, Math.round(minutes))}/${startWall}/${ch.sid}.ts`, ua: ch.ua };
+  const fail = (msg) => { throw Object.assign(new Error(msg), { status: 400 }); };
+  if (!ch?.archive) fail('catch-up not available for this channel');
+  if (!(start > 0 && end > start)) fail('bad programme time');
+  const minutes = Math.max(1, Math.round((end - start) / 60000));
+  if (ch.src.type === 'xtream') {
+    if (!/^\d{4}-\d\d-\d\d:\d\d-\d\d$/.test(wall || '')) fail('bad start');
+    return { url: `${xtBase(ch.src)}/timeshift/${enc(ch.src.username)}/${enc(ch.src.password)}/${minutes}/${wall}/${ch.sid}.ts`, ua: ch.ua };
+  }
+  const { type, source } = ch.catchup;
+  const join = (u, q) => u + (u.includes('?') ? '&' : '?') + q;
+  let url;
+  if (type === 'shift' || (type === 'append' && !source)) url = join(ch.url, fillCatchup('utc={utc}&lutc={lutc}', start, end));
+  else if (type === 'append') url = ch.url + fillCatchup(source, start, end);
+  else if (type === 'flussonic' || type === 'flussonic-hls' || type === 'fs') {
+    const dur = Math.round((end - start) / 1000), st = Math.floor(start / 1000);
+    url = /\.m3u8(\?|$)/.test(ch.url) ? ch.url.replace(/\/[^/]*\.m3u8/, `/index-${st}-${dur}.m3u8`) : ch.url.replace(/\/[^/]*$/, `/timeshift_abs-${st}.ts`);
+  } else if (type === 'xc') {
+    const m = ch.url.match(/^(https?:\/\/[^/]+)\/(?:live\/)?([^/]+)\/([^/]+)\/(\d+)/);
+    if (!m || !/^\d{4}-\d\d-\d\d:\d\d-\d\d$/.test(wall || '')) fail('unrecognised Xtream-style stream URL');
+    url = `${m[1]}/timeshift/${m[2]}/${m[3]}/${minutes}/${wall}/${m[4]}.ts`;
+  } else if (source) url = fillCatchup(source, start, end);
+  else fail(`unsupported catch-up type "${type}"`);
+  return { url, ua: ch.ua, headers: ch.headers };
 }
 
 // ---------- built-in Stremio addon

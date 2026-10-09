@@ -5,6 +5,7 @@ import { useStore, saveTv, req, currentProfile } from '../lib/store.js';
 import { useRoute, go, href } from '../lib/router.js';
 import { organize, move, ALL, FAV, RECENT } from '../lib/tv.js';
 import { playStream } from './Detail.jsx';
+import { AddSourceForm } from './Settings.jsx';
 
 // ---------- data hooks
 let channelCache = { key: null, p: null };
@@ -41,9 +42,9 @@ const hm = (ms) => new Date(ms).toLocaleTimeString([], { hour: '2-digit', minute
 const groupLabel = (g) => (g === ALL ? 'All channels' : g === FAV ? '★ Favorites' : g === RECENT ? 'Recently watched' : g);
 
 async function playCatchup(ch, p) {
-  const r = await req('GET', `/api/iptv/catchup?ch=${encodeURIComponent(ch.id)}&start=${encodeURIComponent(p.w)}&minutes=${Math.ceil((p.e - p.s) / 60000)}`);
+  const r = await req('GET', `/api/iptv/catchup?ch=${encodeURIComponent(ch.id)}&start=${p.s}&end=${p.e}&wall=${encodeURIComponent(p.w)}`);
   playStream({
-    stream: { url: r.url, name: ch.name, title: `${p.t} · ${hm(p.s)}`, behaviorHints: { notWebReady: true, proxyHeaders: { request: { 'User-Agent': r.ua } } } },
+    stream: { url: r.url, name: ch.name, title: `${p.t} · ${hm(p.s)}`, behaviorHints: { notWebReady: true, proxyHeaders: { request: { 'User-Agent': r.ua, ...r.headers } } } },
     type: 'tv', id: `iptv:c:${ch.id}`, videoId: `iptv:c:${ch.id}`,
   });
 }
@@ -68,7 +69,13 @@ export default function LiveTV() {
   const list = org.lists[g] || [];
 
   if (!sources.length) {
-    return <div className="page"><Empty icon="film" title="No IPTV playlist yet">Add an M3U playlist or Xtream Codes account in <a href="#/settings">Settings → IPTV</a>.</Empty></div>;
+    return (
+      <div className="page tv-setup">
+        <h1 className="page-title">Set up Live TV</h1>
+        <p className="muted">Paste the playlist link your IPTV provider gave you (M3U / m3u8), or sign in with Xtream Codes details. Channels, the TV guide and catch-up are read from it automatically.</p>
+        <AddSourceForm />
+      </div>
+    );
   }
   if (!channels) return <div className="page"><Spinner label="Loading channels…" /></div>;
   if (parts[1] === 'watch') return <Watch org={org} list={list.length ? list : org.lists[ALL]} chId={query.get('ch')} g={g} tv={tv} />;
@@ -113,6 +120,7 @@ function Browse({ org, list, g, tv, edit, setEdit, selId }) {
       <div className="tv-toolbar">
         <h1>Live TV</h1>
         <a className="btn" href={href(['tv', 'guide'], { g })}><Icon name="calendar" size={16} />TV guide</a>
+        <a className="btn" href="#/settings"><Icon name="plus" size={16} />Playlists</a>
         <button className={'btn' + (edit ? ' active' : '')} onClick={() => setEdit(!edit)}><Icon name={edit ? 'check' : 'gear'} size={16} />{edit ? 'Done' : 'Customize'}</button>
         {edit && <span className="muted small">Drag rows or use the arrows. Hidden items are dimmed. Changes apply to this profile.</span>}
         {edit && g !== ALL && g !== RECENT && g !== FAV && (

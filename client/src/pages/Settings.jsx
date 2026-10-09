@@ -105,24 +105,57 @@ function Account() {
   );
 }
 
-const EMPTY_SRC = { type: 'xtream', name: '', url: '', server: '', username: '', password: '', epgUrl: '', userAgent: '' };
+const EMPTY_SRC = { type: 'm3u', name: '', url: '', server: '', username: '', password: '', epgUrl: '', userAgent: '' };
+const withScheme = (u) => (u && !/^[a-z][\w+.-]*:\/\//i.test(u.trim()) ? 'http://' + u.trim() : u.trim());
+
+export function AddSourceForm({ onDone }) {
+  const [f, setF] = useState(EMPTY_SRC);
+  const [file, setFile] = useState(null);
+  const [st, run] = useAction();
+  const field = (k, props = {}) => <input value={f[k]} onChange={(e) => setF({ ...f, [k]: e.target.value })} aria-label={props.placeholder} {...props} />;
+  const submit = (e) => {
+    e.preventDefault();
+    run(async () => {
+      const url = withScheme(f.url), server = withScheme(f.server);
+      const host = (() => { try { return new URL(url || server).hostname.replace(/^www\./, ''); } catch { return ''; } })();
+      await addSource({ ...f, url, server, epgUrl: withScheme(f.epgUrl), name: f.name.trim() || host || 'My IPTV', ...(f.type === 'file' ? { file: await file.text() } : {}) });
+      setF(EMPTY_SRC); setFile(null); onDone?.();
+    }, 'Playlist added — open Live TV.');
+  };
+  return (
+    <form className="source-form" onSubmit={submit}>
+      <div className="tabs">
+        {[['m3u', 'Playlist link (M3U)'], ['xtream', 'Xtream Codes'], ['file', 'M3U file']].map(([k, l]) => (
+          <button type="button" key={k} className={'tab' + (f.type === k ? ' on' : '')} onClick={() => setF({ ...f, type: k })}>{l}</button>
+        ))}
+      </div>
+      {f.type === 'm3u' && field('url', { placeholder: 'Playlist link, e.g. http://provider.com/playlist/CODE.m3u8', required: true, autoFocus: true, inputMode: 'url' })}
+      {f.type === 'xtream' && <>
+        {field('server', { placeholder: 'Server URL (http://host:port)', required: true, inputMode: 'url' })}
+        {field('username', { placeholder: 'Username', required: true, autoComplete: 'off' })}
+        {field('password', { placeholder: 'Password', type: 'password', required: true, autoComplete: 'new-password' })}
+      </>}
+      {f.type === 'file' && <input type="file" accept=".m3u,.m3u8,audio/x-mpegurl" onChange={(e) => setFile(e.target.files[0])} required aria-label="Playlist file" />}
+      {field('name', { placeholder: 'Name (optional)' })}
+      <details>
+        <summary className="muted small">Advanced</summary>
+        {f.type !== 'xtream' && field('epgUrl', { placeholder: 'Guide (XMLTV) URL — only if the playlist has none' })}
+        {field('userAgent', { placeholder: 'User-Agent (default: VLC)' })}
+      </details>
+      <div className="actions">
+        <button className="btn primary" disabled={st.busy}>{st.busy ? 'Loading playlist…' : 'Add playlist'}</button>
+        {onDone && <button className="btn" type="button" onClick={onDone}>Cancel</button>}
+      </div>
+      <p className="muted small">Links and credentials stay on this server; they're needed to build stream links.</p>
+      <Status st={st} />
+    </form>
+  );
+}
 
 function IptvSources() {
   const sources = useStore((x) => x.iptvSources);
   const [adding, setAdding] = useState(false);
-  const [f, setF] = useState(EMPTY_SRC);
-  const [file, setFile] = useState(null);
-  const [st, run] = useAction();
   const [rowSt, runRow] = useAction();
-  const field = (k, props = {}) => <input value={f[k]} onChange={(e) => setF({ ...f, [k]: e.target.value })} aria-label={props.placeholder} {...props} />;
-
-  const submit = (e) => {
-    e.preventDefault();
-    run(async () => {
-      await addSource({ ...f, ...(f.type === 'file' ? { file: await file.text() } : {}) });
-      setF(EMPTY_SRC); setFile(null); setAdding(false);
-    }, 'Playlist added.');
-  };
 
   return (
     <section>
@@ -132,9 +165,10 @@ function IptvSources() {
         {sources.map((src) => (
           <li key={src.id}>
             <div>
-              <b>{src.name}</b> <span className="chip small">{src.type === 'xtream' ? 'Xtream Codes' : src.type === 'file' ? 'M3U file' : 'M3U URL'}</span>
+              <b>{src.name}</b> <span className="chip small">{src.type === 'xtream' ? 'Xtream Codes' : src.type === 'file' ? 'M3U file' : 'M3U link'}</span>
               <div className="muted small">
                 {src.counts ? `${src.counts.channels} channels · ${src.counts.movies} movies · ${src.counts.series} series` : 'Not loaded'}
+                {src.maxConn && ` · up to ${src.maxConn} streams at once`}
                 {src.updatedAt && ` · updated ${new Date(src.updatedAt).toLocaleString()}`}
                 {src.expires && ` · subscription until ${new Date(src.expires).toLocaleDateString()}`}
               </div>
@@ -147,37 +181,13 @@ function IptvSources() {
             <div className="actions">
               <Toggle label="On" checked={src.enabled} onChange={(v) => runRow(() => updateSource(src.id, { enabled: v }))} />
               {src.type !== 'file' && <button className="btn" disabled={rowSt.busy} onClick={() => runRow(() => refreshSource(src.id), 'Refreshed.')}>Refresh</button>}
-              <button className="btn danger" onClick={() => confirm(`Remove ${src.name}?`) && runRow(() => removeSource(src.id))}><Icon name="trash" size={16} /></button>
+              <button className="btn danger" onClick={() => confirm(`Remove ${src.name}?`) && runRow(() => removeSource(src.id))} aria-label={`Remove ${src.name}`}><Icon name="trash" size={16} /></button>
             </div>
           </li>
         ))}
       </ul>
       <Status st={rowSt} />
-      {!adding ? <button className="btn" onClick={() => setAdding(true)}><Icon name="plus" size={16} />Add playlist</button> : (
-        <form className="source-form" onSubmit={submit}>
-          <div className="tabs">
-            {[['xtream', 'Xtream Codes'], ['m3u', 'M3U URL'], ['file', 'M3U file']].map(([k, l]) => (
-              <button type="button" key={k} className={'tab' + (f.type === k ? ' on' : '')} onClick={() => setF({ ...f, type: k })}>{l}</button>
-            ))}
-          </div>
-          {field('name', { placeholder: 'Name (e.g. My IPTV)' })}
-          {f.type === 'xtream' && <>
-            {field('server', { placeholder: 'Server URL (http://host:port)', required: true })}
-            {field('username', { placeholder: 'Username', required: true, autoComplete: 'off' })}
-            {field('password', { placeholder: 'Password', type: 'password', required: true, autoComplete: 'new-password' })}
-          </>}
-          {f.type === 'm3u' && field('url', { placeholder: 'Playlist URL (http://…/get.php?…&type=m3u_plus)', required: true })}
-          {f.type === 'file' && <input type="file" accept=".m3u,.m3u8,audio/x-mpegurl" onChange={(e) => setFile(e.target.files[0])} required aria-label="Playlist file" />}
-          {f.type !== 'xtream' && field('epgUrl', { placeholder: 'Guide (XMLTV) URL — optional' })}
-          <details><summary className="muted small">Advanced</summary>{field('userAgent', { placeholder: 'User-Agent (default: VLC)' })}</details>
-          <div className="actions">
-            <button className="btn primary" disabled={st.busy}>{st.busy ? 'Loading playlist…' : 'Add'}</button>
-            <button className="btn" type="button" onClick={() => setAdding(false)}>Cancel</button>
-          </div>
-          <p className="muted small">Credentials stay on this server; they're needed to build stream links.</p>
-        </form>
-      )}
-      <Status st={st} />
+      {adding ? <AddSourceForm onDone={() => setAdding(false)} /> : <button className="btn" onClick={() => setAdding(true)}><Icon name="plus" size={16} />Add playlist</button>}
     </section>
   );
 }

@@ -136,16 +136,18 @@ async function api(req, res, url) {
   }
   if (p === '/api/iptv/epg-channels') return json(res, iptv.epgChannels());
   if (p === '/api/iptv/epg-map' && M === 'PUT') { iptv.setEpgMap(await body(req)); return json(res, { ok: true }); }
-  if (p === '/api/iptv/catchup') return json(res, iptv.catchupUrl(q.get('ch'), q.get('start'), +q.get('minutes')));
+  if (p === '/api/iptv/catchup') return json(res, iptv.catchupUrl(q.get('ch'), { start: +q.get('start'), end: +q.get('end'), wall: q.get('wall') }));
 
   // ---- live sessions
   if (p === '/api/live' && M === 'POST') {
-    const { ch, audio, sub, audioLang, subLang, hevc } = await body(req);
+    const { ch, audio, sub, audioLang, subLang, hevc, viewer } = await body(req);
     const c = iptv.channelById(ch);
     if (!c) throw bad('unknown channel', 404);
-    const r = await live.start({ url: c.url, ua: c.ua, headers: c.headers, audio, sub, audioLang, subLang, hevc, encoder: s.server.encoder });
+    const r = await live.start({ url: c.url, ua: c.ua, headers: c.headers, audio, sub, audioLang, subLang, hevc, viewer, encoder: s.server.encoder });
     return json(res, { ...r, master: `/live/${r.id}/master.m3u8` });
   }
+
+  if ((m = p.match(/^\/api\/live\/(\w+)\/release$/)) && M === 'POST') { live.release(m[1]); return json(res, { ok: true }); }
 
   const headers = q.get('h') ? JSON.parse(q.get('h')) : undefined;
   if (p === '/api/probe') return json(res, await media.probe(media.assertHttp(q.get('url')), headers));

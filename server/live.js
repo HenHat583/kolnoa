@@ -35,9 +35,11 @@ async function tracksOf(url, ua, headers) {
 const langIs = (code, pref) => !!code && !!pref && code.toLowerCase().slice(0, 2) === pref.toLowerCase().slice(0, 2);
 
 // audio/sub: explicit stream index; audioLang/subLang: preferences used when no index is given (sub = -1 means off).
-export async function start({ url, ua, headers, audio, sub, audioLang, subLang, hevc, encoder }) {
+export async function start({ url, ua, headers, audio, sub, audioLang, subLang, hevc, encoder, viewer }) {
   const key = JSON.stringify([url, audio ?? audioLang ?? null, sub ?? subLang ?? null, !!hevc]);
-  for (const [id, s] of sessions) if (s.key === key && !s.error && s.proc.exitCode === null) { s.lastHit = Date.now(); return { id, tracks: s.tracks }; }
+  for (const [id, s] of sessions) if (s.key === key && !s.error && s.proc.exitCode === null) { s.lastHit = Date.now(); s.viewer = viewer; return { id, tracks: s.tracks }; }
+  // Providers limit simultaneous connections (max-conn): a viewer zapping away frees its previous channel first.
+  if (viewer) for (const [id, s] of sessions) if (s.viewer === viewer) stop(id);
 
   const tracks = await tracksOf(url, ua, headers);
   const v = tracks.video;
@@ -70,7 +72,7 @@ export async function start({ url, ua, headers, audio, sub, audioLang, subLang, 
     '-var_stream_map', vsm, '-master_pl_name', 'master.m3u8', path.join(dir, 'stream_%v.m3u8'));
 
   const proc = spawn('ffmpeg', args, { windowsHide: true });
-  const sess = { key, proc, dir, lastHit: Date.now(), error: null, tracks: { ...tracks, selected: { audio: a?.index, sub: s?.index ?? null, burn: !!burn, copy } } };
+  const sess = { key, viewer, proc, dir, lastHit: Date.now(), error: null, tracks: { ...tracks, selected: { audio: a?.index, sub: s?.index ?? null, burn: !!burn, copy } } };
   sessions.set(id, sess);
   let err = '';
   proc.stderr.on('data', (d) => { err = (err + d).slice(-1500); });
@@ -104,6 +106,12 @@ export function stop(id) {
   s.stopped = true;
   s.proc.kill('SIGKILL');
   setTimeout(() => fs.rmSync(s.dir, { recursive: true, force: true }), 1000);
+}
+
+// The page left the channel: stop in a few seconds unless another player picks the same session up.
+export function release(id) {
+  const s = sessions.get(id);
+  if (s) s.lastHit = Math.min(s.lastHit, Date.now() - IDLE_MS + 4000);
 }
 
 export const count = () => sessions.size;

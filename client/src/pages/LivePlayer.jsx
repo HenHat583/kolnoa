@@ -7,6 +7,9 @@ import { langName, escapeHtml } from '../lib/util.js';
 
 const HEVC = !!document.createElement('video').canPlayType('video/mp4; codecs="hvc1.1.6.L120.90"');
 const MAX_RETRIES = 3;
+// One id per browser tab: the server stops this tab's previous channel before opening a new one (providers cap connections).
+const VIEWER = sessionStorage.getItem('kolnoa:viewer') || Math.random().toString(36).slice(2);
+sessionStorage.setItem('kolnoa:viewer', VIEWER);
 
 export const toggleFullscreen = () => (document.fullscreenElement ? document.exitFullscreen() : document.documentElement.requestFullscreen().catch(() => {}));
 
@@ -30,10 +33,11 @@ export default function LivePlayer({ ch, full, title, subtitle, onBack, onExpand
 
   useEffect(() => {
     const v = videoRef.current;
-    let hls, live = true;
+    let hls, live = true, sessionId = null;
     setStatus('loading'); setError(null);
-    req('POST', '/api/live', { ch: ch.id, ...sel, audioLang: settings.audioLanguage, subLang: settings.subtitlesLanguage, hevc: HEVC }).then((r) => {
-      if (!live) return;
+    req('POST', '/api/live', { ch: ch.id, ...sel, audioLang: settings.audioLanguage, subLang: settings.subtitlesLanguage, hevc: HEVC, viewer: VIEWER }).then((r) => {
+      sessionId = r.id;
+      if (!live) return navigator.sendBeacon(`/api/live/${r.id}/release`);
       setSess(r);
       if (Hls.isSupported()) {
         hls = new Hls({ liveSyncDurationCount: 2, liveMaxLatencyDurationCount: 6, backBufferLength: 30, enableWorker: true, renderTextTracksNatively: true, subtitleDisplay: false });
@@ -53,7 +57,7 @@ export default function LivePlayer({ ch, full, title, subtitle, onBack, onExpand
         v.play().catch(() => setPaused(true));
       }
     }, (e) => { if (live) { setStatus('error'); setError(e.message); } });
-    return () => { live = false; hls?.destroy(); };
+    return () => { live = false; hls?.destroy(); if (sessionId) navigator.sendBeacon(`/api/live/${sessionId}/release`); };
   }, [ch.id, sel.audio, sel.sub, retry, nonce]);
 
   // CEA-608/708 captions appear as text tracks once the decoder sees them.

@@ -160,3 +160,5 @@
 }
 .live-player.compact .subtitles { bottom: 8%; }
 .live-player.compact .subtitles.raised { bottom: 44px; }
+.tv-setup { max-width: 760px; }
+.tv-setup .source-form { margin-top: 16px; }
