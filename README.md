@@ -33,7 +33,7 @@ Android builds need JDK 21, the Android SDK (platform 36, build-tools 36, NDK 28
 ## Features
 
 - **Profiles** (Netflix-style): "Who's watching?", avatar + colour, optional PIN, kids mode (hides adult channel groups and adult addons). Each profile has its own library, progress, settings, channel order and favourites, and can switch individual addons off.
-- **Stremio account sync**: sign in under Settings. The account's addons, with their configurations, sync both ways. You can also import the Stremio library into a profile.
+- **Stremio account sync**: Settings → *Sign in with Stremio* opens stremio.com to approve the device (on a TV, scan the QR code with a phone); no password is typed into Kolnoa. The account's addons, with their configurations, sync both ways. You can also import the Stremio library into a profile.
 - **IPTV**: Xtream Codes accounts, M3U links, or uploaded M3U files.
   - Live TV page: groups, channel list with now-playing, preview player, schedule.
   - Full-screen watching: channel up/down, number keys to jump, info banner.
@@ -43,13 +43,13 @@ Android builds need JDK 21, the Android SDK (platform 36, build-tools 36, NDK 28
   - IPTV movies and series appear in Board, Discover and Search through a built-in addon.
   - Live subtitles: text/teletext tracks and CEA-608 captions, drawn with the profile's subtitle style; bitmap subtitles are burned in on the PC.
   - Channel customization per profile: reorder (drag or arrows), hide, favourites, custom numbers, A–Z, reset; manual guide matching (🗓).
-- **Pause / rewind live TV**: a 90-minute time-shift window. Desktop: ffmpeg HLS session. Android: the engine mirrors HLS channels into a local buffer. Includes jump-to-live and "⟲ Start over" (catch-up) for the current programme.
+- **Pause / rewind live TV**: the seek bar spans the current programme from the TV guide. Inside the local 90-minute buffer it seeks directly (desktop: ffmpeg HLS session; Android: the engine mirrors HLS channels into a local buffer). Earlier than the buffer, on channels with catch-up, playback re-opens from the provider's archive at that moment; LIVE returns to the live edge, "⟲ Start over" jumps to the programme start.
 - **Recording**: ● on a channel, in the full-screen player, or on any programme in the schedule / guide. Guide recordings start 1 minute early and end 3 minutes late. Recording is pure JS, no ffmpeg: HLS segments (AES-128 supported) or the raw TS stream go straight to disk. The Recordings page plays, stops and deletes.
   - Desktop: closing the window keeps Kolnoa in the tray while recordings are pending.
   - Android: a foreground notification keeps the app alive.
 - **Addons**: install by URL or `stremio://` link, official + community catalogs, configure, reorder (order = priority), uninstall.
 - **Board / Discover / Search**, **Detail** (seasons, episodes, streams, trailers, mark watched), **Library**, **Calendar + notifications**.
-- **Player**: custom controls, speed, next episode with binge-group autoplay, resume.
+- **Player**: picks the source itself: the resumed stream, then the addons' streams in addon order (same binge group first for the next episode). A source that fails, or doesn't start within 90 seconds, is replaced by the next one; *Source* in the controls lists them all for switching by hand, keeping the position. Custom controls, speed, resume.
   - Subtitles: from addons (with the OpenSubtitles hash), the stream's own, and embedded tracks. Legacy encodings are detected (Hebrew windows-1255 etc.). RTL-aware.
 - **Torrents**: built-in WebTorrent engine (desktop; best-effort on Android).
 
