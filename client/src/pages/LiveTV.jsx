@@ -6,6 +6,7 @@ import { useRoute, go, href } from '../lib/router.js';
 import { organize, move, ALL, FAV, RECENT } from '../lib/tv.js';
 import { playStream } from './Detail.jsx';
 import { AddSourceForm } from './Settings.jsx';
+import { useRecordings, record, stopRecording, recFor } from '../lib/recordings.js';
 
 // ---------- data hooks
 let channelCache = { key: null, p: null };
@@ -120,6 +121,7 @@ function Browse({ org, list, g, tv, edit, setEdit, selId }) {
       <div className="tv-toolbar">
         <h1>Live TV</h1>
         <a className="btn" href={href(['tv', 'guide'], { g })}><Icon name="calendar" size={16} />TV guide</a>
+        <a className="btn" href="#/recordings"><span className="rec-ico">●</span>Recordings</a>
         <a className="btn" href="#/settings"><Icon name="plus" size={16} />Playlists</a>
         <button className={'btn' + (edit ? ' active' : '')} onClick={() => setEdit(!edit)}><Icon name={edit ? 'check' : 'gear'} size={16} />{edit ? 'Done' : 'Customize'}</button>
         {edit && <span className="muted small">Drag rows or use the arrows. Hidden items are dimmed. Changes apply to this profile.</span>}
@@ -214,6 +216,8 @@ function Preview({ ch, number, onWatch }) {
   const epg = useEpg([ch.id], () => Date.now() - Math.max(1, ch.archive || 0) * 864e5, () => Date.now() + 24 * 3600e3, 120000);
   const list = epg[ch.id] || [];
   const now = nowOf(list), next = nextOf(list);
+  const recs = useRecordings();
+  const recNow = recFor(recs, ch.id);
   const listRef = useRef();
   useEffect(() => {
     const ul = listRef.current, li = ul?.querySelector('.now');
@@ -221,7 +225,7 @@ function Preview({ ch, number, onWatch }) {
   }, [list.length]);
   return (
     <div className="preview">
-      <LivePlayer key={ch.id} ch={ch} onExpand={onWatch} />
+      <LivePlayer key={ch.id} ch={ch} onExpand={onWatch} recording={!!recNow} onRecord={() => (recNow ? stopRecording(recNow.id) : record(ch, now))} />
       <div className="preview-info">
         <div className="preview-title"><span className="ch-num">{number}</span><b>{ch.name}</b></div>
         {now ? (
@@ -231,18 +235,27 @@ function Preview({ ch, number, onWatch }) {
           </>
         ) : <p className="muted small">No guide data for this channel{ch.epgMapped ? '' : ' — use Customize → 🗓 to match it'}.</p>}
         {next && <div className="prog-next muted small">Next: {hm(next.s)} {next.t}</div>}
-        <button className="btn primary" onClick={onWatch}><Icon name="fullscreen" size={16} />Watch full screen</button>
+        <div className="actions">
+          <button className="btn primary" onClick={onWatch}><Icon name="fullscreen" size={16} />Watch full screen</button>
+          {recNow
+            ? <button className="btn active" onClick={() => stopRecording(recNow.id)}>■ Stop recording</button>
+            : <button className="btn" onClick={() => record(ch, now)}><span className="rec-ico">●</span>Record{now ? ' this programme' : ' 1 hour'}</button>}
+        </div>
       </div>
       {list.length > 0 && (
         <ul className="schedule" ref={listRef}>
           {list.map((p) => {
             const past = p.e <= Date.now(), cur = p === now;
             const canCatch = past && ch.archive > 0 && Date.now() - p.s < ch.archive * 864e5;
+            const r = !past && recFor(recs, ch.id, p);
             return (
               <li key={p.s} className={(cur ? 'now' : '') + (past ? ' past' : '')}>
                 <time>{new Date(p.s).toLocaleDateString([], { weekday: 'short' })} {hm(p.s)}</time>
                 <span>{p.t}</span>
                 {canCatch && <button className="link-btn" onClick={() => playCatchup(ch, p)}>⏪ Watch</button>}
+                {!past && (r
+                  ? <button className="link-btn rec-on" onClick={() => stopRecording(r.id)} title="Cancel recording">● {r.status === 'recording' ? 'REC' : 'Set'}</button>
+                  : <button className="link-btn rec-ico" onClick={() => record(ch, p)} aria-label={`Record ${p.t}`} title="Record">●</button>)}
               </li>
             );
           })}
@@ -307,13 +320,17 @@ function Watch({ org, list, chId, g }) {
     if (fn) { e.preventDefault(); fn(); }
   };
   useEffect(() => { const on = (e) => keyRef.current(e); addEventListener('keydown', on); return () => removeEventListener('keydown', on); }, []);
+  const recs = useRecordings();
   const back = () => go(['tv'], { g, ch: ch?.id });
   if (!ch) return <Empty title="Channel not found"><a href="#/tv">Back to Live TV</a></Empty>;
   const now = nowOf(epg[ch.id]), next = nextOf(epg[ch.id]);
+  const recNow = recFor(recs, ch.id);
 
   return (
     <div className="watch">
-      <LivePlayer key={ch.id} ch={ch} full title={`${org.numberOf(ch.id) ?? ''} ${ch.name}`} subtitle={now?.t} onBack={back} onZap={zap} onGuide={() => go(['tv', 'guide'], { g })} />
+      <LivePlayer key={ch.id} ch={ch} full title={`${org.numberOf(ch.id) ?? ''} ${ch.name}`} subtitle={now?.t} onBack={back} onZap={zap} onGuide={() => go(['tv', 'guide'], { g })}
+        recording={!!recNow} onRecord={() => (recNow ? stopRecording(recNow.id) : record(ch, now))}
+        onStartOver={ch.archive > 0 && now ? () => playCatchup(ch, now) : null} />
       {digits && <div className="digits">{digits}</div>}
       {banner && (
         <div className="channel-banner">
@@ -390,6 +407,7 @@ function Guide({ org, g }) {
             {info.p.d && <p>{info.p.d}</p>}
             <div className="actions">
               {info.p.e <= Date.now() && info.c.archive > 0 && <button className="btn primary" onClick={() => playCatchup(info.c, info.p)}>⏪ Watch from start</button>}
+              {info.p.e > Date.now() && <button className="btn" onClick={() => record(info.c, info.p).then(() => setInfo(null))}><span className="rec-ico">●</span>Record</button>}
               <button className="btn" onClick={() => go(['tv', 'watch'], { g, ch: info.c.id })}>Watch channel live</button>
               <button className="btn" onClick={() => setInfo(null)}>Close</button>
             </div>

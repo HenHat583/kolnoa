@@ -5,6 +5,8 @@ import { getState, saveProgress, finishVideo, saveSettings } from '../lib/store.
 import { useRoute, go } from '../lib/router.js';
 import { unb64, fmtTime, fmtBytes, langName, sameLang, episodeLabel, releasedOf, sortVideos, escapeHtml } from '../lib/util.js';
 import { playStream } from './Detail.jsx';
+import { ENGINE, engineUrl, NATIVE } from '../lib/engine.js';
+import { Video } from '../lib/nativeVideo.jsx';
 
 // ---- what the browser can decode natively
 const probeEl = document.createElement('video');
@@ -42,7 +44,7 @@ function sourceOf(stream) {
   if (stream.infoHash) {
     const tr = (stream.sources || []).filter((s) => s.startsWith('tracker:'));
     const qs = new URLSearchParams(tr.map((t) => ['tr', t])).toString();
-    return { url: `${location.origin}/torrent/${stream.infoHash.toLowerCase()}/${stream.fileIdx ?? ''}${qs ? '?' + qs : ''}`, torrent: stream.infoHash, tr };
+    return { url: `${ENGINE}/torrent/${stream.infoHash.toLowerCase()}/${stream.fileIdx ?? ''}${qs ? '?' + qs : ''}`, torrent: stream.infoHash, tr };
   }
   const headers = stream.behaviorHints?.proxyHeaders?.request;
   return { url: stream.url, headers };
@@ -124,6 +126,7 @@ export default function Player() {
   // ---- probe → plan
   useEffect(() => {
     if (!src.url) return;
+    if (NATIVE) return setProbe(null);
     let live = true;
     getJson('/api/probe?' + qs({ url: src.url, h }), 60000).then((p) => live && setProbe(p), () => live && setProbe(null));
     return () => { live = false; };
@@ -148,11 +151,19 @@ export default function Player() {
   useEffect(() => {
     const v = videoRef.current;
     if (!plan || !v) return;
+    if (NATIVE) {
+      v.headers = src.headers || null;
+      v.src = src.url + (startRef.current ? `#t=${startRef.current}` : '');
+      startRef.current = 0;
+      v.playbackRate = rate;
+      v.play();
+      return;
+    }
     const direct = src.headers ? '/proxy?' + qs({ url: src.url, h }) : src.url;
     // Start position via media fragment: setting currentTime on loadedmetadata gets reset when autoplay is refused.
-    v.src = plan.mode === 'direct'
+    v.src = engineUrl(plan.mode === 'direct'
       ? direct.split('#')[0] + (startRef.current ? `#t=${startRef.current}` : '')
-      : '/transcode?' + qs({ url: src.url, t: Math.floor(offset), v: plan.v, a: plan.a, audio: plan.audio, h });
+      : '/transcode?' + qs({ url: src.url, t: Math.floor(offset), v: plan.v, a: plan.a, audio: plan.audio, h }));
     if (plan.mode === 'direct') startRef.current = 0;
     v.playbackRate = rate;
     v.play().catch(() => setPaused(true));
@@ -161,6 +172,7 @@ export default function Player() {
   const onError = () => {
     const p = L.current.plan;
     if (!p) return;
+    if (NATIVE) { setError(videoRef.current?.error?.message || 'This stream could not be played.'); setBuffering(false); return; }
     if (p.mode === 'direct') return switchPlan({ mode: 'transcode', v: L.current.probe && videoOk(L.current.probe.video) ? 'copy' : 'enc', a: 'enc', audio: p.audio });
     if (p.v === 'copy') return switchPlan({ ...p, v: 'enc', a: 'enc' });
     setError(videoRef.current?.error?.message || 'This stream could not be played.');
@@ -238,25 +250,40 @@ export default function Player() {
     return () => { live = false; };
   }, []);
 
+  const [nativeTracks, setNativeTracks] = useState({ audio: [], text: [], ready: false });
+  const [nativeCue, setNativeCue] = useState([]);
+  useEffect(() => {
+    if (!NATIVE) return;
+    const v = videoRef.current;
+    const onTracks = () => setNativeTracks({ audio: v.audioTracks, text: v.textTracksList, ready: true });
+    const onCues = () => setNativeCue(v.cueText);
+    v.addEventListener('tracks', onTracks);
+    v.addEventListener('cues', onCues);
+    const t = setTimeout(() => setNativeTracks((x) => ({ ...x, ready: true })), 8000);
+    return () => { v.removeEventListener('tracks', onTracks); v.removeEventListener('cues', onCues); clearTimeout(t); };
+  }, []);
+
   const allTracks = useMemo(() => [
+    ...nativeTracks.text.map((x) => ({ id: `nat:${x.id}`, lang: x.lang || 'und', native: x.id, origin: 'Embedded', label: x.label, order: -2 })),
     ...(probe?.subs || []).filter((s) => s.text).map((s) => ({ id: `emb:${s.index}`, lang: s.lang || 'und', embedded: s.index, origin: 'Embedded', label: [s.title, s.forced && 'forced'].filter(Boolean).join(' · '), order: -2 })),
     ...tracks,
-  ].sort((a, b) => a.order - b.order), [probe, tracks]);
+  ].sort((a, b) => a.order - b.order), [probe, tracks, nativeTracks]);
 
   const userPicked = useRef(false);
   useEffect(() => {
-    if (userPicked.current || !addonSubsDone || probe === undefined) return;
+    if (userPicked.current || !addonSubsDone || probe === undefined || (NATIVE && !nativeTracks.ready)) return;
     userPicked.current = true;
     for (const lang of [settings.subtitlesLanguage, settings.subtitlesSecondary]) {
       const t = allTracks.find((x) => sameLang(x.lang, lang) && !/forced/.test(x.label || ''));
       if (t) { setSelSub(t.id); setSubLang(langName(t.lang)); return; }
     }
-  }, [addonSubsDone, probe]);
+  }, [addonSubsDone, probe, nativeTracks.ready]);
 
   const selTrack = allTracks.find((t) => t.id === selSub);
   useEffect(() => {
     setCues([]);
-    if (!selTrack) return setSubState({});
+    if (NATIVE) videoRef.current?.selectText(selTrack?.native ?? null); // embedded tracks are decoded by the native player
+    if (!selTrack || selTrack.native != null) return setSubState({});
     let live = true;
     setSubState({ loading: true });
     const url = selTrack.embedded != null
@@ -349,7 +376,7 @@ export default function Player() {
       onMouseMove={bump}
       onTouchStart={bump}
     >
-      <video
+      <Video
         ref={videoRef}
         playsInline
         onClick={() => (menu ? setMenu(null) : togglePlay())}
@@ -363,7 +390,7 @@ export default function Player() {
         onEnded={() => { saveNow(); if (L.current.next && settings.autoplayNext) playNext(); }}
       />
 
-      <SubtitleOverlay cues={cues} getTime={absTime} delay={subDelay} settings={settings} size={subSize} raised={controls || paused} />
+      <SubtitleOverlay cues={selTrack?.native != null ? nativeCue.map((text) => ({ start: -1, end: Infinity, text })) : cues} getTime={absTime} delay={subDelay} settings={settings} size={subSize} raised={controls || paused} />
 
       {(buffering || plan === null) && !error && (
         <div className="player-center">
@@ -423,11 +450,11 @@ export default function Player() {
           {subState.loading && <span className="muted small">{selTrack?.embedded != null ? 'Extracting subtitles…' : 'Loading subtitles…'}</span>}
           {subState.error && <span className="error small">Subtitles: {subState.error}</span>}
           <button className={'icon-btn' + (menu === 'subs' ? ' on' : '')} onClick={() => setMenu(menu === 'subs' ? null : 'subs')} aria-label="Subtitles"><Icon name="subtitles" /></button>
-          {probe?.audio.length > 1 && <button className={'icon-btn' + (menu === 'audio' ? ' on' : '')} onClick={() => setMenu(menu === 'audio' ? null : 'audio')} aria-label="Audio track"><Icon name="audio" /></button>}
+          {(NATIVE ? nativeTracks.audio.length : probe?.audio.length) > 1 && <button className={'icon-btn' + (menu === 'audio' ? ' on' : '')} onClick={() => setMenu(menu === 'audio' ? null : 'audio')} aria-label="Audio track"><Icon name="audio" /></button>}
           <button className={'icon-btn' + (menu === 'speed' ? ' on' : '')} onClick={() => setMenu(menu === 'speed' ? null : 'speed')} aria-label="Playback speed"><Icon name="speed" /></button>
           <button className={'icon-btn' + (menu === 'info' ? ' on' : '')} onClick={() => setMenu(menu === 'info' ? null : 'info')} aria-label="Stream info"><Icon name="info" /></button>
-          {document.pictureInPictureEnabled && <button className="icon-btn" onClick={() => videoRef.current.requestPictureInPicture().catch(() => {})} aria-label="Picture in picture"><Icon name="copy" /></button>}
-          <button className="icon-btn" onClick={toggleFs} aria-label={fullscreen ? 'Exit fullscreen' : 'Fullscreen'}><Icon name="fullscreen" /></button>
+          {!NATIVE && document.pictureInPictureEnabled && <button className="icon-btn" onClick={() => videoRef.current.requestPictureInPicture().catch(() => {})} aria-label="Picture in picture"><Icon name="copy" /></button>}
+          {!NATIVE && <button className="icon-btn" onClick={toggleFs} aria-label={fullscreen ? 'Exit fullscreen' : 'Fullscreen'}><Icon name="fullscreen" /></button>}
         </div>
 
         {menu === 'subs' && (
@@ -458,7 +485,12 @@ export default function Player() {
         {menu === 'audio' && (
           <div className="menu list-menu">
             <h4>Audio</h4>
-            {probe.audio.map((a) => (
+            {NATIVE && nativeTracks.audio.map((a, i) => (
+              <button key={a.id} className={'item' + (a.selected ? ' on' : '')} onClick={() => { setMenu(null); videoRef.current.selectAudio(a.id); }}>
+                {a.lang ? langName(a.lang) : a.label || `Track ${i + 1}`} <small>{a.codec} {a.channels ? `${a.channels}ch` : ''}</small>
+              </button>
+            ))}
+            {!NATIVE && probe.audio.map((a) => (
               <button key={a.index} className={'item' + ((plan?.audio ?? probe.audio[0].index) === a.index ? ' on' : '')} onClick={() => { setMenu(null); switchPlan(choosePlan(probe, a.index)); }}>
                 {langName(a.lang)} {a.title && `· ${a.title}`} <small>{a.codec} {a.channels}ch</small>
               </button>

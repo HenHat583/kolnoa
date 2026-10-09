@@ -1,6 +1,7 @@
 // App state mirrored from the server (account, addons, profiles, the active profile's data) + mutations.
 import { useSyncExternalStore } from 'react';
 import { fetchManifest, normalizeUrl } from './addons.js';
+import { ENGINE } from './engine.js';
 
 const PROFILE_KEY = 'kolnoa:profile';
 const UNLOCK_KEY = 'kolnoa:unlocked';
@@ -42,7 +43,7 @@ const applyPublic = (pub) => set({ account: pub.account, serverAddons: pub.addon
 async function loadBuiltin() {
   try {
     const manifest = await (await fetch('/iptv/manifest.json')).json();
-    set({ builtin: manifest.catalogs.length ? [{ transportUrl: `${location.origin}/iptv/manifest.json`, manifest, flags: { builtin: true, protected: true } }] : [] });
+    set({ builtin: manifest.catalogs.length ? [{ transportUrl: `${ENGINE}/iptv/manifest.json`, manifest, flags: { builtin: true, protected: true } }] : [] });
   } catch { set({ builtin: [] }); }
 }
 

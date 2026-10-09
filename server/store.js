@@ -8,8 +8,9 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import crypto from 'node:crypto';
+import { DATA } from './paths.js';
 
-const FILE = path.resolve(process.env.KOLNOA_DATA || 'data', 'state.json');
+const FILE = path.join(DATA, 'state.json');
 const DEFAULT_ADDONS = ['https://v3-cinemeta.strem.io/manifest.json', 'https://opensubtitles-v3.strem.io/manifest.json'];
 
 export const DEFAULT_SETTINGS = {

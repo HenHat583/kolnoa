@@ -1,3 +1,4 @@
+import './lib/engine.js'; // must run first: routes engine URLs on Android
 import { createRoot } from 'react-dom/client';
 import { useEffect, useState } from 'react';
 import './styles.css';
@@ -16,8 +17,9 @@ import Calendar from './pages/Calendar.jsx';
 import Settings from './pages/Settings.jsx';
 import LiveTV from './pages/LiveTV.jsx';
 import Profiles from './pages/Profiles.jsx';
+import Recordings from './pages/Recordings.jsx';
 
-const PAGES = { '': Board, discover: Discover, library: Library, search: Search, detail: Detail, addons: Addons, calendar: Calendar, settings: Settings, tv: LiveTV };
+const PAGES = { '': Board, discover: Discover, library: Library, search: Search, detail: Detail, addons: Addons, calendar: Calendar, settings: Settings, tv: LiveTV, recordings: Recordings };
 
 function App() {
   const loaded = useStore((s) => s.loaded);

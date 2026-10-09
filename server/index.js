@@ -3,27 +3,30 @@ import http from 'node:http';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { fileURLToPath } from 'node:url';
-process.chdir(fileURLToPath(new URL('..', import.meta.url)));
-const store = await import('./store.js');
-const stremio = await import('./stremio.js');
-const iptv = await import('./iptv.js');
+import { ROOT, DIST, PLATFORM, hasFfmpeg } from './paths.js';
+import * as store from './store.js';
+import * as stremio from './stremio.js';
+import * as iptv from './iptv.js';
 import * as torrent from './torrent.js';
 import * as media from './media.js';
 import * as live from './live.js';
+import * as dvr from './dvr.js';
+import * as recorder from './recorder.js';
 
-const PORT = +process.env.PORT || 8787;
+const PORT = process.env.PORT != null ? +process.env.PORT : 8787;
 const HOST = process.env.HOST || '0.0.0.0';
 const DEV = process.argv.includes('--dev');
-const DIST = path.resolve('dist');
 const MIME = { '.html': 'text/html', '.js': 'text/javascript', '.css': 'text/css', '.svg': 'image/svg+xml', '.png': 'image/png', '.ico': 'image/x-icon', '.json': 'application/json', '.woff2': 'font/woff2' };
 
 await store.load();
 await iptv.init();
+recorder.init();
 stremio.pull().catch(() => {});
 
+// The Android shell loads the UI from its own origin and calls this engine on 127.0.0.1, so everything is CORS-enabled.
+const CORS = { 'Access-Control-Allow-Origin': '*', 'Access-Control-Allow-Headers': 'Content-Type, Range', 'Access-Control-Allow-Methods': 'GET, POST, PUT, DELETE, OPTIONS', 'Access-Control-Expose-Headers': 'Content-Length, Content-Range' };
 const json = (res, data, status = 200) => {
-  res.writeHead(status, { 'Content-Type': 'application/json', 'Cache-Control': 'no-store', 'Access-Control-Allow-Origin': '*' });
+  res.writeHead(status, { ...CORS, 'Content-Type': 'application/json', 'Cache-Control': 'no-store' });
   res.end(JSON.stringify(data));
 };
 const body = async (req) => {
@@ -31,8 +34,9 @@ const body = async (req) => {
   for await (const c of req) s += c;
   return s ? JSON.parse(s) : null;
 };
+let actualPort = PORT;
 const lanUrls = () => Object.values(os.networkInterfaces()).flat()
-  .filter((i) => i && i.family === 'IPv4' && !i.internal).map((i) => `http://${i.address}:${PORT}`);
+  .filter((i) => i && i.family === 'IPv4' && !i.internal).map((i) => `http://${i.address}:${actualPort}`);
 const bad = (msg, status = 400) => Object.assign(new Error(msg), { status });
 
 // Stremio library item → Kolnoa library item.
@@ -58,7 +62,7 @@ async function api(req, res, url) {
     return json(res, {
       ...store.publicState(),
       profileData: pid && store.profile(pid) ? store.data(pid) : null,
-      server: { ...s.server, lan: lanUrls(), torrents: torrent.activeCount(), liveSessions: live.count(), epg: iptv.epgStatus() },
+      server: { ...s.server, lan: HOST === '127.0.0.1' ? [] : lanUrls(), torrents: torrent.activeCount(), liveSessions: live.count() + dvr.count(), epg: iptv.epgStatus(), platform: PLATFORM, ffmpeg: hasFfmpeg() },
     });
   }
   if (p === '/api/server' && M === 'PUT') { Object.assign(s.server, await body(req)); store.save(); return json(res, s.server); }
@@ -147,7 +151,16 @@ async function api(req, res, url) {
     return json(res, { ...r, master: `/live/${r.id}/master.m3u8` });
   }
 
-  if ((m = p.match(/^\/api\/live\/(\w+)\/release$/)) && M === 'POST') { live.release(m[1]); return json(res, { ok: true }); }
+  if ((m = p.match(/^\/api\/live\/(\w+)\/release$/)) && M === 'POST') { live.release(m[1]); dvr.release(m[1]); return json(res, { ok: true }); }
+  if ((m = p.match(/^\/api\/live\/(\w+)\/keepalive$/)) && M === 'POST') return json(res, { ok: live.keepalive(m[1]) || dvr.keepalive(m[1]) });
+  // Native players (Android): mirror HLS channels into a local time-shift buffer; TS channels come back as direct URLs.
+  if (p === '/api/dvr' && M === 'POST') { const { ch, viewer } = await body(req); return json(res, await dvr.start({ ch, viewer })); }
+
+  // ---- recordings
+  if (p === '/api/recordings' && M === 'GET') return json(res, recorder.list());
+  if (p === '/api/recordings' && M === 'POST') return json(res, recorder.schedule(await body(req)));
+  if ((m = p.match(/^\/api\/recordings\/(\w+)\/stop$/)) && M === 'POST') return json(res, recorder.stop(m[1]));
+  if ((m = p.match(/^\/api\/recordings\/(\w+)$/)) && M === 'DELETE') { recorder.remove(m[1]); return json(res, { ok: true }); }
 
   const headers = q.get('h') ? JSON.parse(q.get('h')) : undefined;
   if (p === '/api/probe') return json(res, await media.probe(media.assertHttp(q.get('url')), headers));
@@ -178,7 +191,10 @@ const server = http.createServer(async (req, res) => {
   const url = new URL(req.url, 'http://x');
   try {
     let m;
+    if (req.method === 'OPTIONS') { res.writeHead(204, CORS); return res.end(); }
     if (url.pathname.startsWith('/api/')) return await api(req, res, url);
+    if ((m = url.pathname.match(/^\/recordings\/(\w+)/))) return recorder.serve(req, res, m[1]);
+    if ((m = url.pathname.match(/^\/dvr\/(\w+)\/([\w.-]+)$/))) return dvr.serve(res, m[1], m[2]);
     if (url.pathname.startsWith('/iptv/')) return await iptvAddon(res, url.pathname);
     if ((m = url.pathname.match(/^\/live\/(\w+)\/([\w.-]+)$/))) return live.serve(res, m[1], m[2]);
     if ((m = url.pathname.match(/^\/torrent\/([0-9a-fA-F]{40})(?:\/(\d+))?/))) return await torrent.serveFile(req, res, m[1], m[2], url.searchParams.getAll('tr'));
@@ -194,10 +210,16 @@ const server = http.createServer(async (req, res) => {
 
 if (DEV) {
   const { createServer } = await import('vite');
-  vite = await createServer({ server: { middlewareMode: true, hmr: { server } }, appType: 'spa' });
+  vite = await createServer({ configFile: path.join(ROOT, 'vite.config.js'), root: path.join(ROOT, 'client'), server: { middlewareMode: true, hmr: { server } }, appType: 'spa' });
 }
 
-server.listen(PORT, HOST, () => {
-  console.log(`Kolnoa on http://localhost:${PORT}`);
-  for (const u of lanUrls()) console.log(`  LAN: ${u}`);
+// Shells (Electron / Android) await this to learn the port (PORT=0 picks a free one).
+export const ready = new Promise((resolve, reject) => {
+  server.once('error', reject);
+  server.listen(PORT, HOST, () => {
+    const port = (actualPort = server.address().port);
+    console.log(`Kolnoa on http://localhost:${port}`);
+    if (HOST !== '127.0.0.1') for (const u of lanUrls()) console.log(`  LAN: ${u}`);
+    resolve(port);
+  });
 });

@@ -5,8 +5,9 @@ import path from 'node:path';
 import crypto from 'node:crypto';
 import * as store from './store.js';
 import * as epg from './epg.js';
+import { DATA } from './paths.js';
 
-const DIR = path.resolve('data', 'iptv');
+const DIR = path.join(DATA, 'iptv');
 export const DEFAULT_UA = 'VLC/3.0.20 LibVLC/3.0.20';
 const STALE_MS = 24 * 3600e3;
 const content = new Map(); // sourceId -> { channels, movies, series, epgUrl, updatedAt }

@@ -7,6 +7,7 @@ import os from 'node:os';
 import path from 'node:path';
 import crypto from 'node:crypto';
 import { probe, encoderFor } from './media.js';
+import { FFMPEG } from './paths.js';
 
 const ROOT = path.join(os.tmpdir(), 'kolnoa-live');
 const IDLE_MS = 25000;
@@ -68,10 +69,10 @@ export async function start({ url, ua, headers, audio, sub, audioLang, subLang, 
   if (a) args.push('-c:a', 'aac', '-ac', '2', '-b:a', '160k');
   if (s && !burn) args.push('-c:s', 'webvtt');
   const vsm = [v && 'v:0', a && 'a:0', s && !burn && 's:0,sgroup:subs', 'name:live'].filter(Boolean).join(',');
-  args.push('-f', 'hls', '-hls_time', '2', '-hls_list_size', '10', '-hls_flags', 'delete_segments+independent_segments+omit_endlist',
+  args.push('-f', 'hls', '-hls_time', '2', '-hls_list_size', '2700', '-hls_flags', 'delete_segments+independent_segments+omit_endlist',
     '-var_stream_map', vsm, '-master_pl_name', 'master.m3u8', path.join(dir, 'stream_%v.m3u8'));
 
-  const proc = spawn('ffmpeg', args, { windowsHide: true });
+  const proc = spawn(FFMPEG, args, { windowsHide: true });
   const sess = { key, viewer, proc, dir, lastHit: Date.now(), error: null, tracks: { ...tracks, selected: { audio: a?.index, sub: s?.index ?? null, burn: !!burn, copy } } };
   sessions.set(id, sess);
   let err = '';
@@ -113,6 +114,8 @@ export function release(id) {
   const s = sessions.get(id);
   if (s) s.lastHit = Math.min(s.lastHit, Date.now() - IDLE_MS + 4000);
 }
+
+export function keepalive(id) { const s = sessions.get(id); if (s) s.lastHit = Date.now(); return !!s; }
 
 export const count = () => sessions.size;
 

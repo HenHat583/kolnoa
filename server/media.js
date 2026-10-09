@@ -2,6 +2,7 @@
 import { spawn } from 'node:child_process';
 import { Readable } from 'node:stream';
 import { decode, parse, osHash } from './subs.js';
+import { FFMPEG, FFPROBE } from './paths.js';
 
 const TEXT_SUBS = new Set(['subrip', 'srt', 'ass', 'ssa', 'webvtt', 'mov_text', 'text']);
 
@@ -51,7 +52,7 @@ const cache = (fn, max = 200) => {
 // key = cache key (the url, or url#live for a short live probe)
 export const probe = cache(async (key, headers, url = key) => {
   const live = key.endsWith('#live');
-  const raw = JSON.parse((await run('ffprobe', ['-v', 'error', ...SAFE, ...ffHeaders(headers), ...(live ? ['-analyzeduration', '4000000', '-probesize', '4000000'] : []),
+  const raw = JSON.parse((await run(FFPROBE, ['-v', 'error', ...SAFE, ...ffHeaders(headers), ...(live ? ['-analyzeduration', '4000000', '-probesize', '4000000'] : []),
     '-print_format', 'json', '-show_format', '-show_streams', ...(live ? ['-show_programs'] : []), '-i', url], live ? 25000 : 60000)).toString());
   const tag = (s, k) => s.tags?.[k] || s.tags?.[k.toUpperCase()] || '';
   const videos = raw.streams.filter((s) => s.codec_type === 'video' && !s.disposition?.attached_pic).map((v) => ({
@@ -77,7 +78,7 @@ let nvenc;
 export const encoderFor = async (pref) => {
   if (pref === 'libx264') return 'libx264';
   if (pref === 'nvenc') return 'h264_nvenc';
-  nvenc ??= run('ffmpeg', ['-hide_banner', '-f', 'lavfi', '-i', 'color=black:s=256x256:d=0.2', '-c:v', 'h264_nvenc', '-f', 'null', '-'], 20000).then(() => true, () => false);
+  nvenc ??= run(FFMPEG, ['-hide_banner', '-f', 'lavfi', '-i', 'color=black:s=256x256:d=0.2', '-c:v', 'h264_nvenc', '-f', 'null', '-'], 20000).then(() => true, () => false);
   return (await nvenc) ? 'h264_nvenc' : 'libx264';
 };
 
@@ -96,7 +97,7 @@ export async function transcode(req, res, q, settings) {
   const args = ['-hide_banner', '-loglevel', 'error', ...SAFE, ...ffHeaders(headers), ...(t ? ['-ss', String(t)] : []), '-i', url,
     '-map', '0:v:0', '-map', audio ? `0:${+audio}` : '0:a:0?', '-sn', '-dn', '-map_chapters', '-1',
     ...vargs, ...aargs, '-f', 'mp4', '-movflags', 'frag_keyframe+empty_moov+default_base_moof', 'pipe:1'];
-  const ff = spawn('ffmpeg', args, { windowsHide: true });
+  const ff = spawn(FFMPEG, args, { windowsHide: true });
   let err = '';
   ff.stderr.on('data', (d) => { err = (err + d).slice(-2000); });
   ff.on('close', (code) => { if (code && !res.destroyed) console.warn('ffmpeg', code, err.trim()); });
@@ -112,7 +113,7 @@ export const subtitles = cache(async (url, lang) => {
 });
 
 export const embeddedSubtitles = cache(async (key, url, index, headers) =>
-  parse((await run('ffmpeg', ['-hide_banner', '-loglevel', 'error', ...SAFE, ...ffHeaders(headers), '-i', assertHttp(url), '-map', `0:${+index}`, '-f', 'srt', 'pipe:1'], 300000)).toString('utf8')));
+  parse((await run(FFMPEG, ['-hide_banner', '-loglevel', 'error', ...SAFE, ...ffHeaders(headers), '-i', assertHttp(url), '-map', `0:${+index}`, '-f', 'srt', 'pipe:1'], 300000)).toString('utf8')));
 
 export const videoHash = cache(async (url, headers) => {
   const chunk = async (range) => {

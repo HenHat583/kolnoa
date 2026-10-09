@@ -109,7 +109,7 @@
 .live-player .player-top { z-index: 2; }
 .live-player.show-controls .player-top { opacity: 1; pointer-events: auto; }
 .live-player .player-title small { color: #bbb; font-weight: 400; }
-.live-controls { position: absolute; left: 0; right: 0; bottom: 0; display: flex; align-items: center; gap: 2px; padding: 24px 8px 6px; background: linear-gradient(transparent, rgba(0,0,0,.8)); opacity: 0; transition: opacity .25s; pointer-events: none; }
+.live-controls { position: absolute; left: 0; right: 0; bottom: 0; display: flex; flex-direction: column; gap: 4px; padding: 24px 8px 6px; background: linear-gradient(transparent, rgba(0,0,0,.8)); opacity: 0; transition: opacity .25s; pointer-events: none; }
 .live-player.full .live-controls { padding: 40px 18px 14px; }
 .live-player.show-controls .live-controls { opacity: 1; pointer-events: auto; }
 .live-controls .spacer { flex: 1; }
@@ -162,3 +162,24 @@
 .live-player.compact .subtitles.raised { bottom: 44px; }
 .tv-setup { max-width: 760px; }
 .tv-setup .source-form { margin-top: 16px; }
+
+.live-controls .buttons { display: flex; align-items: center; gap: 2px; margin: 0; }
+.live-controls .seek.dvr { padding: 0 8px; }
+.live-badge { border: 0; cursor: pointer; }
+.live-badge.behind { background: #555; }
+.paused-badge { position: absolute; top: 72px; right: 24px; background: rgba(0,0,0,.65); padding: 6px 12px; border-radius: 999px; font-size: 14px; color: #fff; z-index: 2; }
+.rec-dot { margin-left: auto; color: #ef4444; font-weight: 800; animation: blink 1.2s steps(2) infinite; }
+@keyframes blink { 50% { opacity: .35; } }
+.rec-btn { color: #ef4444; font-size: 20px; line-height: 1; }
+.rec-btn.on { animation: blink 1.2s steps(2) infinite; }
+.rec-ico { color: #ef4444; font-size: 14px; }
+.link-btn.rec-on { color: #ef4444; font-weight: 700; }
+.small-btn { padding: 5px 12px; font-size: 13px; }
+.rec-list { list-style: none; margin: 0 0 22px; padding: 0; display: flex; flex-direction: column; gap: 8px; }
+.rec-row { display: flex; align-items: center; gap: 12px; padding: 10px 12px; background: var(--bg-2); border: 1px solid var(--line); border-radius: 12px; flex-wrap: wrap; }
+.rec-text { flex: 1; min-width: 200px; display: flex; flex-direction: column; gap: 2px; }
+.rec-status { font-size: 12px; font-weight: 700; color: var(--muted); }
+.rec-status.recording { color: #ef4444; animation: blink 1.2s steps(2) infinite; }
+.rec-status.done { color: var(--ok); }
+.rec-status.failed, .rec-status.missed { color: var(--danger); }
+.recordings section h2 { font-size: 17px; margin: 8px 0 10px; }

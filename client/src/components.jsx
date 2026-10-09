@@ -36,6 +36,7 @@ const P = {
   copy: <><rect x="8" y="8" width="12" height="12" rx="2" /><path d="M16 8V5a1 1 0 0 0-1-1H5a1 1 0 0 0-1 1v10a1 1 0 0 0 1 1h3" /></>,
   gear: <><circle cx="12" cy="12" r="3" /><path d="M12 2v3M12 19v3M2 12h3M19 12h3M4.9 4.9l2.1 2.1M17 17l2.1 2.1M4.9 19.1L7 17M17 7l2.1-2.1" /></>,
   film: <><rect x="3" y="4" width="18" height="16" rx="2" /><path d="M7 4v16M17 4v16M3 9h4M3 15h4M17 9h4M17 15h4" /></>,
+  rec: <><circle cx="12" cy="12" r="9" /><circle cx="12" cy="12" r="4" fill="currentColor" /></>,
   tv: <><rect x="3" y="6" width="18" height="13" rx="2" /><path d="M8 2l4 4 4-4" /></>,
   rewind: <path d="M11 6l-7 6 7 6zM20 6l-7 6 7 6z" fill="currentColor" />,
   ffwd: <path d="M13 6l7 6-7 6zM4 6l7 6-7 6z" fill="currentColor" />,
@@ -54,7 +55,7 @@ export const Empty = ({ icon = 'film', title, children }) => (
 );
 
 const NAV = [
-  ['', 'home', 'Board'], ['tv', 'tv', 'Live TV'], ['discover', 'discover', 'Discover'], ['library', 'library', 'Library'],
+  ['', 'home', 'Board'], ['tv', 'tv', 'Live TV'], ['recordings', 'rec', 'Recordings'], ['discover', 'discover', 'Discover'], ['library', 'library', 'Library'],
   ['calendar', 'calendar', 'Calendar'], ['addons', 'addons', 'Addons'], ['settings', 'settings', 'Settings'],
 ];
 
