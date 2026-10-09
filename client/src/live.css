@@ -183,3 +183,27 @@
 .rec-status.done { color: var(--ok); }
 .rec-status.failed, .rec-status.missed { color: var(--danger); }
 .recordings section h2 { font-size: 17px; margin: 8px 0 10px; }
+
+/* ---- Android app */
+.boot { min-height: 100vh; display: grid; place-items: center; }
+.native-video { width: 100%; height: 100%; display: block; background: transparent; }
+html.kn-native, html.kn-native body { background: transparent; }
+html.kn-native .player, html.kn-native .watch, html.kn-native .live-player, html.kn-native .live-player.full { background: transparent; }
+html.kn-native .tv-preview { background: transparent; }
+html.kn-native .tv-preview .preview-info, html.kn-native .tv-preview .schedule { background: var(--bg-2); }
+html.kn-native .modal { background: rgba(0, 0, 0, .9); }
+
+/* TV (remote): strong focus, no hover-only affordances */
+html.kn-tv :focus { outline: 3px solid #fff; outline-offset: 2px; border-radius: 8px; }
+html.kn-tv .poster:focus { outline: none; }
+html.kn-tv .poster:focus .poster-img { transform: scale(1.07); box-shadow: 0 0 0 4px #fff, 0 10px 30px rgba(0,0,0,.6); }
+html.kn-tv .poster:focus .poster-title { color: #fff; font-weight: 700; }
+html.kn-tv .ch-row:focus-within { background: rgba(139, 92, 246, .3); }
+html.kn-tv .nav-item:focus { outline-offset: -3px; }
+html.kn-tv .dismiss { display: none; }
+html.kn-tv .icon-btn:focus, html.kn-tv .btn:focus { outline: 3px solid #fff; transform: scale(1.06); }
+
+/* Touch: larger controls */
+html.kn-touch .player .icon-btn, html.kn-touch .live-player .icon-btn { padding: 12px; }
+html.kn-touch .seek input[type=range] { height: 8px; }
+html.kn-touch input[type=range]::-webkit-slider-thumb { width: 22px; height: 22px; }

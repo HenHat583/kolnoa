@@ -7,7 +7,6 @@ import { ROOT, DIST, PLATFORM, hasFfmpeg } from './paths.js';
 import * as store from './store.js';
 import * as stremio from './stremio.js';
 import * as iptv from './iptv.js';
-import * as torrent from './torrent.js';
 import * as media from './media.js';
 import * as live from './live.js';
 import * as dvr from './dvr.js';
@@ -19,6 +18,13 @@ const DEV = process.argv.includes('--dev');
 const MIME = { '.html': 'text/html', '.js': 'text/javascript', '.css': 'text/css', '.svg': 'image/svg+xml', '.png': 'image/png', '.ico': 'image/x-icon', '.json': 'application/json', '.woff2': 'font/woff2' };
 
 await store.load();
+// Torrent streaming is optional: its native helpers may be missing on some platforms (Android).
+// Loaded on first use, with a timeout, so it can never hold up the rest of the engine.
+let torrent = null, torrentP = null;
+const getTorrent = () => (torrentP ??= Promise.race([import('./torrent.js'), new Promise((_, rej) => setTimeout(() => rej(new Error('load timeout')), 20000))])
+  .then((m) => (torrent = m), (e) => { console.warn('torrents unavailable:', e.message); return null; }));
+const withTorrent = async () => (await getTorrent()) || (() => { throw Object.assign(new Error('Torrent streaming is not available on this device'), { status: 501 }); })();
+
 await iptv.init();
 recorder.init();
 stremio.pull().catch(() => {});
@@ -62,7 +68,7 @@ async function api(req, res, url) {
     return json(res, {
       ...store.publicState(),
       profileData: pid && store.profile(pid) ? store.data(pid) : null,
-      server: { ...s.server, lan: HOST === '127.0.0.1' ? [] : lanUrls(), torrents: torrent.activeCount(), liveSessions: live.count() + dvr.count(), epg: iptv.epgStatus(), platform: PLATFORM, ffmpeg: hasFfmpeg() },
+      server: { ...s.server, lan: HOST === '127.0.0.1' ? [] : lanUrls(), torrents: torrent?.activeCount() ?? 0, torrentSupport: torrentP ? !!torrent : null, liveSessions: live.count() + dvr.count(), epg: iptv.epgStatus(), platform: PLATFORM, ffmpeg: hasFfmpeg() },
     });
   }
   if (p === '/api/server' && M === 'PUT') { Object.assign(s.server, await body(req)); store.save(); return json(res, s.server); }
@@ -167,7 +173,7 @@ async function api(req, res, url) {
   if (p === '/api/subtitles') return json(res, await media.subtitles(q.get('url'), q.get('lang') || ''));
   if (p === '/api/subtitles/embedded') return json(res, await media.embeddedSubtitles(`${q.get('url')}#${q.get('index')}`, q.get('url'), q.get('index'), headers));
   if (p === '/api/hash') return json(res, await media.videoHash(media.assertHttp(q.get('url')), headers));
-  if ((m = p.match(/^\/api\/torrent\/([0-9a-fA-F]{40})\/stats$/))) return json(res, await torrent.stats(m[1], q.getAll('tr')));
+  if ((m = p.match(/^\/api\/torrent\/([0-9a-fA-F]{40})\/stats$/))) return json(res, await (await withTorrent()).stats(m[1], q.getAll('tr')));
   return json(res, { error: 'not found' }, 404);
 }
 
@@ -197,7 +203,7 @@ const server = http.createServer(async (req, res) => {
     if ((m = url.pathname.match(/^\/dvr\/(\w+)\/([\w.-]+)$/))) return dvr.serve(res, m[1], m[2]);
     if (url.pathname.startsWith('/iptv/')) return await iptvAddon(res, url.pathname);
     if ((m = url.pathname.match(/^\/live\/(\w+)\/([\w.-]+)$/))) return live.serve(res, m[1], m[2]);
-    if ((m = url.pathname.match(/^\/torrent\/([0-9a-fA-F]{40})(?:\/(\d+))?/))) return await torrent.serveFile(req, res, m[1], m[2], url.searchParams.getAll('tr'));
+    if ((m = url.pathname.match(/^\/torrent\/([0-9a-fA-F]{40})(?:\/(\d+))?/))) return await (await withTorrent()).serveFile(req, res, m[1], m[2], url.searchParams.getAll('tr'));
     if (url.pathname === '/transcode') return await media.transcode(req, res, url.searchParams, store.get().server);
     if (url.pathname === '/proxy') return await media.proxy(req, res, url.searchParams);
     if (vite) return vite.middlewares(req, res);

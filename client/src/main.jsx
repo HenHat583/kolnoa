@@ -6,6 +6,7 @@ import './live.css';
 import { NavBar, TopBar, Spinner, Empty } from './components.jsx';
 import { useRoute } from './lib/router.js';
 import { load, useStore } from './lib/store.js';
+import { initPlatform, waitForEngine } from './lib/platform.js';
 import Board from './pages/Board.jsx';
 import Discover from './pages/Discover.jsx';
 import Library from './pages/Library.jsx';
@@ -26,11 +27,11 @@ function App() {
   const profileId = useStore((s) => s.profileId);
   const [error, setError] = useState(null);
   const { parts, hash } = useRoute();
-  useEffect(() => { load().catch(setError); }, []);
+  useEffect(() => { initPlatform(); waitForEngine(load).catch(setError); }, []);
   useEffect(() => { if (parts[0] !== 'player') window.scrollTo(0, 0); }, [parts[0], parts[1], parts[2], parts[3]]);
 
   if (error) return <Empty title="Can't reach the Kolnoa server">{error.message}</Empty>;
-  if (!loaded) return <Spinner />;
+  if (!loaded) return <div className="boot"><Spinner label="Starting Kolnoa…" /></div>;
   if (!profileId || parts[0] === 'profiles') return <Profiles />;
   if (parts[0] === 'player') return <Player key={hash} />;
   if (parts[0] === 'tv' && (parts[1] === 'watch')) return <LiveTV />;

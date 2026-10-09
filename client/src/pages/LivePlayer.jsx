@@ -9,6 +9,7 @@ import { req } from '../lib/store.js';
 import { langName, escapeHtml, fmtTime } from '../lib/util.js';
 import { NATIVE, ENGINE } from '../lib/engine.js';
 import { Video } from '../lib/nativeVideo.jsx';
+import { setNativeFullscreen } from '../lib/platform.js';
 
 const HEVC = !NATIVE && !!document.createElement('video').canPlayType('video/mp4; codecs="hvc1.1.6.L120.90"');
 const MAX_RETRIES = 3;
@@ -42,6 +43,8 @@ export default function LivePlayer({ ch, full, title, subtitle, onBack, onExpand
   const [dvr, setDvr] = useState({ start: 0, end: 0, t: 0 });
   const [scrub, setScrub] = useState(null);
   const hideT = useRef();
+
+  useEffect(() => { if (full) { setNativeFullscreen(true); return () => setNativeFullscreen(false); } }, [full]);
 
   // ---- start the channel
   useEffect(() => {
@@ -159,14 +162,15 @@ export default function LivePlayer({ ch, full, title, subtitle, onBack, onExpand
   // Keyboard / TV remote (full mode): play-pause, ←/→ rewind/forward, m, f, c, r. Zapping and digits belong to the page.
   const keyRef = useRef();
   keyRef.current = (e) => {
-    if (!full || e.target.tagName === 'INPUT') return;
+    if (!full || e.defaultPrevented || e.target.tagName === 'INPUT') return;
     const k = e.key.toLowerCase();
     const fn = {
       ' ': togglePlay, mediaplaypause: togglePlay, k: togglePlay, m: toggleMute, f: toggleFullscreen, c: () => setMenu(menu === 'subs' ? null : 'subs'),
       arrowleft: () => canShift && seekTo(dvr.t - STEP), arrowright: () => canShift && (atLive ? null : seekTo(dvr.t + STEP)),
       mediarewind: () => canShift && seekTo(dvr.t - 30), mediafastforward: () => canShift && seekTo(dvr.t + 30), r: () => onRecord?.(),
+      enter: () => (document.activeElement?.closest('.live-controls') ? 'pass' : (bump(), setTimeout(() => document.querySelector('.live-controls .buttons button[aria-label="Play"], .live-controls .buttons button[aria-label="Pause"]')?.focus(), 50))),
     }[k];
-    if (fn) { e.preventDefault(); fn(); bump(); }
+    if (fn && fn() !== 'pass') { e.preventDefault(); bump(); }
   };
   useEffect(() => { const on = (e) => keyRef.current(e); addEventListener('keydown', on); return () => removeEventListener('keydown', on); }, []);
 

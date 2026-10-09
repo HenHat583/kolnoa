@@ -2,9 +2,11 @@
 // WebView, driven through the KolnoaPlayer Capacitor plugin. NativeVideo mimics the parts of the HTMLVideoElement
 // API the players use, so Player / LivePlayer work unchanged on both.
 import { forwardRef, useEffect, useImperativeHandle, useRef, useState } from 'react';
+import { registerPlugin } from '@capacitor/core';
 import { NATIVE } from './engine.js';
 
-const Plugin = () => window.Capacitor?.Plugins?.KolnoaPlayer;
+export const KolnoaPlayer = registerPlugin('KolnoaPlayer');
+const Plugin = () => (NATIVE ? KolnoaPlayer : null);
 
 const EVENTS = ['play', 'pause', 'playing', 'waiting', 'canplay', 'loadedmetadata', 'timeupdate', 'ended', 'error', 'seeking', 'seeked'];
 

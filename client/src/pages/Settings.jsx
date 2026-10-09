@@ -58,8 +58,8 @@ export default function Settings() {
       </section>
       <section>
         <h2>Streaming server <small className="muted">(all profiles)</small></h2>
-        <Select label="Transcoding encoder" value={server.encoder || 'auto'} options={[{ value: 'auto', label: 'Auto (GPU if available)' }, { value: 'nvenc', label: 'NVIDIA NVENC' }, { value: 'libx264', label: 'CPU (x264)' }]} onChange={(v) => saveServer({ encoder: v })} />
-        <p className="muted">Open Kolnoa on a TV, phone or another computer on your network:</p>
+        {server.ffmpeg && <Select label="Transcoding encoder" value={server.encoder || 'auto'} options={[{ value: 'auto', label: 'Auto (GPU if available)' }, { value: 'nvenc', label: 'NVIDIA NVENC' }, { value: 'libx264', label: 'CPU (x264)' }]} onChange={(v) => saveServer({ encoder: v })} />}
+        {server.lan?.length > 0 && <p className="muted">Open Kolnoa on a TV, phone or another computer on your network:</p>}
         <ul className="lan">{(server.lan || []).map((u) => <li key={u}><a href={u}>{u}</a></li>)}</ul>
         <p className="muted small">
           Active torrents: {server.torrents ?? 0} · Live channel sessions: {server.liveSessions ?? 0} · TV guide: {server.epg?.loading ? 'loading…' : `${server.epg?.programmes ?? 0} programmes for ${server.epg?.channels ?? 0} channels`}

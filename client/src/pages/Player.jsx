@@ -7,6 +7,7 @@ import { unb64, fmtTime, fmtBytes, langName, sameLang, episodeLabel, releasedOf,
 import { playStream } from './Detail.jsx';
 import { ENGINE, engineUrl, NATIVE } from '../lib/engine.js';
 import { Video } from '../lib/nativeVideo.jsx';
+import { setNativeFullscreen } from '../lib/platform.js';
 
 // ---- what the browser can decode natively
 const probeEl = document.createElement('video');
@@ -293,6 +294,8 @@ export default function Player() {
     return () => { live = false; };
   }, [selSub]);
 
+  useEffect(() => { setNativeFullscreen(true); return () => setNativeFullscreen(false); }, []);
+
   // ---- controls visibility, fullscreen, keyboard, media session
   const hideT = useRef();
   const bump = () => {
@@ -301,6 +304,8 @@ export default function Player() {
     hideT.current = setTimeout(() => { if (!videoRef.current?.paused && !L.current.menuOpen) setControls(false); }, 3000);
   };
   L.current.menuOpen = !!menu;
+  const controlsRef = useRef(controls);
+  controlsRef.current = controls || paused;
   useEffect(() => {
     const onFs = () => setFullscreen(!!document.fullscreenElement);
     document.addEventListener('fullscreenchange', onFs);
@@ -316,22 +321,30 @@ export default function Player() {
     else { setBuffering(true); setOffset(t); }
     setTime(t);
   };
+  // Touch: double-tap the left / right third to skip back / forward.
+  const touchSeek = (e) => {
+    const w = wrapRef.current.clientWidth, x = e.clientX;
+    if (x < w / 3) seek(absTime() - (settings.seekStep || 10)); else if (x > (2 * w) / 3) seek(absTime() + (settings.seekStep || 10)); else togglePlay();
+  };
   const toggleFs = () => (document.fullscreenElement ? document.exitFullscreen() : wrapRef.current.requestFullscreen());
   const setVol = (v) => { v = Math.max(0, Math.min(1, v)); setVolume(v); setMuted(false); localStorage.setItem('kolnoa:volume', v); };
   useEffect(() => { if (videoRef.current) { videoRef.current.volume = volume; videoRef.current.muted = muted; } }, [volume, muted]);
 
   const keyRef = useRef();
   keyRef.current = (e) => {
-    if (e.target.tagName === 'INPUT' && e.target.type !== 'range') return;
+    if (e.defaultPrevented || (e.target.tagName === 'INPUT' && e.target.type !== 'range')) return; // D-pad focus moves win
     const step = settings.seekStep || 10;
     const k = e.key.toLowerCase();
     const handled = {
-      ' ': togglePlay, k: togglePlay, arrowleft: () => seek(absTime() - step), arrowright: () => seek(absTime() + step),
+      ' ': togglePlay, k: togglePlay, mediaplaypause: togglePlay, mediarewind: () => seek(absTime() - 30), mediafastforward: () => seek(absTime() + 30),
+      enter: () => { if (document.activeElement?.closest('.player-bottom')) return 'pass'; setControls(true); setTimeout(() => wrapRef.current?.querySelector('.player-bottom .buttons button')?.focus(), 50); }, arrowleft: () => seek(absTime() - step), arrowright: () => seek(absTime() + step),
       arrowup: () => setVol(volume + 0.1), arrowdown: () => setVol(volume - 0.1), f: toggleFs, m: () => setMuted(!muted),
       n: () => next && playNext(), g: () => setSubDelay((d) => d - 0.25), h: () => setSubDelay((d) => d + 0.25),
-      escape: () => (menu ? setMenu(null) : !document.fullscreenElement && back()),
+      escape: () => (menu ? setMenu(null)
+        : document.activeElement?.closest('.player-bottom') ? (document.activeElement.blur(), setControls(false)) // TV: Back leaves the controls first
+          : !document.fullscreenElement && back()),
     }[k];
-    if (handled) { e.preventDefault(); handled(); bump(); }
+    if (handled && handled() !== 'pass') { e.preventDefault(); bump(); }
   };
   useEffect(() => {
     const on = (e) => keyRef.current(e);
@@ -380,7 +393,7 @@ export default function Player() {
         ref={videoRef}
         playsInline
         onClick={() => (menu ? setMenu(null) : togglePlay())}
-        onDoubleClick={toggleFs}
+        onDoubleClick={(e) => (document.documentElement.classList.contains('kn-touch') ? touchSeek(e) : toggleFs())}
         onPlay={() => { setPaused(false); bump(); }}
         onPause={() => { setPaused(true); saveNow(); setControls(true); }}
         onWaiting={() => setBuffering(true)}
@@ -529,7 +542,7 @@ function InfoMenu({ stream, plan, probe, stats, src, title }) {
       </dl>
       <div className="actions">
         <button className="btn" onClick={() => navigator.clipboard.writeText(src.url).then(() => setCopied(true))}><Icon name="copy" size={16} />{copied ? 'Copied' : 'Copy stream URL'}</button>
-        <button className="btn" onClick={m3u}><Icon name="external" size={16} />Open in VLC (.m3u)</button>
+        {!NATIVE && <button className="btn" onClick={m3u}><Icon name="external" size={16} />Open in VLC (.m3u)</button>}
       </div>
     </div>
   );

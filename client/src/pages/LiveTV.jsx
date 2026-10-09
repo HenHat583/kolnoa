@@ -310,12 +310,12 @@ function Watch({ org, list, chId, g }) {
   }, [digits]);
   const keyRef = useRef();
   keyRef.current = (e) => {
-    if (e.target.tagName === 'INPUT') return;
+    if (e.defaultPrevented || e.target.tagName === 'INPUT') return;
     if (/^\d$/.test(e.key)) { setDigits((d) => (d + e.key).slice(-4)); return; }
     const fn = {
       ArrowUp: () => zap(-1), PageUp: () => zap(-1), ArrowDown: () => zap(1), PageDown: () => zap(1), ChannelUp: () => zap(-1), ChannelDown: () => zap(1),
       Enter: () => setBanner((b) => !b), i: () => setBanner((b) => !b), g: () => go(['tv', 'guide'], { g }),
-      Escape: () => !document.fullscreenElement && back(), Backspace: () => back(),
+      Escape: () => (document.activeElement?.closest('.live-controls') ? document.activeElement.blur() : !document.fullscreenElement && back()), Backspace: () => back(),
     }[e.key];
     if (fn) { e.preventDefault(); fn(); }
   };

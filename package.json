@@ -1,6 +1,6 @@
 {
   "name": "kolnoa",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "private": true,
   "type": "module",
   "scripts": {
@@ -9,7 +9,10 @@
     "start": "node server/index.js",
     "test": "node --test server/*.test.js client/src/lib/*.test.js",
     "app": "vite build && electron .",
-    "dist:win": "vite build && electron-builder --win"
+    "dist:win": "vite build && electron-builder --win",
+    "build:engine": "node tools/build-engine.mjs",
+    "android:sync": "vite build && node tools/build-engine.mjs && cap sync android",
+    "android": "npm run android:sync && cd android && gradlew.bat assembleTvRelease assembleMobileRelease"
   },
   "dependencies": {
     "ffmpeg-static": "^5.3.0",
@@ -17,13 +20,19 @@
     "webtorrent": "^3.0.21"
   },
   "devDependencies": {
+    "@capacitor/cli": "^8.5.3",
     "@vitejs/plugin-react": "^6.1.2",
     "electron": "^44.7.0",
     "electron-builder": "^26.15.3",
-    "vite": "^8.3.4",
+    "esbuild": "^0.28.2",
+    "hls.js": "^1.7.3",
     "react": "^19.3.0",
     "react-dom": "^19.3.0",
-    "hls.js": "^1.7.3"
+    "vite": "^8.3.4",
+    "@capacitor/android": "^8.5.3",
+    "@capacitor/app": "^8.1.2",
+    "@capacitor/core": "^8.5.3",
+    "capacitor-nodejs": "https://github.com/hampoelz/capacitor-nodejs/releases/download/v1.0.0-beta.10/capacitor-nodejs.tgz"
   },
   "main": "desktop/main.js",
   "description": "Kolnoa media center",
@@ -42,6 +51,7 @@
       "server/**",
       "!server/*.test.js",
       "dist/**",
+      "!dist/nodejs/**",
       "!node_modules/ffprobe-static/bin/darwin/**",
       "!node_modules/ffprobe-static/bin/linux/**",
       "!node_modules/ffprobe-static/bin/win32/ia32/**",
