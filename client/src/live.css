@@ -207,3 +207,8 @@ html.kn-tv .icon-btn:focus, html.kn-tv .btn:focus { outline: 3px solid #fff; tra
 html.kn-touch .player .icon-btn, html.kn-touch .live-player .icon-btn { padding: 12px; }
 html.kn-touch .seek input[type=range] { height: 8px; }
 html.kn-touch input[type=range]::-webkit-slider-thumb { width: 22px; height: 22px; }
+
+/* TV: keep the three-column Live TV layout (groups | channels | preview) at TV resolutions */
+html.kn-tv .tv { grid-template-columns: 190px minmax(240px, 1fr) minmax(300px, 1.1fr); grid-template-rows: auto 1fr; height: calc(100vh - 64px); }
+html.kn-tv .tv-preview { grid-column: auto; grid-row: auto; margin-bottom: 0; }
+html.kn-tv .topbar { padding-top: 8px; padding-bottom: 8px; }
