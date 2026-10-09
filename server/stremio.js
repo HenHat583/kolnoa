@@ -4,7 +4,8 @@ import * as store from './store.js';
 const API = 'https://api.strem.io/api/';
 
 async function call(method, body) {
-  const r = await fetch(API + method, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
+  const r = await fetch(API + method, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) })
+    .catch((e) => { throw new Error(`Can't reach Stremio (${e.cause?.code || e.cause?.message || e.message})`); });
   const d = await r.json();
   if (d.error) throw Object.assign(new Error(d.error.message || String(d.error)), { status: 400 });
   return d.result;
@@ -26,8 +27,7 @@ export async function linkCreate() {
 export async function linkRead(code) {
   const { result } = await (await fetch(LINK + 'read?type=Read&code=' + encodeURIComponent(code))).json();
   if (!result?.authKey) return null;
-  const user = await call('getUser', { type: 'GetUser', authKey: result.authKey }).catch(() => null);
-  store.get().account = { email: user?.email || 'Stremio account', authKey: result.authKey, syncedAt: null };
+  store.get().account = { email: null, authKey: result.authKey, syncedAt: null };
   await pull();
   return store.get().account;
 }
@@ -43,6 +43,7 @@ export async function pull() {
   const s = store.get();
   if (!s.account) return;
   try {
+    s.account.email ||= (await call('getUser', { type: 'GetUser', authKey: s.account.authKey }).catch(() => null))?.email || null;
     const { addons } = await call('addonCollectionGet', { type: 'AddonCollectionGet', authKey: s.account.authKey, update: true });
     s.addons = addons.map(({ transportUrl, manifest, flags }) => ({ transportUrl, manifest, flags: flags || {} }));
     s.account.syncedAt = new Date().toISOString();

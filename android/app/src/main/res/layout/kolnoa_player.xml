@@ -7,4 +7,5 @@
     app:surface_type="texture_view"
     app:use_controller="false"
     app:resize_mode="fit"
+    android:background="#000000"
     app:shutter_background_color="#000000" />

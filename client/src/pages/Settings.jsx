@@ -77,7 +77,7 @@ function Account() {
     return (
       <section>
         <h2>Stremio account</h2>
-        <p>Signed in as <b>{account.email}</b>. Addons sync both ways: installs and removals here update your Stremio account, and changes made in Stremio arrive here (every 15 minutes, or with “Sync now”).</p>
+        <p>Signed in as <b>{account.email || 'your Stremio account'}</b>. Addons sync both ways: installs and removals here update your Stremio account, and changes made in Stremio arrive here (every 15 minutes, or with “Sync now”).</p>
         {account.error && <p className="error small">Last sync failed: {account.error}</p>}
         <div className="actions">
           <button className="btn" disabled={st.busy} onClick={() => run(accountSync, 'Addons synced.')}><Icon name="down" size={16} />Sync now</button>

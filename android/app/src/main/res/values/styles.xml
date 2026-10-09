@@ -13,8 +13,12 @@
         <item name="windowActionBar">false</item>
         <item name="windowNoTitle">true</item>
         <item name="android:background">@null</item>
+        <!-- Shows wherever the transparent WebView has no content (and behind video letterboxing). -->
+        <item name="android:windowBackground">@color/kolnoa_bg</item>
+        <item name="android:colorBackground">@color/kolnoa_bg</item>
     </style>
 
+    <color name="kolnoa_bg">#0C0B14</color>
 
     <style name="AppTheme.NoActionBarLaunch" parent="Theme.SplashScreen">
         <item name="android:background">@drawable/splash</item>

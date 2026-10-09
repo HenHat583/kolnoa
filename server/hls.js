@@ -97,6 +97,7 @@ export async function resolveMedia(url, http, signal) {
 }
 
 export const sleep = (ms, signal) => new Promise((res) => {
-  const t = setTimeout(res, ms);
-  signal?.addEventListener('abort', () => { clearTimeout(t); res(); }, { once: true });
+  const done = () => { clearTimeout(t); signal?.removeEventListener('abort', done); res(); }; // no listener left behind per poll
+  const t = setTimeout(done, ms);
+  signal?.addEventListener('abort', done, { once: true });
 });

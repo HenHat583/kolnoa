@@ -11,7 +11,7 @@ export const DATA = path.resolve(process.env.KOLNOA_DATA || path.join(ROOT, 'dat
 export const DIST = process.env.KOLNOA_DIST || path.join(ROOT, 'dist');
 export const RECORDINGS = path.resolve(process.env.KOLNOA_RECORDINGS || path.join(DATA, 'recordings'));
 // Scratch space (live HLS sessions, time-shift buffers), one per data folder so two running engines never clean up each other's files.
-export const TMP = path.join(os.tmpdir(), 'kolnoa-' + crypto.createHash('sha1').update(DATA.toLowerCase()).digest('hex').slice(0, 8));
+export const TMP = path.join(process.env.KOLNOA_TMP || os.tmpdir(), 'kolnoa-' + crypto.createHash('sha1').update(DATA.toLowerCase()).digest('hex').slice(0, 8));
 // Windows refuses to delete files another process still has open (ffmpeg finishing a segment): never let that crash the engine.
 export const rmQuiet = (p) => { try { fs.rmSync(p, { recursive: true, force: true }); } catch {} };
 export const FFMPEG = process.env.KOLNOA_FFMPEG || 'ffmpeg';

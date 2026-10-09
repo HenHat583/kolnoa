@@ -1,9 +1,9 @@
 // Torrent streaming engine: magnet → sequentially-prioritised HTTP range stream of one file.
 import WebTorrent from 'webtorrent';
-import os from 'node:os';
+import { TMP } from './paths.js';
 import path from 'node:path';
 
-const DIR = path.join(os.tmpdir(), 'kolnoa-torrents');
+const DIR = path.join(TMP, 'torrents');
 const IDLE_MS = 10 * 60 * 1000;
 const META_TIMEOUT_MS = 60 * 1000;
 const TRACKERS = [
