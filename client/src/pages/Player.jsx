@@ -26,6 +26,8 @@ const audioOk = (a) => !a || ['aac', 'mp3', 'opus', 'vorbis', 'flac'].includes(a
 
 function choosePlan(probe, audioIndex) {
   if (!probe) return { mode: 'direct' };
+  // HLS / MPEG-TS (live TV, catch-up) always go through ffmpeg; browsers can't play them progressively.
+  if (/hls|mpegts|applehttp/.test(probe.format)) return { mode: 'transcode', v: videoOk(probe.video) ? 'copy' : 'enc', a: 'enc', audio: audioIndex ?? probe.audio[0]?.index };
   const a = audioIndex != null ? probe.audio.find((x) => x.index === audioIndex) : probe.audio[0];
   const firstAudio = !a || a.index === probe.audio[0]?.index;
   const mp4 = /mp4|mov/.test(probe.format);
@@ -175,7 +177,7 @@ export default function Player() {
     const { meta } = L.current;
     const v = videoRef.current;
     const d = L.current.probe?.duration || (v && isFinite(v.duration) ? v.duration : 0);
-    if (!meta || !v || finished.current || !d) return;
+    if (!meta || !v || finished.current || !d || type === 'tv') return;
     const t = absTime();
     if (t < 5) return;
     if (t / d > 0.9) {
@@ -397,7 +399,7 @@ export default function Player() {
       )}
 
       <div className="player-bottom" onClick={(e) => e.stopPropagation()}>
-        <div className="seek">
+        <div className="seek" hidden={!duration}>
           <span>{fmtTime(shown)}</span>
           <input
             type="range" min="0" max={duration || 0} step="1" value={Math.min(shown, duration || 0)} aria-label="Seek"

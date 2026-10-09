@@ -1,6 +1,13 @@
-// Persistent state (addons, library, settings) in one JSON file, shared by every device on the LAN.
+// Persistent state in one JSON file, shared by every device on the LAN.
+// {
+//   version, account: {email, authKey, syncedAt} | null, addons: [...],
+//   profiles: [{id, name, avatar, color, kids, pinHash}],
+//   data: { [profileId]: { library, settings, tv } },
+//   iptv: { sources: [...] }, server: { encoder }
+// }
 import fs from 'node:fs';
 import path from 'node:path';
+import crypto from 'node:crypto';
 
 const FILE = path.resolve(process.env.KOLNOA_DATA || 'data', 'state.json');
 const DEFAULT_ADDONS = ['https://v3-cinemeta.strem.io/manifest.json', 'https://opensubtitles-v3.strem.io/manifest.json'];
@@ -15,29 +22,90 @@ export const DEFAULT_SETTINGS = {
   audioLanguage: '',
   autoplayNext: true,
   seekStep: 10,
-  encoder: 'auto',
+  disabledAddons: [],
 };
+export const DEFAULT_TV = { groupOrder: [], channelOrder: {}, hiddenGroups: [], hidden: [], favorites: [], numbers: {}, recent: [] };
 
 let state;
+
+export const newId = () => crypto.randomBytes(6).toString('hex');
+export const hashPin = (pin) => crypto.createHash('sha256').update('kolnoa:' + pin).digest('hex');
+
+const profileData = (d = {}) => ({
+  library: d.library || {},
+  settings: { ...DEFAULT_SETTINGS, ...d.settings },
+  tv: { ...DEFAULT_TV, ...d.tv },
+});
 
 export async function load() {
   try {
     state = JSON.parse(fs.readFileSync(FILE, 'utf8'));
   } catch {
-    state = { addons: [], library: {}, settings: {} };
+    state = { addons: [] };
     for (const transportUrl of DEFAULT_ADDONS) {
       try {
         const manifest = await (await fetch(transportUrl)).json();
         state.addons.push({ transportUrl, manifest, flags: { official: true, protected: transportUrl.includes('cinemeta') } });
       } catch (e) { console.warn('default addon failed', transportUrl, e.message); }
     }
-    save();
   }
-  state.settings = { ...DEFAULT_SETTINGS, ...state.settings };
+  if (!state.version) { // v1 → v2: single library/settings become the first profile
+    const id = newId();
+    const { encoder, ...settings } = state.settings || {};
+    state = {
+      version: 2, account: null, addons: state.addons || [],
+      profiles: [{ id, name: 'Main', avatar: '🍿', color: '#8b5cf6', kids: false, pinHash: null }],
+      data: { [id]: { library: state.library || {}, settings } },
+      iptv: { sources: [] }, server: { encoder: encoder || 'auto' },
+    };
+  }
+  for (const p of state.profiles) state.data[p.id] = profileData(state.data[p.id]);
+  save();
   return state;
 }
 
 export const get = () => state;
+export const profile = (id) => state.profiles.find((p) => p.id === id);
+export const data = (id) => {
+  if (!profile(id)) throw Object.assign(new Error('unknown profile'), { status: 404 });
+  return state.data[id];
+};
+
+export function createProfile({ name, avatar, color, kids, pin }) {
+  const p = { id: newId(), name: String(name || 'Profile').slice(0, 30), avatar: avatar || '🙂', color: color || '#8b5cf6', kids: !!kids, pinHash: pin ? hashPin(pin) : null };
+  state.profiles.push(p);
+  state.data[p.id] = profileData();
+  save();
+  return p;
+}
+
+export function updateProfile(id, { name, avatar, color, kids, pin }) {
+  const p = profile(id);
+  if (!p) throw Object.assign(new Error('unknown profile'), { status: 404 });
+  if (name != null) p.name = String(name).slice(0, 30);
+  if (avatar != null) p.avatar = avatar;
+  if (color != null) p.color = color;
+  if (kids != null) p.kids = !!kids;
+  if (pin !== undefined) p.pinHash = pin ? hashPin(pin) : null; // '' or null removes the PIN
+  save();
+  return p;
+}
+
+export function deleteProfile(id) {
+  if (state.profiles.length <= 1) throw Object.assign(new Error('the last profile cannot be deleted'), { status: 400 });
+  state.profiles = state.profiles.filter((p) => p.id !== id);
+  delete state.data[id];
+  save();
+}
+
+// What the client may see: no auth key, no PIN hashes, no IPTV passwords.
+export const publicState = () => ({
+  account: state.account && { email: state.account.email, syncedAt: state.account.syncedAt, error: state.account.error },
+  addons: state.addons,
+  profiles: state.profiles.map(({ pinHash, ...p }) => ({ ...p, hasPin: !!pinHash })),
+  iptvSources: state.iptv.sources.map(({ password, ...s }) => ({ ...s, hasPassword: !!password })),
+  server: state.server,
+});
 
 export function save() {
   fs.mkdirSync(path.dirname(FILE), { recursive: true });

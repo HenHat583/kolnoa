@@ -1,4 +1,4 @@
-// Kolnoa server: state API + streaming server (torrents, transcode, subtitles, proxy) + client.
+// Kolnoa server: state API (profiles, account, addons, IPTV) + streaming server (torrents, transcode, live HLS, subtitles, proxy) + client.
 import http from 'node:http';
 import fs from 'node:fs';
 import os from 'node:os';
@@ -6,8 +6,11 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 process.chdir(fileURLToPath(new URL('..', import.meta.url)));
 const store = await import('./store.js');
+const stremio = await import('./stremio.js');
+const iptv = await import('./iptv.js');
 import * as torrent from './torrent.js';
 import * as media from './media.js';
+import * as live from './live.js';
 
 const PORT = +process.env.PORT || 8787;
 const HOST = process.env.HOST || '0.0.0.0';
@@ -16,6 +19,8 @@ const DIST = path.resolve('dist');
 const MIME = { '.html': 'text/html', '.js': 'text/javascript', '.css': 'text/css', '.svg': 'image/svg+xml', '.png': 'image/png', '.ico': 'image/x-icon', '.json': 'application/json', '.woff2': 'font/woff2' };
 
 await store.load();
+await iptv.init();
+stremio.pull().catch(() => {});
 
 const json = (res, data, status = 200) => {
   res.writeHead(status, { 'Content-Type': 'application/json', 'Cache-Control': 'no-store', 'Access-Control-Allow-Origin': '*' });
@@ -28,31 +33,118 @@ const body = async (req) => {
 };
 const lanUrls = () => Object.values(os.networkInterfaces()).flat()
   .filter((i) => i && i.family === 'IPv4' && !i.internal).map((i) => `http://${i.address}:${PORT}`);
+const bad = (msg, status = 400) => Object.assign(new Error(msg), { status });
+
+// Stremio library item → Kolnoa library item.
+const convertItem = (i) => ({
+  _id: i._id, type: i.type, name: i.name, poster: i.poster, posterShape: i.posterShape || 'poster', background: i.background,
+  removed: !!i.removed, temp: !!i.temp, _ctime: i._ctime, _mtime: i._mtime,
+  state: {
+    lastWatched: i.state?.lastWatched || null, timeOffset: (i.state?.timeOffset || 0) / 1000, duration: (i.state?.duration || 0) / 1000,
+    video_id: i.state?.video_id || null, watched: i.state?.flaggedWatched && i.type === 'movie' ? [i._id] : [],
+    timesWatched: i.state?.timesWatched || 0, upNext: false, lastStream: null,
+  },
+});
 
 async function api(req, res, url) {
   const q = url.searchParams;
   const p = url.pathname;
   const s = store.get();
+  const M = req.method;
   let m;
 
-  if (p === '/api/state' && req.method === 'GET') return json(res, { ...s, server: { lan: lanUrls(), torrents: torrent.activeCount() } });
-  if (p === '/api/addons' && req.method === 'PUT') { s.addons = await body(req); store.save(); return json(res, s.addons); }
-  if (p === '/api/settings' && req.method === 'PUT') { s.settings = { ...s.settings, ...(await body(req)) }; store.save(); return json(res, s.settings); }
-  if ((m = p.match(/^\/api\/library\/(.+)$/))) {
-    const id = decodeURIComponent(m[1]);
-    if (req.method === 'PUT') { s.library[id] = await body(req); store.save(); return json(res, s.library[id]); }
-    if (req.method === 'DELETE') { delete s.library[id]; store.save(); return json(res, { ok: true }); }
+  if (p === '/api/state' && M === 'GET') {
+    const pid = q.get('profile');
+    return json(res, {
+      ...store.publicState(),
+      profileData: pid && store.profile(pid) ? store.data(pid) : null,
+      server: { ...s.server, lan: lanUrls(), torrents: torrent.activeCount(), liveSessions: live.count(), epg: iptv.epgStatus() },
+    });
   }
-  if (p === '/api/library' && req.method === 'POST') { // bulk import
-    for (const item of await body(req)) s.library[item._id] = item;
+  if (p === '/api/server' && M === 'PUT') { Object.assign(s.server, await body(req)); store.save(); return json(res, s.server); }
+
+  // ---- addons (written through to the Stremio account when signed in)
+  if (p === '/api/addons' && M === 'PUT') {
+    s.addons = (await body(req)).filter((a) => !a.flags?.builtin);
     store.save();
-    return json(res, s.library);
+    await stremio.push();
+    return json(res, store.publicState());
   }
 
-  // Stremio account API, relayed server-side (no CORS for third-party origins). Used only for the one-time import.
-  if ((m = p.match(/^\/api\/stremio\/(login|logout|addonCollectionGet|datastoreGet)$/)) && req.method === 'POST') {
-    const r = await fetch(`https://api.strem.io/api/${m[1]}`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(await body(req)) });
-    return json(res, await r.json(), r.status);
+  // ---- Stremio account
+  if (p === '/api/account/login' && M === 'POST') { const { email, password } = await body(req); await stremio.login(email, password); return json(res, store.publicState()); }
+  if (p === '/api/account/logout' && M === 'POST') { await stremio.logout(); return json(res, store.publicState()); }
+  if (p === '/api/account/sync' && M === 'POST') { await stremio.pull(); return json(res, store.publicState()); }
+
+  // ---- profiles
+  if (p === '/api/profiles' && M === 'POST') { store.createProfile(await body(req)); return json(res, store.publicState()); }
+  if ((m = p.match(/^\/api\/profiles\/(\w+)$/))) {
+    if (M === 'PUT') { store.updateProfile(m[1], await body(req)); return json(res, store.publicState()); }
+    if (M === 'DELETE') { store.deleteProfile(m[1]); return json(res, store.publicState()); }
+  }
+  if ((m = p.match(/^\/api\/profiles\/(\w+)\/unlock$/)) && M === 'POST') {
+    const prof = store.profile(m[1]);
+    return json(res, { ok: !!prof && (!prof.pinHash || prof.pinHash === store.hashPin(String((await body(req)).pin))) });
+  }
+
+  // ---- per-profile data
+  if ((m = p.match(/^\/api\/p\/(\w+)\/(.+)$/))) {
+    const d = store.data(m[1]);
+    const rest = m[2];
+    let k;
+    if ((k = rest.match(/^library\/(.+)$/))) {
+      const id = decodeURIComponent(k[1]);
+      if (M === 'PUT') { d.library[id] = await body(req); store.save(); return json(res, d.library[id]); }
+      if (M === 'DELETE') { delete d.library[id]; store.save(); return json(res, { ok: true }); }
+    }
+    if (rest === 'settings' && M === 'PUT') { d.settings = { ...d.settings, ...(await body(req)) }; store.save(); return json(res, d.settings); }
+    if (rest === 'tv' && M === 'PUT') { d.tv = { ...d.tv, ...(await body(req)) }; store.save(); return json(res, d.tv); }
+    if (rest === 'import-stremio-library' && M === 'POST') {
+      if (!s.account) throw bad('Sign in to your Stremio account first');
+      const items = (await stremio.libraryGet(s.account.authKey)).filter((i) => !i.removed || i.state?.timeOffset > 0).map(convertItem)
+        .filter((i) => !d.library[i._id] || new Date(d.library[i._id]._mtime) < new Date(i._mtime));
+      for (const i of items) d.library[i._id] = i;
+      store.save();
+      return json(res, { imported: items.length, library: d.library });
+    }
+  }
+
+  // ---- IPTV
+  if (p === '/api/iptv/sources' && M === 'POST') {
+    const { file, ...input } = await body(req);
+    if (!['m3u', 'xtream', 'file'].includes(input.type)) throw bad('unknown source type');
+    if (input.type === 'm3u') media.assertHttp(input.url);
+    if (input.type === 'xtream' && (!input.server || !input.username)) throw bad('server and username are required');
+    await iptv.addSource(input, file);
+    return json(res, store.publicState());
+  }
+  if ((m = p.match(/^\/api\/iptv\/sources\/(\w+)$/))) {
+    if (M === 'PUT') { iptv.updateSource(m[1], await body(req)); return json(res, store.publicState()); }
+    if (M === 'DELETE') { iptv.removeSource(m[1]); return json(res, store.publicState()); }
+  }
+  if ((m = p.match(/^\/api\/iptv\/sources\/(\w+)\/refresh$/)) && M === 'POST') {
+    const src = s.iptv.sources.find((x) => x.id === m[1]);
+    if (!src) throw bad('unknown source', 404);
+    try { await iptv.refresh(src); } catch (e) { src.error = e.message; store.save(); throw e; }
+    iptv.reloadEpg();
+    return json(res, store.publicState());
+  }
+  if (p === '/api/iptv/channels') return json(res, iptv.channels());
+  if (p === '/api/iptv/epg' && M === 'POST') {
+    const { ids, from, to } = await body(req);
+    return json(res, iptv.guide(ids.slice(0, 3000), +from || Date.now() - 3 * 3600e3, +to || Date.now() + 12 * 3600e3));
+  }
+  if (p === '/api/iptv/epg-channels') return json(res, iptv.epgChannels());
+  if (p === '/api/iptv/epg-map' && M === 'PUT') { iptv.setEpgMap(await body(req)); return json(res, { ok: true }); }
+  if (p === '/api/iptv/catchup') return json(res, iptv.catchupUrl(q.get('ch'), q.get('start'), +q.get('minutes')));
+
+  // ---- live sessions
+  if (p === '/api/live' && M === 'POST') {
+    const { ch, audio, sub, audioLang, subLang, hevc } = await body(req);
+    const c = iptv.channelById(ch);
+    if (!c) throw bad('unknown channel', 404);
+    const r = await live.start({ url: c.url, ua: c.ua, headers: c.headers, audio, sub, audioLang, subLang, hevc, encoder: s.server.encoder });
+    return json(res, { ...r, master: `/live/${r.id}/master.m3u8` });
   }
 
   const headers = q.get('h') ? JSON.parse(q.get('h')) : undefined;
@@ -62,6 +154,14 @@ async function api(req, res, url) {
   if (p === '/api/hash') return json(res, await media.videoHash(media.assertHttp(q.get('url')), headers));
   if ((m = p.match(/^\/api\/torrent\/([0-9a-fA-F]{40})\/stats$/))) return json(res, await torrent.stats(m[1], q.getAll('tr')));
   return json(res, { error: 'not found' }, 404);
+}
+
+// Built-in IPTV addon: /iptv/manifest.json, /iptv/{resource}/{type}/{id}[/{extra}].json
+async function iptvAddon(res, pathname) {
+  if (pathname === '/iptv/manifest.json') return json(res, iptv.manifest());
+  const m = pathname.match(/^\/iptv\/(catalog|meta|stream)\/(\w+)\/([^/]+?)(?:\/([^/]+))?\.json$/);
+  if (!m) return json(res, { error: 'not found' }, 404);
+  return json(res, await iptv.addon(m[1], m[2], decodeURIComponent(m[3]), m[4] && decodeURIComponent(m[4])));
 }
 
 async function serveStatic(req, res, url) {
@@ -77,8 +177,10 @@ const server = http.createServer(async (req, res) => {
   try {
     let m;
     if (url.pathname.startsWith('/api/')) return await api(req, res, url);
+    if (url.pathname.startsWith('/iptv/')) return await iptvAddon(res, url.pathname);
+    if ((m = url.pathname.match(/^\/live\/(\w+)\/([\w.-]+)$/))) return live.serve(res, m[1], m[2]);
     if ((m = url.pathname.match(/^\/torrent\/([0-9a-fA-F]{40})(?:\/(\d+))?/))) return await torrent.serveFile(req, res, m[1], m[2], url.searchParams.getAll('tr'));
-    if (url.pathname === '/transcode') return await media.transcode(req, res, url.searchParams, store.get().settings);
+    if (url.pathname === '/transcode') return await media.transcode(req, res, url.searchParams, store.get().server);
     if (url.pathname === '/proxy') return await media.proxy(req, res, url.searchParams);
     if (vite) return vite.middlewares(req, res);
     return await serveStatic(req, res, url);

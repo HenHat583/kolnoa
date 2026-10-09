@@ -1,10 +1,27 @@
-// App state mirrored from the server (addons, library, settings) + library mutations.
+// App state mirrored from the server (account, addons, profiles, the active profile's data) + mutations.
 import { useSyncExternalStore } from 'react';
 import { fetchManifest, normalizeUrl } from './addons.js';
 
-let state = { loaded: false, addons: [], library: {}, settings: {}, server: {} };
+const PROFILE_KEY = 'kolnoa:profile';
+const UNLOCK_KEY = 'kolnoa:unlocked';
+
+let state = {
+  loaded: false, profileId: null, profiles: [], account: null, serverAddons: [], builtin: [], addons: [], allAddons: [],
+  library: {}, settings: {}, tv: {}, iptvSources: [], server: {},
+};
 const listeners = new Set();
-const set = (patch) => { state = { ...state, ...patch }; listeners.forEach((l) => l()); };
+const set = (patch) => {
+  state = { ...state, ...patch };
+  // Addons visible to the active profile: account/server addons + built-in IPTV addon, minus the profile's disabled ones.
+  if (['serverAddons', 'builtin', 'settings', 'profiles', 'profileId'].some((k) => k in patch)) {
+    const all = [...state.serverAddons, ...state.builtin];
+    const off = new Set(state.settings.disabledAddons || []);
+    const kids = state.profiles.find((p) => p.id === state.profileId)?.kids;
+    state.allAddons = all;
+    state.addons = all.filter((a) => !off.has(a.transportUrl) && !(kids && a.manifest.behaviorHints?.adult));
+  }
+  listeners.forEach((l) => l());
+};
 
 export const getState = () => state;
 export const useStore = (select) => useSyncExternalStore(
@@ -12,43 +29,104 @@ export const useStore = (select) => useSyncExternalStore(
   () => select(state),
 );
 
-const req = async (method, url, body) => {
+export const req = async (method, url, body) => {
   const r = await fetch(url, { method, headers: { 'Content-Type': 'application/json' }, body: body && JSON.stringify(body) });
   const data = await r.json();
   if (!r.ok) throw new Error(data.error || `HTTP ${r.status}`);
   return data;
 };
+const P = (path) => `/api/p/${state.profileId}/${path}`;
+
+const applyPublic = (pub) => set({ account: pub.account, serverAddons: pub.addons, profiles: pub.profiles, iptvSources: pub.iptvSources, ...(pub.server ? { server: { ...state.server, ...pub.server } } : {}) });
+
+async function loadBuiltin() {
+  try {
+    const manifest = await (await fetch('/iptv/manifest.json')).json();
+    set({ builtin: manifest.catalogs.length ? [{ transportUrl: `${location.origin}/iptv/manifest.json`, manifest, flags: { builtin: true, protected: true } }] : [] });
+  } catch { set({ builtin: [] }); }
+}
 
 export async function load() {
-  set({ ...(await req('GET', '/api/state')), loaded: true });
+  let pid = localStorage.getItem(PROFILE_KEY);
+  const s = await req('GET', `/api/state${pid ? `?profile=${pid}` : ''}`);
+  if (!s.profiles.some((p) => p.id === pid)) pid = null;
+  const locked = pid && s.profiles.find((p) => p.id === pid).hasPin && sessionStorage.getItem(UNLOCK_KEY) !== pid;
+  if (locked) pid = null;
+  applyPublic(s);
+  set({ server: s.server, profileId: pid, ...(pid && s.profileData ? s.profileData : { library: {}, settings: {}, tv: {} }), loaded: true });
+  loadBuiltin();
 }
 // Pick up changes made from other devices.
-addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible' && state.loaded) load().catch(() => {}); });
+addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible' && state.profileId) load().catch(() => {}); });
+
+// ---- profiles
+export async function selectProfile(id, pin) {
+  const p = state.profiles.find((x) => x.id === id);
+  if (p?.hasPin) {
+    const { ok } = await req('POST', `/api/profiles/${id}/unlock`, { pin });
+    if (!ok) throw new Error('Wrong PIN');
+    sessionStorage.setItem(UNLOCK_KEY, id);
+  }
+  localStorage.setItem(PROFILE_KEY, id);
+  await load();
+}
+export const signOutProfile = () => { localStorage.removeItem(PROFILE_KEY); sessionStorage.removeItem(UNLOCK_KEY); set({ profileId: null }); };
+export const createProfile = async (p) => applyPublic(await req('POST', '/api/profiles', p));
+export const updateProfile = async (id, p) => applyPublic(await req('PUT', `/api/profiles/${id}`, p));
+export const deleteProfile = async (id) => {
+  applyPublic(await req('DELETE', `/api/profiles/${id}`));
+  if (id === state.profileId) signOutProfile();
+};
+export const currentProfile = () => state.profiles.find((p) => p.id === state.profileId);
+
+// ---- account
+export const accountLogin = async (email, password) => applyPublic(await req('POST', '/api/account/login', { email, password }));
+export const accountLogout = async () => applyPublic(await req('POST', '/api/account/logout'));
+export const accountSync = async () => applyPublic(await req('POST', '/api/account/sync'));
+export const importStremioLibrary = async () => {
+  const r = await req('POST', P('import-stremio-library'));
+  set({ library: r.library });
+  return r.imported;
+};
 
 // ---- addons
-const saveAddons = (addons) => { set({ addons }); return req('PUT', '/api/addons', addons); };
+const saveAddons = async (addons) => { set({ serverAddons: addons }); applyPublic(await req('PUT', '/api/addons', addons)); };
 
 export async function installAddon(url, manifest) {
   const transportUrl = normalizeUrl(url);
   manifest ||= await fetchManifest(transportUrl);
-  const rest = state.addons.filter((a) => a.transportUrl !== transportUrl && a.manifest.id !== manifest.id);
+  const rest = state.serverAddons.filter((a) => a.transportUrl !== transportUrl);
   return saveAddons([...rest, { transportUrl, manifest, flags: {} }]);
 }
-export const uninstallAddon = (transportUrl) => saveAddons(state.addons.filter((a) => a.transportUrl !== transportUrl));
+export const uninstallAddon = (transportUrl) => saveAddons(state.serverAddons.filter((a) => a.transportUrl !== transportUrl));
 export const moveAddon = (transportUrl, dir) => {
-  const list = [...state.addons];
+  const list = [...state.serverAddons];
   const i = list.findIndex((a) => a.transportUrl === transportUrl);
   const j = i + dir;
   if (i < 0 || j < 0 || j >= list.length) return;
   [list[i], list[j]] = [list[j], list[i]];
   return saveAddons(list);
 };
-export const isInstalled = (transportUrl) => state.addons.some((a) => a.transportUrl === transportUrl);
+export const setAddonEnabled = (transportUrl, on) => {
+  const off = new Set(state.settings.disabledAddons || []);
+  on ? off.delete(transportUrl) : off.add(transportUrl);
+  return saveSettings({ disabledAddons: [...off] });
+};
 
-// ---- settings
-export const saveSettings = (patch) => { set({ settings: { ...state.settings, ...patch } }); return req('PUT', '/api/settings', patch); };
+// ---- settings (per profile) + server settings
+export const saveSettings = (patch) => { set({ settings: { ...state.settings, ...patch } }); return req('PUT', P('settings'), patch); };
+export const saveServer = async (patch) => set({ server: { ...state.server, ...(await req('PUT', '/api/server', patch)) } });
 
-// ---- library
+// ---- live TV customisation (per profile)
+export const saveTv = (patch) => { set({ tv: { ...state.tv, ...patch } }); return req('PUT', P('tv'), patch).catch((e) => console.warn('tv save', e)); };
+
+// ---- IPTV sources (shared)
+export const addSource = async (src) => { applyPublic(await req('POST', '/api/iptv/sources', src)); await loadBuiltin(); };
+export const updateSource = async (id, patch) => { applyPublic(await req('PUT', `/api/iptv/sources/${id}`, patch)); await loadBuiltin(); };
+export const removeSource = async (id) => { applyPublic(await req('DELETE', `/api/iptv/sources/${id}`)); await loadBuiltin(); };
+export const refreshSource = async (id) => { applyPublic(await req('POST', `/api/iptv/sources/${id}/refresh`)); await loadBuiltin(); };
+
+// ---- library (per profile)
 const now = () => new Date().toISOString();
 const newItem = (meta) => ({
   _id: meta.id, type: meta.type, name: meta.name, poster: meta.poster, posterShape: meta.posterShape || 'poster',
@@ -59,16 +137,14 @@ const newItem = (meta) => ({
 const put = (item) => {
   item = { ...item, _mtime: now() };
   set({ library: { ...state.library, [item._id]: item } });
-  return req('PUT', `/api/library/${encodeURIComponent(item._id)}`, item).catch((e) => console.warn('library save', e));
+  return req('PUT', P(`library/${encodeURIComponent(item._id)}`), item).catch((e) => console.warn('library save', e));
 };
 const itemFor = (meta) => {
   const cur = state.library[meta.id];
   const base = cur || newItem(meta);
-  // refresh display fields from the latest meta
   return { ...base, name: meta.name || base.name, poster: meta.poster || base.poster, background: meta.background || base.background, logo: meta.logo || base.logo, posterShape: meta.posterShape || base.posterShape, state: { ...base.state } };
 };
 
-export const inLibrary = (id) => !!state.library[id] && !state.library[id].removed;
 export const addToLibrary = (meta) => put({ ...itemFor(meta), removed: false, temp: false });
 export const removeFromLibrary = (id) => state.library[id] && put({ ...state.library[id], removed: true });
 
@@ -91,9 +167,9 @@ export function finishVideo(meta, videoId, nextVideoId) {
 
 export function setWatched(meta, videoIds, watched) {
   const item = itemFor(meta);
-  const set_ = new Set(item.state.watched);
-  videoIds.forEach((v) => (watched ? set_.add(v) : set_.delete(v)));
-  item.state = { ...item.state, watched: [...set_] };
+  const s = new Set(item.state.watched);
+  videoIds.forEach((v) => (watched ? s.add(v) : s.delete(v)));
+  item.state = { ...item.state, watched: [...s] };
   return put(item);
 }
 
@@ -102,5 +178,3 @@ export const dismissContinue = (id) => state.library[id] && put({ ...state.libra
 export const continueWatching = (library) => Object.values(library)
   .filter((i) => i.state && (i.state.timeOffset > 0 || i.state.upNext))
   .sort((a, b) => new Date(b.state.lastWatched || 0) - new Date(a.state.lastWatched || 0));
-
-export const importLibrary = async (items) => set({ library: await req('POST', '/api/library', items) });

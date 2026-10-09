@@ -1,7 +1,11 @@
 import { useState } from 'react';
-import { Icon, Select, useSettings, useAddons, useLibrary } from '../components.jsx';
-import { saveSettings, installAddon, importLibrary, useStore } from '../lib/store.js';
+import { Icon, Select, useSettings } from '../components.jsx';
+import {
+  saveSettings, saveServer, useStore, currentProfile, accountLogin, accountLogout, accountSync, importStremioLibrary,
+  addSource, updateSource, removeSource, refreshSource,
+} from '../lib/store.js';
 import { LANGS, langName } from '../lib/util.js';
+import { Avatar } from './Profiles.jsx';
 
 const langOptions = [{ value: '', label: 'None' }, ...LANGS.map((l) => ({ value: l, label: langName(l) }))];
 
@@ -11,18 +15,34 @@ const Toggle = ({ label, checked, onChange }) => (
 const Range = ({ label, value, min, max, step, unit = '', onChange }) => (
   <label className="range-row"><span>{label}</span><input type="range" min={min} max={max} step={step} value={value} onChange={(e) => onChange(+e.target.value)} style={{ '--p': `${((value - min) / (max - min)) * 100}%` }} /><b>{value}{unit}</b></label>
 );
+const useAction = () => {
+  const [st, setSt] = useState({});
+  const run = async (fn, ok) => {
+    setSt({ busy: true });
+    try { const r = await fn(); setSt({ ok: typeof ok === 'function' ? ok(r) : ok }); } catch (e) { setSt({ error: e.message }); }
+  };
+  return [st, run];
+};
+const Status = ({ st }) => (st.error ? <p className="error small">{st.error}</p> : st.ok ? <p className="ok small">{st.ok}</p> : null);
 
 export default function Settings() {
   const s = useSettings();
   const server = useStore((x) => x.server);
+  const profile = useStore(() => currentProfile());
   return (
     <div className="page settings">
+      <section className="profile-section">
+        <Avatar p={profile} size={56} />
+        <div><h2>{profile.name}</h2><span className="muted small">Player, subtitle, library and channel settings below belong to this profile.</span></div>
+        <a className="btn" href="#/profiles">Switch / manage profiles</a>
+      </section>
+      <Account />
+      <IptvSources />
       <section>
         <h2>Player</h2>
         <Toggle label="Autoplay next episode" checked={s.autoplayNext} onChange={(v) => saveSettings({ autoplayNext: v })} />
         <Select label="Seek step" value={String(s.seekStep)} options={['5', '10', '15', '30'].map((v) => ({ value: v, label: `${v} seconds` }))} onChange={(v) => saveSettings({ seekStep: +v })} />
         <Select label="Preferred audio language" value={s.audioLanguage} options={[{ value: '', label: 'File default' }, ...langOptions.slice(1)]} onChange={(v) => saveSettings({ audioLanguage: v })} />
-        <Select label="Transcoding encoder" value={s.encoder} options={[{ value: 'auto', label: 'Auto (GPU if available)' }, { value: 'nvenc', label: 'NVIDIA NVENC' }, { value: 'libx264', label: 'CPU (x264)' }]} onChange={(v) => saveSettings({ encoder: v })} />
       </section>
       <section>
         <h2>Subtitles</h2>
@@ -37,79 +57,127 @@ export default function Settings() {
         </div>
       </section>
       <section>
-        <h2>Streaming server</h2>
+        <h2>Streaming server <small className="muted">(all profiles)</small></h2>
+        <Select label="Transcoding encoder" value={server.encoder || 'auto'} options={[{ value: 'auto', label: 'Auto (GPU if available)' }, { value: 'nvenc', label: 'NVIDIA NVENC' }, { value: 'libx264', label: 'CPU (x264)' }]} onChange={(v) => saveServer({ encoder: v })} />
         <p className="muted">Open Kolnoa on a TV, phone or another computer on your network:</p>
         <ul className="lan">{(server.lan || []).map((u) => <li key={u}><a href={u}>{u}</a></li>)}</ul>
-        <p className="muted small">Active torrents: {server.torrents ?? 0}. Idle torrents and their downloaded data are removed after 10 minutes.</p>
+        <p className="muted small">
+          Active torrents: {server.torrents ?? 0} · Live channel sessions: {server.liveSessions ?? 0} · TV guide: {server.epg?.loading ? 'loading…' : `${server.epg?.programmes ?? 0} programmes for ${server.epg?.channels ?? 0} channels`}
+        </p>
       </section>
-      <StremioImport />
     </div>
   );
 }
 
-const stremio = async (method, body) => {
-  const r = await fetch(`/api/stremio/${method}`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
-  const d = await r.json();
-  if (d.error) throw new Error(d.error.message || d.error);
-  return d.result;
-};
-
-const convertItem = (i) => ({
-  _id: i._id, type: i.type, name: i.name, poster: i.poster, posterShape: i.posterShape || 'poster', background: i.background,
-  removed: !!i.removed, temp: !!i.temp, _ctime: i._ctime, _mtime: i._mtime,
-  state: {
-    lastWatched: i.state?.lastWatched || null, timeOffset: (i.state?.timeOffset || 0) / 1000, duration: (i.state?.duration || 0) / 1000,
-    video_id: i.state?.video_id || null, watched: i.state?.flaggedWatched && i.type === 'movie' ? [i._id] : [],
-    timesWatched: i.state?.timesWatched || 0, upNext: false, lastStream: null,
-  },
-});
-
-function StremioImport() {
+function Account() {
+  const account = useStore((x) => x.account);
+  const profile = useStore(() => currentProfile());
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
-  const [st, setSt] = useState({});
-  const addons = useAddons();
-  const library = useLibrary();
+  const [st, run] = useAction();
+  if (account) {
+    return (
+      <section>
+        <h2>Stremio account</h2>
+        <p>Signed in as <b>{account.email}</b>. Addons sync both ways: installs and removals here update your Stremio account, and changes made in Stremio arrive here (every 15 minutes, or with “Sync now”).</p>
+        {account.error && <p className="error small">Last sync failed: {account.error}</p>}
+        <div className="actions">
+          <button className="btn" disabled={st.busy} onClick={() => run(accountSync, 'Addons synced.')}><Icon name="down" size={16} />Sync now</button>
+          <button className="btn" disabled={st.busy} onClick={() => run(importStremioLibrary, (n) => `Imported ${n} library items into ${profile.name}'s profile.`)}>Import Stremio library into {profile.name}</button>
+          <button className="btn danger" disabled={st.busy} onClick={() => run(accountLogout, 'Signed out. Addons stay installed on this server.')}>Sign out</button>
+        </div>
+        <Status st={st} />
+      </section>
+    );
+  }
+  return (
+    <section>
+      <h2>Stremio account</h2>
+      <p className="muted">Sign in to sync your addons (with their configurations) between Stremio and Kolnoa. Profiles are Kolnoa's own, so everyone at home shares the account's addons with their own library, settings and channel lists.</p>
+      <form className="import-form" onSubmit={(e) => { e.preventDefault(); run(() => accountLogin(email, password).then(() => setPassword('')), 'Signed in — addons synced.'); }}>
+        <input type="email" autoComplete="username" value={email} onChange={(e) => setEmail(e.target.value)} placeholder="Stremio email" aria-label="Stremio email" required />
+        <input type="password" autoComplete="current-password" value={password} onChange={(e) => setPassword(e.target.value)} placeholder="Password" aria-label="Stremio password" required />
+        <button className="btn primary" disabled={st.busy}>{st.busy ? 'Signing in…' : 'Sign in'}</button>
+      </form>
+      <p className="muted small">Your password goes only to Stremio's API. The server keeps the session key in its local data folder so it can keep syncing.</p>
+      <Status st={st} />
+    </section>
+  );
+}
 
-  const run = async (e) => {
+const EMPTY_SRC = { type: 'xtream', name: '', url: '', server: '', username: '', password: '', epgUrl: '', userAgent: '' };
+
+function IptvSources() {
+  const sources = useStore((x) => x.iptvSources);
+  const [adding, setAdding] = useState(false);
+  const [f, setF] = useState(EMPTY_SRC);
+  const [file, setFile] = useState(null);
+  const [st, run] = useAction();
+  const [rowSt, runRow] = useAction();
+  const field = (k, props = {}) => <input value={f[k]} onChange={(e) => setF({ ...f, [k]: e.target.value })} aria-label={props.placeholder} {...props} />;
+
+  const submit = (e) => {
     e.preventDefault();
-    setSt({ busy: true, log: 'Signing in…' });
-    try {
-      const { authKey } = await stremio('login', { type: 'Login', email, password, facebook: false });
-      setSt({ busy: true, log: 'Importing addons…' });
-      const { addons: remote } = await stremio('addonCollectionGet', { type: 'AddonCollectionGet', authKey, update: true });
-      let added = 0;
-      for (const a of remote) {
-        if (addons.some((x) => x.transportUrl === a.transportUrl)) continue;
-        await installAddon(a.transportUrl, a.manifest);
-        added++;
-      }
-      setSt({ busy: true, log: 'Importing library…' });
-      const items = (await stremio('datastoreGet', { authKey, collection: 'libraryItem', ids: [], all: true }))
-        .filter((i) => !i.removed || i.state?.timeOffset > 0)
-        .map(convertItem)
-        .filter((i) => !library[i._id] || new Date(library[i._id]._mtime) < new Date(i._mtime));
-      if (items.length) await importLibrary(items);
-      await stremio('logout', { type: 'Logout', authKey }).catch(() => {});
-      setSt({ done: `Imported ${added} addons and ${items.length} library items.` });
-      setPassword('');
-    } catch (err) {
-      setSt({ error: err.message });
-    }
+    run(async () => {
+      await addSource({ ...f, ...(f.type === 'file' ? { file: await file.text() } : {}) });
+      setF(EMPTY_SRC); setFile(null); setAdding(false);
+    }, 'Playlist added.');
   };
 
   return (
     <section>
-      <h2>Import from Stremio</h2>
-      <p className="muted">One-time copy of your Stremio account's addons and library. Your password is sent only to Stremio's API and is not stored.</p>
-      <form className="import-form" onSubmit={run}>
-        <input type="email" autoComplete="username" value={email} onChange={(e) => setEmail(e.target.value)} placeholder="Stremio email" aria-label="Stremio email" required />
-        <input type="password" autoComplete="current-password" value={password} onChange={(e) => setPassword(e.target.value)} placeholder="Password" aria-label="Stremio password" required />
-        <button className="btn primary" disabled={st.busy}><Icon name="down" size={16} />Import</button>
-      </form>
-      {st.log && <p className="muted small">{st.log}</p>}
-      {st.done && <p className="ok">{st.done}</p>}
-      {st.error && <p className="error">{st.error}</p>}
+      <h2>IPTV playlists <small className="muted">(all profiles)</small></h2>
+      {sources.length === 0 && !adding && <p className="muted">Add an M3U playlist or an Xtream Codes account to get live channels, a TV guide, catch-up, and IPTV movies & series.</p>}
+      <ul className="source-list">
+        {sources.map((src) => (
+          <li key={src.id}>
+            <div>
+              <b>{src.name}</b> <span className="chip small">{src.type === 'xtream' ? 'Xtream Codes' : src.type === 'file' ? 'M3U file' : 'M3U URL'}</span>
+              <div className="muted small">
+                {src.counts ? `${src.counts.channels} channels · ${src.counts.movies} movies · ${src.counts.series} series` : 'Not loaded'}
+                {src.updatedAt && ` · updated ${new Date(src.updatedAt).toLocaleString()}`}
+                {src.expires && ` · subscription until ${new Date(src.expires).toLocaleDateString()}`}
+              </div>
+              {src.error && <div className="error small">{src.error}</div>}
+              <label className="epg-url">
+                <span className="muted small">Guide (XMLTV) URL</span>
+                <input defaultValue={src.epgUrl} placeholder={src.type === 'xtream' ? 'Provided by the server' : 'From the playlist, or paste one'} onBlur={(e) => e.target.value !== src.epgUrl && runRow(() => updateSource(src.id, { epgUrl: e.target.value.trim() }), 'Guide reloading…')} aria-label="Guide URL" />
+              </label>
+            </div>
+            <div className="actions">
+              <Toggle label="On" checked={src.enabled} onChange={(v) => runRow(() => updateSource(src.id, { enabled: v }))} />
+              {src.type !== 'file' && <button className="btn" disabled={rowSt.busy} onClick={() => runRow(() => refreshSource(src.id), 'Refreshed.')}>Refresh</button>}
+              <button className="btn danger" onClick={() => confirm(`Remove ${src.name}?`) && runRow(() => removeSource(src.id))}><Icon name="trash" size={16} /></button>
+            </div>
+          </li>
+        ))}
+      </ul>
+      <Status st={rowSt} />
+      {!adding ? <button className="btn" onClick={() => setAdding(true)}><Icon name="plus" size={16} />Add playlist</button> : (
+        <form className="source-form" onSubmit={submit}>
+          <div className="tabs">
+            {[['xtream', 'Xtream Codes'], ['m3u', 'M3U URL'], ['file', 'M3U file']].map(([k, l]) => (
+              <button type="button" key={k} className={'tab' + (f.type === k ? ' on' : '')} onClick={() => setF({ ...f, type: k })}>{l}</button>
+            ))}
+          </div>
+          {field('name', { placeholder: 'Name (e.g. My IPTV)' })}
+          {f.type === 'xtream' && <>
+            {field('server', { placeholder: 'Server URL (http://host:port)', required: true })}
+            {field('username', { placeholder: 'Username', required: true, autoComplete: 'off' })}
+            {field('password', { placeholder: 'Password', type: 'password', required: true, autoComplete: 'new-password' })}
+          </>}
+          {f.type === 'm3u' && field('url', { placeholder: 'Playlist URL (http://…/get.php?…&type=m3u_plus)', required: true })}
+          {f.type === 'file' && <input type="file" accept=".m3u,.m3u8,audio/x-mpegurl" onChange={(e) => setFile(e.target.files[0])} required aria-label="Playlist file" />}
+          {f.type !== 'xtream' && field('epgUrl', { placeholder: 'Guide (XMLTV) URL — optional' })}
+          <details><summary className="muted small">Advanced</summary>{field('userAgent', { placeholder: 'User-Agent (default: VLC)' })}</details>
+          <div className="actions">
+            <button className="btn primary" disabled={st.busy}>{st.busy ? 'Loading playlist…' : 'Add'}</button>
+            <button className="btn" type="button" onClick={() => setAdding(false)}>Cancel</button>
+          </div>
+          <p className="muted small">Credentials stay on this server; they're needed to build stream links.</p>
+        </form>
+      )}
+      <Status st={st} />
     </section>
   );
 }

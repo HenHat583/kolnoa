@@ -1,12 +1,12 @@
 import { useState } from 'react';
 import { Icon, Spinner, Select, Empty, useAddons, useAsync } from '../components.jsx';
 import { COLLECTIONS, baseOf, normalizeUrl } from '../lib/addons.js';
-import { installAddon, uninstallAddon, moveAddon } from '../lib/store.js';
+import { installAddon, uninstallAddon, moveAddon, setAddonEnabled, accountSync, useStore, currentProfile } from '../lib/store.js';
 import { useRoute, go } from '../lib/router.js';
 
 const loadCollection = (url) => fetch(url).then((r) => r.json());
 
-function AddonCard({ addon, installed, index, count }) {
+function AddonCard({ addon, installed, index, count, enabled }) {
   const { manifest, transportUrl } = addon;
   const [busy, setBusy] = useState(false);
   const [err, setErr] = useState(null);
@@ -21,21 +21,24 @@ function AddonCard({ addon, installed, index, count }) {
     <div className="addon-card">
       <div className="addon-logo">{manifest.logo ? <img src={manifest.logo} alt="" loading="lazy" onError={(e) => { e.currentTarget.style.display = 'none'; }} /> : <Icon name="addons" />}</div>
       <div className="addon-body">
-        <div className="addon-name"><b>{manifest.name}</b><small>v{manifest.version}</small></div>
+        <div className="addon-name"><b>{manifest.name}</b><small>v{manifest.version}</small>{addon.flags?.builtin && <span className="chip small">Built-in</span>}</div>
         <p>{manifest.description}</p>
         <div className="chips">{(manifest.types || []).map((t) => <span key={t} className="chip small">{t}</span>)}</div>
         {err && <p className="error small">{err}</p>}
       </div>
       <div className="addon-actions">
+        {installed && enabled !== undefined && (
+          <label className="toggle compact" title="Enabled for this profile"><span>On for me</span><input type="checkbox" checked={enabled} onChange={(e) => setAddonEnabled(transportUrl, e.target.checked)} /><i /></label>
+        )}
         {installed ? (
           <>
             {!addon.flags?.protected && <button className="btn danger" disabled={busy} onClick={() => act(() => uninstallAddon(transportUrl))}><Icon name="trash" size={16} />Uninstall</button>}
             {configurable && <a className="btn" href={`${baseOf(transportUrl)}/configure`} target="_blank" rel="noreferrer"><Icon name="gear" size={16} />Configure</a>}
             <button className="btn" onClick={() => navigator.clipboard.writeText(transportUrl)}><Icon name="copy" size={16} />Copy URL</button>
-            <div className="reorder">
+            {!addon.flags?.builtin && <div className="reorder">
               <button className="icon-btn" disabled={index === 0} onClick={() => moveAddon(transportUrl, -1)} aria-label="Move up"><Icon name="up" size={18} /></button>
               <button className="icon-btn" disabled={index === count - 1} onClick={() => moveAddon(transportUrl, 1)} aria-label="Move down"><Icon name="down" size={18} /></button>
-            </div>
+            </div>}
           </>
         ) : needsConfig ? (
           <a className="btn primary" href={`${baseOf(transportUrl)}/configure`} target="_blank" rel="noreferrer"><Icon name="gear" size={16} />Configure</a>
@@ -48,7 +51,11 @@ function AddonCard({ addon, installed, index, count }) {
 }
 
 export default function Addons() {
-  const installed = useAddons();
+  const installed = useStore((s) => s.allAddons);
+  const active = useAddons();
+  const account = useStore((s) => s.account);
+  const profile = useStore(() => currentProfile());
+  const [syncing, setSyncing] = useState(false);
   const { query } = useRoute();
   const tab = query.get('tab') || 'installed';
   const type = query.get('type') || '';
@@ -73,6 +80,16 @@ export default function Addons() {
 
   return (
     <div className="page addons">
+      <div className="sync-banner">
+        {account ? (
+          <>
+            <span>🔗 Synced with Stremio account <b>{account.email}</b>{account.syncedAt && <small className="muted"> · {new Date(account.syncedAt).toLocaleString()}</small>}</span>
+            {account.error && <span className="error small">{account.error}</span>}
+            <button className="btn" disabled={syncing} onClick={async () => { setSyncing(true); await accountSync().catch(() => {}); setSyncing(false); }}>{syncing ? 'Syncing…' : 'Sync now'}</button>
+          </>
+        ) : <span className="muted">Addons are stored on this server. <a href="#/settings">Sign in to Stremio</a> to keep them in sync with your account.</span>}
+        <span className="muted small">Toggles marked “On for me” apply to {profile?.name}'s profile only.</span>
+      </div>
       <form className="install-url" onSubmit={install}>
         <input value={url} onChange={(e) => setUrl(e.target.value)} placeholder="Paste addon URL (https://…/manifest.json or stremio://…)" aria-label="Addon URL" />
         <button className="btn primary" disabled={installState.busy}><Icon name="plus" size={16} />Install</button>
@@ -92,7 +109,8 @@ export default function Addons() {
       {col.error && <p className="error">{col.error.message}</p>}
       <div className="addon-list">
         {shown.map((a) => (
-          <AddonCard key={a.transportUrl} addon={a} installed={installedUrls.has(a.transportUrl)} index={installed.findIndex((x) => x.transportUrl === a.transportUrl)} count={installed.length} />
+          <AddonCard key={a.transportUrl} addon={a} installed={installedUrls.has(a.transportUrl)} index={installed.findIndex((x) => x.transportUrl === a.transportUrl)} count={installed.filter((x) => !x.flags?.builtin).length}
+            enabled={tab === 'installed' ? active.some((x) => x.transportUrl === a.transportUrl) : undefined} />
         ))}
       </div>
       {!shown.length && !(tab !== 'installed' && col.loading) && <Empty icon="addons" title="No addons" />}

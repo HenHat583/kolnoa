@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from 'react';
 import { href, useRoute, go } from './lib/router.js';
-import { useStore } from './lib/store.js';
+import { useStore, currentProfile } from './lib/store.js';
 import { useNotifications } from './lib/series.js';
 import { episodeLabel } from './lib/util.js';
 
@@ -36,6 +36,7 @@ const P = {
   copy: <><rect x="8" y="8" width="12" height="12" rx="2" /><path d="M16 8V5a1 1 0 0 0-1-1H5a1 1 0 0 0-1 1v10a1 1 0 0 0 1 1h3" /></>,
   gear: <><circle cx="12" cy="12" r="3" /><path d="M12 2v3M12 19v3M2 12h3M19 12h3M4.9 4.9l2.1 2.1M17 17l2.1 2.1M4.9 19.1L7 17M17 7l2.1-2.1" /></>,
   film: <><rect x="3" y="4" width="18" height="16" rx="2" /><path d="M7 4v16M17 4v16M3 9h4M3 15h4M17 9h4M17 15h4" /></>,
+  tv: <><rect x="3" y="6" width="18" height="13" rx="2" /><path d="M8 2l4 4 4-4" /></>,
   rewind: <path d="M11 6l-7 6 7 6zM20 6l-7 6 7 6z" fill="currentColor" />,
   ffwd: <path d="M13 6l7 6-7 6zM4 6l7 6-7 6z" fill="currentColor" />,
 };
@@ -53,7 +54,7 @@ export const Empty = ({ icon = 'film', title, children }) => (
 );
 
 const NAV = [
-  ['', 'home', 'Board'], ['discover', 'discover', 'Discover'], ['library', 'library', 'Library'],
+  ['', 'home', 'Board'], ['tv', 'tv', 'Live TV'], ['discover', 'discover', 'Discover'], ['library', 'library', 'Library'],
   ['calendar', 'calendar', 'Calendar'], ['addons', 'addons', 'Addons'], ['settings', 'settings', 'Settings'],
 ];
 
@@ -68,7 +69,18 @@ export function NavBar() {
           <Icon name={icon} /><span>{label}</span>
         </a>
       ))}
+      <ProfileButton />
     </nav>
+  );
+}
+
+function ProfileButton() {
+  const p = useStore(() => currentProfile());
+  if (!p) return null;
+  return (
+    <a className="nav-item profile-btn" href="#/profiles" title="Switch profile">
+      <span className="avatar mini" style={{ background: p.color }}>{p.avatar}</span><span>{p.name}</span>
+    </a>
   );
 }
 
@@ -121,7 +133,8 @@ function Notifications() {
 export function Poster({ item, progress, onDismiss, to }) {
   const [broken, setBroken] = useState(false);
   const shape = item.posterShape || 'poster';
-  const link = to || href(['detail', item.type, item.id || item._id]);
+  const id = item.id || item._id;
+  const link = to || (id.startsWith('iptv:c:') ? href(['tv', 'watch'], { ch: id.slice(7) }) : href(['detail', item.type, id]));
   return (
     <a className={`poster ${shape}`} href={link} title={item.name}>
       <div className="poster-img">

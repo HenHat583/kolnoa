@@ -1,6 +1,7 @@
 import { createRoot } from 'react-dom/client';
 import { useEffect, useState } from 'react';
 import './styles.css';
+import './live.css';
 import { NavBar, TopBar, Spinner, Empty } from './components.jsx';
 import { useRoute } from './lib/router.js';
 import { load, useStore } from './lib/store.js';
@@ -13,11 +14,14 @@ import Player from './pages/Player.jsx';
 import Addons from './pages/Addons.jsx';
 import Calendar from './pages/Calendar.jsx';
 import Settings from './pages/Settings.jsx';
+import LiveTV from './pages/LiveTV.jsx';
+import Profiles from './pages/Profiles.jsx';
 
-const PAGES = { '': Board, discover: Discover, library: Library, search: Search, detail: Detail, addons: Addons, calendar: Calendar, settings: Settings };
+const PAGES = { '': Board, discover: Discover, library: Library, search: Search, detail: Detail, addons: Addons, calendar: Calendar, settings: Settings, tv: LiveTV };
 
 function App() {
   const loaded = useStore((s) => s.loaded);
+  const profileId = useStore((s) => s.profileId);
   const [error, setError] = useState(null);
   const { parts, hash } = useRoute();
   useEffect(() => { load().catch(setError); }, []);
@@ -25,14 +29,16 @@ function App() {
 
   if (error) return <Empty title="Can't reach the Kolnoa server">{error.message}</Empty>;
   if (!loaded) return <Spinner />;
+  if (!profileId || parts[0] === 'profiles') return <Profiles />;
   if (parts[0] === 'player') return <Player key={hash} />;
+  if (parts[0] === 'tv' && (parts[1] === 'watch')) return <LiveTV />;
   const Page = PAGES[parts[0] || ''] || Board;
   return (
     <div className="app">
       <NavBar />
       <main>
         <TopBar />
-        <Page key={parts[0] === 'detail' ? parts.slice(0, 3).join('/') : parts[0]} />
+        <Page key={(parts[0] === 'detail' ? parts.slice(0, 3).join('/') : parts[0]) + ':' + profileId} />
       </main>
     </div>
   );

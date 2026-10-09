@@ -11,9 +11,14 @@ export function assertHttp(url) {
   return url;
 }
 
-const ffHeaders = (h) => (h && Object.keys(h).length ? ['-headers', Object.entries(h).map(([k, v]) => `${k}: ${v}\r\n`).join('')] : []);
+const ffHeaders = (h) => {
+  const all = Object.entries(h || {});
+  const ua = all.find(([k]) => k.toLowerCase() === 'user-agent')?.[1];
+  const rest = all.filter(([k]) => k.toLowerCase() !== 'user-agent');
+  return [...(ua ? ['-user_agent', ua] : []), ...(rest.length ? ['-headers', rest.map(([k, v]) => `${k}: ${v}\r\n`).join('')] : [])];
+};
 // Keep ffmpeg from following a playlist/redirect onto file: or other local protocols.
-const SAFE = ['-protocol_whitelist', 'http,https,tcp,tls,crypto'];
+const SAFE = ['-protocol_whitelist', 'http,https,tcp,tls,crypto,hls'];
 
 function run(cmd, args, timeoutMs = 120000) {
   return new Promise((resolve, reject) => {
@@ -43,14 +48,22 @@ const cache = (fn, max = 200) => {
   };
 };
 
-export const probe = cache(async (url, headers) => {
-  const raw = JSON.parse((await run('ffprobe', ['-v', 'error', ...SAFE, ...ffHeaders(headers), '-print_format', 'json', '-show_format', '-show_streams', '-i', url], 60000)).toString());
+// key = cache key (the url, or url#live for a short live probe)
+export const probe = cache(async (key, headers, url = key) => {
+  const live = key.endsWith('#live');
+  const raw = JSON.parse((await run('ffprobe', ['-v', 'error', ...SAFE, ...ffHeaders(headers), ...(live ? ['-analyzeduration', '4000000', '-probesize', '4000000'] : []),
+    '-print_format', 'json', '-show_format', '-show_streams', ...(live ? ['-show_programs'] : []), '-i', url], live ? 25000 : 60000)).toString());
   const tag = (s, k) => s.tags?.[k] || s.tags?.[k.toUpperCase()] || '';
-  const v = raw.streams.find((s) => s.codec_type === 'video' && !s.disposition?.attached_pic);
+  const videos = raw.streams.filter((s) => s.codec_type === 'video' && !s.disposition?.attached_pic).map((v) => ({
+    index: v.index, codec: v.codec_name, profile: v.profile, pixFmt: v.pix_fmt, width: v.width, height: v.height,
+    hdr: /smpte2084|arib-std-b67/.test(v.color_transfer || ''), cc: !!v.closed_captions,
+  }));
   return {
     duration: +raw.format?.duration || 0,
     format: raw.format?.format_name || '',
-    video: v && { codec: v.codec_name, profile: v.profile, pixFmt: v.pix_fmt, width: v.width, height: v.height, hdr: /smpte2084|arib-std-b67/.test(v.color_transfer || '') },
+    video: videos[0],
+    videos,
+    programs: (raw.programs || []).map((p) => (p.streams || []).map((x) => x.index)),
     audio: raw.streams.filter((s) => s.codec_type === 'audio').map((s) => ({
       index: s.index, codec: s.codec_name, channels: s.channels, lang: tag(s, 'language'), title: tag(s, 'title'), default: !!s.disposition?.default,
     })),
@@ -61,7 +74,7 @@ export const probe = cache(async (url, headers) => {
 });
 
 let nvenc;
-const encoderFor = async (pref) => {
+export const encoderFor = async (pref) => {
   if (pref === 'libx264') return 'libx264';
   if (pref === 'nvenc') return 'h264_nvenc';
   nvenc ??= run('ffmpeg', ['-hide_banner', '-f', 'lavfi', '-i', 'color=black:s=256x256:d=0.2', '-c:v', 'h264_nvenc', '-f', 'null', '-'], 20000).then(() => true, () => false);

@@ -21,6 +21,7 @@ export default function Detail() {
   const library = useLibrary();
   const { parts } = useRoute();
   const [, type, id, videoId] = parts;
+  useEffect(() => { if (id?.startsWith('iptv:c:')) location.replace(href(['tv', 'watch'], { ch: id.slice(7) })); }, [id]);
   const s = useAsync(() => getMeta(addons, type, id), [type, id, addons.length]);
   const [trailer, setTrailer] = useState(null);
   const [logoBroken, setLogoBroken] = useState(false);
