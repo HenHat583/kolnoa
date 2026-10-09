@@ -66,6 +66,7 @@ public class KolnoaPlayerPlugin extends Plugin {
     private PlayerView view;
     private FrameLayout layer;
     private final Handler main = new Handler(Looper.getMainLooper());
+    private int[] rect = {0, 0, 0, 0}; // last page rectangle (px), applied whenever the view exists
     private final Runnable ticker = new Runnable() {
         @Override public void run() {
             if (player == null) return;
@@ -88,13 +89,11 @@ public class KolnoaPlayerPlugin extends Plugin {
         layer = new FrameLayout(act);
         layer.setBackgroundColor(Color.TRANSPARENT);
         parent.addView(layer, 0, new ViewGroup.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
-        view = new PlayerView(act);
-        view.setUseController(false);
-        view.setResizeMode(AspectRatioFrameLayout.RESIZE_MODE_FIT);
-        view.setShutterBackgroundColor(Color.BLACK);
+        view = (PlayerView) android.view.LayoutInflater.from(act).inflate(R.layout.kolnoa_player, layer, false);
         if (view.getSubtitleView() != null) view.getSubtitleView().setVisibility(View.GONE); // the page renders cues
         view.setPlayer(player);
         layer.addView(view, new FrameLayout.LayoutParams(0, 0));
+        applyRect();
         main.post(ticker);
     }
 
@@ -167,12 +166,17 @@ public class KolnoaPlayerPlugin extends Plugin {
         final int x = Math.round(call.getFloat("x", 0f) * d), y = Math.round(call.getFloat("y", 0f) * d);
         final int w = Math.round(call.getFloat("width", 0f) * d), h = Math.round(call.getFloat("height", 0f) * d);
         main.post(() -> {
-            if (view == null) return;
-            FrameLayout.LayoutParams lp = new FrameLayout.LayoutParams(w, h);
-            lp.leftMargin = x; lp.topMargin = y;
-            view.setLayoutParams(lp);
+            rect = new int[] {x, y, w, h};
+            applyRect();
             call.resolve();
         });
+    }
+
+    private void applyRect() {
+        if (view == null) return;
+        FrameLayout.LayoutParams lp = new FrameLayout.LayoutParams(rect[2], rect[3]);
+        lp.leftMargin = rect[0]; lp.topMargin = rect[1];
+        view.setLayoutParams(lp);
     }
 
     /** type: "audio" | "text"; id: "group:track" or null to switch text off. */
@@ -225,10 +229,15 @@ public class KolnoaPlayerPlugin extends Plugin {
         boolean on = Boolean.TRUE.equals(call.getBoolean("on", false));
         Context ctx = getContext();
         Intent i = new Intent(ctx, RecordingService.class).putExtra("text", call.getString("text", "Recording"));
-        if (on) {
-            if (Build.VERSION.SDK_INT >= 26) ctx.startForegroundService(i); else ctx.startService(i);
-        } else ctx.stopService(i);
-        call.resolve();
+        try {
+            if (on) {
+                if (Build.VERSION.SDK_INT >= 26) ctx.startForegroundService(i); else ctx.startService(i);
+            } else ctx.stopService(i);
+            call.resolve();
+        } catch (Exception e) {
+            // Android 12+ refuses to start foreground services from the background; the page retries later.
+            call.reject("keepAlive: " + e.getMessage());
+        }
     }
 
     @PluginMethod

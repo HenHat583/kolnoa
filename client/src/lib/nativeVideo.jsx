@@ -24,7 +24,7 @@ export class NativeVideo extends EventTarget {
   _on(e) {
     switch (e.type) {
       case 'time':
-        this._t = e.position; this._d = e.duration; this._s = [e.seekStart ?? 0, e.seekEnd ?? e.duration]; this._live = !!e.live;
+        this._t = e.position; this._tAt = performance.now(); this._d = e.duration; this._s = [e.seekStart ?? 0, e.seekEnd ?? e.duration]; this._live = !!e.live;
         this._emit('timeupdate');
         break;
       case 'state':
@@ -46,8 +46,12 @@ export class NativeVideo extends EventTarget {
     this._ready = 0; this._t = start; this.error = null;
     Plugin()?.load({ url: u, headers: this.headers || {}, start });
   }
-  get currentTime() { return this._t; }
-  set currentTime(t) { this._t = t; this._emit('seeking'); Plugin()?.seek({ time: t }); }
+  // Position events arrive every 250 ms; interpolate between them so subtitles stay in sync.
+  get currentTime() {
+    if (this._paused || this._ready < 4 || !this._tAt) return this._t;
+    return this._t + Math.min(0.5, ((performance.now() - this._tAt) / 1000) * this._rate);
+  }
+  set currentTime(t) { this._t = t; this._tAt = 0; this._emit('seeking'); Plugin()?.seek({ time: t }); }
   get duration() { return this._live ? this._s[1] : this._d; }
   get seekable() { const [s, e] = this._s; return { length: e > s ? 1 : 0, start: () => s, end: () => e }; }
   get paused() { return this._paused; }

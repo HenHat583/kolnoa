@@ -46,7 +46,7 @@ export async function initPlatform() {
       if (want !== on) {
         on = want;
         const rec = active.find((r) => r.status === 'recording');
-        await P().KolnoaPlayer.keepAlive({ on, text: rec ? `Recording ${rec.title}` : `${active.length} recording(s) scheduled` });
+        await P().KolnoaPlayer.keepAlive({ on, text: rec ? `Recording ${rec.title}` : `${active.length} recording(s) scheduled` }).catch(() => { on = !on; }); // retry next tick
       }
     } catch {}
   };
