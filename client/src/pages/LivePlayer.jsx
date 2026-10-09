@@ -1,7 +1,8 @@
 // Live channel player.
-//  Web/desktop: the engine turns the channel into an HLS session (ffmpeg, 90-minute window) played with hls.js.
-//  Android: the engine mirrors HLS channels into a local time-shift buffer (/api/dvr) played by Media3;
-//           TS channels play directly.
+//  HLS channels: the engine mirrors the provider's segments into a local 90-minute time-shift buffer (/api/dvr),
+//  played untouched by hls.js (desktop) or Media3 (Android). Desktop falls back to an ffmpeg session (/api/live)
+//  for plain TS channels, codecs the browser can't decode, another audio track or embedded subtitles.
+//  Android plays TS channels directly.
 //  The seek bar spans the current programme (TV guide). Inside the local buffer it seeks; before it, on channels
 //  with catch-up, playback re-opens from the provider's archive at that moment ("from"), and LIVE returns.
 import { useEffect, useRef, useState } from 'react';
@@ -52,6 +53,7 @@ export default function LivePlayer({ ch, full, title, subtitle, onBack, onExpand
   const [controls, setControls] = useState(true);
   const [dvr, setDvr] = useState({ start: 0, end: 0, t: 0 });
   const [from, setFrom] = useState(null); // wall-clock ms when playing from the archive, null = live
+  const [ff, setFf] = useState(false); // desktop: this channel needs the ffmpeg session
   const [scrub, setScrub] = useState(null);
   const hideT = useRef();
 
@@ -74,14 +76,32 @@ export default function LivePlayer({ ch, full, title, subtitle, onBack, onExpand
         v.src = r.url;
         v.play();
       }, (e) => fail(e.message));
-    } else if (NATIVE) {
+    } else if (NATIVE || (!from && !ff && sel.audio == null && sel.sub == null && Hls.isSupported())) {
       req('POST', '/api/dvr', { ch: ch.id, viewer: VIEWER }).then((r) => {
         if (!live) return r.id && navigator.sendBeacon(`/api/live/${r.id}/release`);
         sessionId = r.id;
         if (r.id) startPing(r.id);
-        v.headers = r.headers || null;
-        v.src = r.direct ? r.url : ENGINE + r.url;
-        v.play();
+        if (NATIVE) {
+          v.headers = r.headers || null;
+          v.src = r.direct ? r.url : ENGINE + r.url;
+          return v.play();
+        }
+        if (r.direct) return setFf(true); // plain TS: the browser needs ffmpeg's HLS
+        setSess({ id: r.id, dvr: true, tracks: null });
+        let recovered = false;
+        hls = new Hls({ backBufferLength: 90 * 60, enableWorker: true, renderTextTracksNatively: true, subtitleDisplay: false });
+        hls.on(Hls.Events.MANIFEST_PARSED, () => v.play().catch(() => setPaused(true)));
+        hls.on(Hls.Events.ERROR, (_, d) => {
+          if (!d.fatal) return;
+          // Codec the browser can't take, or media that keeps failing: let ffmpeg repackage / transcode it.
+          if (d.type === Hls.ErrorTypes.MEDIA_ERROR && !recovered && !/codec|incompatible/i.test(d.details)) { recovered = true; return hls.recoverMediaError(); }
+          hls.destroy();
+          if (d.type !== Hls.ErrorTypes.NETWORK_ERROR) return live && setFf(true);
+          if (retry < MAX_RETRIES) setTimeout(() => live && setRetry((n) => n + 1), 1500);
+          else fail('The channel stopped responding.');
+        });
+        hls.loadSource(ENGINE + r.url);
+        hls.attachMedia(v);
       }, (e) => fail(e.message));
     } else {
       const at = from && { from, wall: wallOf(from, epg.find((p) => p.s <= from && from < p.e)) };
@@ -93,7 +113,8 @@ export default function LivePlayer({ ch, full, title, subtitle, onBack, onExpand
         if (Hls.isSupported()) {
           // No liveMaxLatency: a paused viewer must be allowed to fall behind the live edge (time-shift).
           // From the archive, start at its first segment, not at the (fast-growing) edge.
-          hls = new Hls({ liveSyncDurationCount: 2, backBufferLength: 90 * 60, enableWorker: true, renderTextTracksNatively: true, subtitleDisplay: false, startPosition: from ? 0 : -1 });
+          // ffmpeg writes 2 s segments in bursts as the provider's (often 6 s) segments arrive: keep 12 s of slack.
+          hls = new Hls({ liveSyncDuration: 12, backBufferLength: 90 * 60, enableWorker: true, renderTextTracksNatively: true, subtitleDisplay: false, startPosition: from ? 0 : -1 });
           hls.on(Hls.Events.MANIFEST_PARSED, () => v.play().catch(() => setPaused(true)));
           hls.on(Hls.Events.SUBTITLE_TRACKS_UPDATED, (_, d) => { if (d.subtitleTracks.length) hls.subtitleTrack = 0; }); // cues load hidden; we draw them
           hls.on(Hls.Events.ERROR, (_, d) => {
@@ -117,7 +138,14 @@ export default function LivePlayer({ ch, full, title, subtitle, onBack, onExpand
       hls?.destroy();
       if (sessionId) navigator.sendBeacon(`/api/live/${sessionId}/release`);
     };
-  }, [ch.id, sel.audio, sel.sub, retry, nonce, from]);
+  }, [ch.id, sel.audio, sel.sub, retry, nonce, from, ff]);
+
+  // Direct (buffered) playback on desktop: learn the channel's audio / subtitle tracks once it plays, so the menus
+  // can offer them (choosing one switches to the ffmpeg session, which can pick tracks).
+  useEffect(() => {
+    if (!sess?.dvr || sess.tracks || status !== 'playing') return;
+    req('GET', `/api/dvr/${sess.id}/tracks`).then((tracks) => setSess((s) => (s?.id === sess.id ? { ...s, tracks: { ...tracks, selected: { audio: tracks.audio[0]?.index, sub: null } } } : s)), () => {});
+  }, [sess?.id, status]);
 
   // ---- tracks + subtitles
   useEffect(() => {

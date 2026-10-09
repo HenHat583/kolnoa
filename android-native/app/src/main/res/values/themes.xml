@@ -1,0 +1,11 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <color name="kolnoa_bg">#0C0B14</color>
+    <string name="app_name">Kolnoa</string>
+    <style name="Theme.Kolnoa" parent="android:Theme.Material.NoActionBar">
+        <item name="android:windowBackground">@color/kolnoa_bg</item>
+        <item name="android:colorBackground">@color/kolnoa_bg</item>
+        <item name="android:statusBarColor">@android:color/transparent</item>
+        <item name="android:navigationBarColor">@android:color/transparent</item>
+    </style>
+</resources>

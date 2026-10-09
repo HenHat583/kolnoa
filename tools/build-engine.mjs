@@ -1,11 +1,12 @@
-// Bundles the engine into dist/nodejs/ for the Android app (capacitor-nodejs runs it on Node 18).
+// Bundles the engine for the Android app (nodejs-mobile, Node 18) into build/android-engine/nodejs/, which the
+// native app packs as assets. A version stamp tells the app when to replace its unpacked copy.
 import { build } from 'esbuild';
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 const ROOT = path.join(path.dirname(fileURLToPath(import.meta.url)), '..');
-const OUT = path.join(ROOT, 'dist', 'nodejs');
+const OUT = path.join(ROOT, 'build', 'android-engine', 'nodejs');
 fs.rmSync(OUT, { recursive: true, force: true });
 
 await build({
@@ -19,4 +20,5 @@ await build({
   logLevel: 'warning',
 });
 fs.writeFileSync(path.join(OUT, 'package.json'), JSON.stringify({ name: 'kolnoa-engine', main: 'index.mjs', type: 'module' }));
+fs.writeFileSync(path.join(OUT, 'version.txt'), String(Date.now()));
 console.log('engine bundle:', (fs.readdirSync(OUT).reduce((n, f) => n + fs.statSync(path.join(OUT, f)).size, 0) / 1e6).toFixed(1), 'MB');

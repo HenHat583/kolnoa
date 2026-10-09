@@ -72,3 +72,11 @@ export function osHash(size, head, tail) {
   for (const b of [head, tail]) for (let i = 0; i + 8 <= b.length; i += 8) h += b.readBigUInt64LE(i);
   return (h & 0xffffffffffffffffn).toString(16).padStart(16, '0');
 }
+
+// Cues → SubRip, for native players that load subtitle files themselves (Android's ExoPlayer).
+const srtTime = (t) => {
+  const ms = Math.max(0, Math.round(t * 1000));
+  const p = (n, w = 2) => String(n).padStart(w, '0');
+  return `${p(Math.floor(ms / 3600000))}:${p(Math.floor(ms / 60000) % 60)}:${p(Math.floor(ms / 1000) % 60)},${p(ms % 1000, 3)}`;
+};
+export const toSrt = (cues) => cues.map((c, i) => `${i + 1}\n${srtTime(c.start)} --> ${srtTime(c.end)}\n${c.text}\n`).join('\n');

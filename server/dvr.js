@@ -101,6 +101,9 @@ export function serve(res, id, file) {
   fs.createReadStream(f).pipe(res);
 }
 
+// Providers cap connections: one viewer (a player tab) holds one channel at a time, whichever kind of session.
+export const stopViewer = (viewer) => { if (viewer) for (const [id, s] of sessions) if (s.viewer === viewer) stop(id); };
+
 export function keepalive(id) { const s = sessions.get(id); if (s) s.lastHit = Date.now(); return !!s; }
 
 export function stop(id) {

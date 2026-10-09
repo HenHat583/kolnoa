@@ -17,7 +17,7 @@ const BITMAP = new Set(['dvb_subtitle', 'hdmv_pgs_subtitle', 'dvd_subtitle', 'xs
 const ffHeaders = (h) => (h && Object.keys(h).length ? ['-headers', Object.entries(h).map(([k, v]) => `${k}: ${v}\r\n`).join('')] : []);
 
 // ffprobe JSON already summarised by media.probe; live inputs only need a short look.
-async function tracksOf(url, ua, headers) {
+export async function tracksOf(url, ua, headers) {
   const p = await probe(`${url}#live`, { 'User-Agent': ua, ...headers }, url);
   const videos = p.videos || (p.video ? [p.video] : []);
   const video = videos.reduce((a, b) => ((b.height || 0) > (a?.height || 0) ? b : a), null);
@@ -113,6 +113,9 @@ export function release(id) {
   const s = sessions.get(id);
   if (s) s.lastHit = Math.min(s.lastHit, Date.now() - IDLE_MS + 4000);
 }
+
+// Providers cap connections: one viewer (a player tab) holds one channel at a time, whichever kind of session.
+export const stopViewer = (viewer) => { if (viewer) for (const [id, s] of sessions) if (s.viewer === viewer) stop(id); };
 
 export function keepalive(id) { const s = sessions.get(id); if (s) s.lastHit = Date.now(); return !!s; }
 

@@ -11,6 +11,7 @@ import * as media from './media.js';
 import * as live from './live.js';
 import * as dvr from './dvr.js';
 import * as recorder from './recorder.js';
+import { toSrt } from './subs.js';
 
 const PORT = process.env.PORT != null ? +process.env.PORT : 8787;
 const HOST = process.env.HOST || '0.0.0.0';
@@ -156,6 +157,7 @@ async function api(req, res, url) {
     if (!c) throw bad('unknown channel', 404);
     // from: play the provider's archive from that moment (catch-up) instead of the live stream
     const at = from ? iptv.catchupUrl(ch, { start: +from, end: Date.now(), wall }) : c;
+    dvr.stopViewer(viewer);
     const r = await live.start({ url: at.url, ua: at.ua || c.ua, headers: at.headers || c.headers, audio, sub, audioLang, subLang, hevc, viewer, encoder: s.server.encoder });
     return json(res, { ...r, master: `/live/${r.id}/master.m3u8` });
   }
@@ -163,7 +165,12 @@ async function api(req, res, url) {
   if ((m = p.match(/^\/api\/live\/(\w+)\/release$/)) && M === 'POST') { live.release(m[1]); dvr.release(m[1]); return json(res, { ok: true }); }
   if ((m = p.match(/^\/api\/live\/(\w+)\/keepalive$/)) && M === 'POST') return json(res, { ok: live.keepalive(m[1]) || dvr.keepalive(m[1]) });
   // Native players (Android): mirror HLS channels into a local time-shift buffer; TS channels come back as direct URLs.
-  if (p === '/api/dvr' && M === 'POST') { const { ch, viewer } = await body(req); return json(res, await dvr.start({ ch, viewer })); }
+  if (p === '/api/dvr' && M === 'POST') { const { ch, viewer } = await body(req); live.stopViewer(viewer); return json(res, await dvr.start({ ch, viewer })); }
+  // Tracks of a buffered channel, probed from the local copy (fast, no extra provider connection).
+  if ((m = p.match(/^\/api\/dvr\/(\w+)\/tracks$/))) {
+    if (!hasFfmpeg()) throw bad('no ffmpeg', 501);
+    return json(res, await live.tracksOf(`http://127.0.0.1:${server.address().port}/dvr/${m[1]}/index.m3u8`, 'Kolnoa', {}));
+  }
 
   // ---- recordings
   if (p === '/api/recordings' && M === 'GET') return json(res, recorder.list());
@@ -173,7 +180,12 @@ async function api(req, res, url) {
 
   const headers = q.get('h') ? JSON.parse(q.get('h')) : undefined;
   if (p === '/api/probe') return json(res, await media.probe(media.assertHttp(q.get('url')), headers));
-  if (p === '/api/subtitles') return json(res, await media.subtitles(q.get('url'), q.get('lang') || ''));
+  if (p === '/api/subtitles') {
+    const cues = await media.subtitles(q.get('url'), q.get('lang') || '');
+    if (q.get('format') !== 'srt') return json(res, cues);
+    res.writeHead(200, { 'Content-Type': 'application/x-subrip; charset=utf-8', 'Access-Control-Allow-Origin': '*' });
+    return res.end(toSrt(cues));
+  }
   if (p === '/api/subtitles/embedded') return json(res, await media.embeddedSubtitles(`${q.get('url')}#${q.get('index')}`, q.get('url'), q.get('index'), headers));
   if (p === '/api/hash') return json(res, await media.videoHash(media.assertHttp(q.get('url')), headers));
   if ((m = p.match(/^\/api\/torrent\/([0-9a-fA-F]{40})\/stats$/))) return json(res, await (await withTorrent()).stats(m[1], q.getAll('tr')));
