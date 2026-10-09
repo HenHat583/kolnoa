@@ -7,7 +7,7 @@ A self-hosted Stremio-style media center. It speaks the Stremio addon protocol, 
 ```
 start-kolnoa.bat          # builds once, opens http://localhost:8787
 npm run dev               # dev mode (Vite HMR) on the same port
-npm test                  # subtitle parser / hash tests
+npm test                  # parser, EPG and channel-order tests
 ```
 
 Other devices on the LAN (TV, phone) open the `LAN:` URL printed at startup (also in Settings).
@@ -36,7 +36,6 @@ Other devices on the LAN (TV, phone) open the `LAN:` URL printed at startup (als
 - **Torrents**: built-in WebTorrent engine streams `infoHash` streams with range requests. Idle torrents are cleaned up after 10 minutes.
 - **Library**: continue watching, up next, watched state, sort and filter. Shared by every device through the server.
 - **Calendar + notifications** for new episodes of library series.
-- **Import from Stremio**: one-time copy of account addons and library.
 
 ## Layout
 
