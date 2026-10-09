@@ -40,6 +40,9 @@ android {
         }
     }
 
+    // ./gradlew -PwithX86 … adds x86_64 for emulator test builds.
+    if (project.hasProperty('withX86')) productFlavors.each { it.ndk.abiFilters.add('x86_64') }
+
     signingConfigs {
         release {
             if (keystoreProps['storeFile']) {

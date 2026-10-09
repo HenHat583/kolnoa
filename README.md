@@ -1,59 +1,83 @@
 # Kolnoa
 
-A self-hosted Stremio-style media center. It speaks the Stremio addon protocol, so any Stremio addon works.
+A Stremio-style media center with IPTV, recording and live-TV time-shift. It speaks the Stremio addon protocol, so any Stremio addon works.
 
-## Run
+It ships as three apps that share one codebase:
+
+| App | Where | How it plays video |
+|---|---|---|
+| **Windows** (`release/Kolnoa-Setup-*.exe`, or the portable exe) | PC | Embedded engine + Chromium; ffmpeg remuxes or transcodes what the browser can't decode (NVENC when available) |
+| **Android TV** (`release/Kolnoa-TV-*.apk`) | TV boxes, Google TV | On-device engine + Media3 (ExoPlayer); D-pad / remote navigation |
+| **Android phone/tablet** (`release/Kolnoa-Mobile-*.apk`) | Touch devices | Same as TV, touch-first player (double-tap to skip) |
+
+Each app keeps its own data: profiles, playlists and recordings live on the device. Signing in to the same Stremio account keeps addons in sync between them.
+
+## Build
 
 ```
-start-kolnoa.bat          # builds once, opens http://localhost:8787
-npm run dev               # dev mode (Vite HMR) on the same port
-npm test                  # parser, EPG and channel-order tests
+npm install
+npm run dist:win          # Windows installer + portable exe → release/
+npm run android           # Android TV + phone APKs → android/app/build/outputs/apk/*/release/
+npm test                  # parser, EPG, catch-up and channel-order tests
 ```
 
-Other devices on the LAN (TV, phone) open the `LAN:` URL printed at startup (also in Settings).
+Development:
+
+```
+npm run dev               # engine + Vite HMR on http://localhost:8787
+npm run app               # Electron window on the current build
+```
+
+Android builds need JDK 21, the Android SDK (platform 36, build-tools 36, NDK 28.2, CMake 3.22) and `android/local.properties` with `sdk.dir`; `tools/setup-android-sdk.ps1` installs the SDK. Release APKs are signed with `android/keystore/kolnoa.jks`. Keep that key: updates only install over a build signed with the same key. `./gradlew -PwithX86 …` adds x86_64 for emulator test builds.
 
 ## Features
 
-- **Profiles** (Netflix-style): "Who's watching?", avatar + color, optional PIN, kids mode (hides adult channel groups and adult addons). Each profile has its own library, progress, settings, channel order and favorites, and can switch individual addons off.
-- **Stremio account sync**: sign in under Settings. The account's addons, with their configurations, sync both ways: installs and removals here are pushed, changes in Stremio are pulled every 15 minutes or with "Sync now". You can also import the Stremio library into a profile.
-- **IPTV**: Xtream Codes accounts, M3U URLs, or uploaded M3U files.
-  - Live TV page: groups, channel list with now-playing and progress, preview player, schedule.
+- **Profiles** (Netflix-style): "Who's watching?", avatar + colour, optional PIN, kids mode (hides adult channel groups and adult addons). Each profile has its own library, progress, settings, channel order and favourites, and can switch individual addons off.
+- **Stremio account sync**: sign in under Settings. The account's addons, with their configurations, sync both ways. You can also import the Stremio library into a profile.
+- **IPTV**: Xtream Codes accounts, M3U links, or uploaded M3U files.
+  - Live TV page: groups, channel list with now-playing, preview player, schedule.
   - Full-screen watching: channel up/down, number keys to jump, info banner.
-  - TV guide grid (XMLTV).
-  - Catch-up (Xtream archive).
+  - TV guide grid (XMLTV, only the playlist's channels are kept in memory).
+  - Catch-up: Xtream archive, plus M3U `catchup` types (`shift`, `append`, `default`, `flussonic`, `xc`).
+  - Simultaneous-connection limits are respected (zapping closes the previous stream first).
   - IPTV movies and series appear in Board, Discover and Search through a built-in addon.
-  - Live playback: ffmpeg → local HLS (hls.js). Video is copied when the browser can decode it and audio is always AAC. Audio tracks are switchable.
-  - Live subtitles: text and teletext tracks become a WebVTT rendition, DVB/PGS bitmaps are burned in, and CEA-608 closed captions pass through. All are drawn with the profile's subtitle style.
-  - Channel customization per profile: drag/arrows to reorder channels and groups, hide, favorites, custom numbers, A–Z sort, reset. Manual guide matching (🗓) when the playlist's EPG ids don't match the guide.
-
+  - Live subtitles: text/teletext tracks and CEA-608 captions, drawn with the profile's subtitle style; bitmap subtitles are burned in on the PC.
+  - Channel customization per profile: reorder (drag or arrows), hide, favourites, custom numbers, A–Z, reset; manual guide matching (🗓).
+- **Pause / rewind live TV**: a 90-minute time-shift window. Desktop: ffmpeg HLS session. Android: the engine mirrors HLS channels into a local buffer. Includes jump-to-live and "⟲ Start over" (catch-up) for the current programme.
+- **Recording**: ● on a channel, in the full-screen player, or on any programme in the schedule / guide. Guide recordings start 1 minute early and end 3 minutes late. Recording is pure JS, no ffmpeg: HLS segments (AES-128 supported) or the raw TS stream go straight to disk. The Recordings page plays, stops and deletes.
+  - Desktop: closing the window keeps Kolnoa in the tray while recordings are pending.
+  - Android: a foreground notification keeps the app alive.
 - **Addons**: install by URL or `stremio://` link, official + community catalogs, configure, reorder (order = priority), uninstall.
-- **Board / Discover / Search**: catalog rows, filters by type / catalog / genre, infinite scroll, search across addons.
-- **Detail**: meta, cast, trailer, IMDb, seasons and episodes, mark watched, streams from all addons with per-addon filter and resume.
-- **Player**: custom controls, keyboard shortcuts (space, ←/→, ↑/↓, f, m, n, g/h for subtitle delay), speed, PiP, next episode with binge-group autoplay, resume.
-  - Direct play when the browser can decode the file; otherwise live remux or transcode through ffmpeg (NVENC when available), with seeking and audio-track switching.
-  - Subtitles from addons (with the OpenSubtitles hash, `filename` and `videoSize` extras), the stream's own, and embedded text tracks. SRT, VTT and ASS. Legacy encodings are detected (Hebrew windows-1255 etc.). Size, delay and color settings; RTL-aware.
-  - "Open in VLC" (.m3u) and copy stream URL.
-- **Torrents**: built-in WebTorrent engine streams `infoHash` streams with range requests. Idle torrents are cleaned up after 10 minutes.
-- **Library**: continue watching, up next, watched state, sort and filter. Shared by every device through the server.
-- **Calendar + notifications** for new episodes of library series.
+- **Board / Discover / Search**, **Detail** (seasons, episodes, streams, trailers, mark watched), **Library**, **Calendar + notifications**.
+- **Player**: custom controls, speed, next episode with binge-group autoplay, resume.
+  - Subtitles: from addons (with the OpenSubtitles hash), the stream's own, and embedded tracks. Legacy encodings are detected (Hebrew windows-1255 etc.). RTL-aware.
+- **Torrents**: built-in WebTorrent engine (desktop; best-effort on Android).
+
+## Controls
+
+- **Keyboard (PC)**: space play/pause, ←/→ seek, ↑/↓ volume (VOD) or channel (live), f fullscreen, m mute, n next episode, g/h subtitle delay, r record (live).
+- **TV remote**: arrows move focus, OK selects, Back goes back.
+  - In a player, OK opens the controls; Back closes them, then leaves.
+  - Live: ↑/↓ change channel, ←/→ rewind or skip inside the time-shift window, digits jump to a channel number.
+  - Open the PC app with `?tv` to use a remote or keyboard there too.
+- **Touch**: tap shows the controls; double-tap the left or right third to skip.
 
 ## Layout
 
-- `server/`: Node HTTP server.
-  - `store.js`: JSON state in `data/state.json` (profiles, account, addons, IPTV sources).
-  - `stremio.js`: account sync.
-  - `iptv.js`: M3U/Xtream parsing and the built-in addon.
-  - `epg.js`: XMLTV.
-  - `live.js`: ffmpeg → HLS sessions.
-  - `torrent.js`: the torrent engine.
-  - `media.js`: ffprobe, transcode, subtitles, hash, proxy.
-  - `subs.js`: subtitle parsers.
-- `client/`: React app (Vite).
-  - `lib/addons.js`: protocol client.
-  - `lib/store.js`: state and library logic.
-  - `lib/tv.js`: channel ordering.
-  - `pages/`: one file per screen.
+- `server/`: the engine.
+  - Same code on PC (in-process in Electron) and Android (bundled by `tools/build-engine.mjs`, run by capacitor-nodejs on Node 18).
+  - `store`, `stremio`, `iptv`, `epg`, `live` (ffmpeg HLS), `dvr` (JS time-shift), `recorder`, `hls` (playlist/segment client), `torrent`, `media`, `subs`, `paths`.
+- `client/`: React UI (Vite).
+  - `lib/engine.js`: engine URL.
+  - `lib/nativeVideo.jsx`: HTMLVideoElement-compatible bridge to the native player.
+  - `lib/platform.js`: TV/touch modes, Back button, keep-alive.
+  - `lib/spatial.js`: D-pad navigation.
+- `desktop/`: Electron shell.
+- `android/`: Capacitor project.
+  - `KolnoaPlayerPlugin.java`: Media3 surface behind the transparent WebView.
+  - `RecordingService.java`.
+  - `tv` and `mobile` flavours.
 
 ## Not included
 
-Chromecast, Trakt, library sync back to the Stremio account (the library import is one-way), DVR recording, and multi-screen view. The server has no auth (PINs are a household convenience, not security): keep it on a trusted LAN. `data/state.json` holds the Stremio session key and IPTV credentials.
+Chromecast, Trakt, library sync back to the Stremio account (import is one-way), multi-screen view. The engine has no auth. The desktop app binds to 127.0.0.1; the dev server (`npm run dev`) listens on the LAN. PINs are a household convenience, not security. `state.json` holds the Stremio session key and IPTV credentials.
