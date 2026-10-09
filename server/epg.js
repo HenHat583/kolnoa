@@ -6,7 +6,8 @@ const PAST_MS = 3 * 864e5, FUTURE_MS = 2 * 864e5;
 const fresh = () => ({ programmes: new Map(), byName: new Map(), names: new Map() }); // epg id -> [{s, e, t, d, w}]; normalized display-name -> epg id
 let cur = fresh();
 
-export const norm = (s) => String(s || '').toLowerCase().replace(/\b(hd|fhd|uhd|sd|4k|hevc|h265)\b|[^\p{L}\p{N}]+/gu, '');
+// No \p{…}: Node on Android is built without ICU property data. Strips punctuation/symbols, keeps letters in any script.
+export const norm = (s) => String(s || '').toLowerCase().replace(/\b(hd|fhd|uhd|sd|4k|hevc|h265)\b|[\s!-/:-@[-`{-~ -¿ -⁯℀-⯿　-〿\u{1f000}-\u{1faff}]+/gu, '');
 
 const ENT = { amp: '&', lt: '<', gt: '>', quot: '"', apos: "'" };
 const unxml = (s) => s.replace(/<!\[CDATA\[([\s\S]*?)\]\]>/g, '$1')

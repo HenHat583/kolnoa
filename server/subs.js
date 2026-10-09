@@ -1,5 +1,6 @@
 // Subtitle decoding + parsing (SRT / WebVTT / ASS) into [{start, end, text}] cues, seconds.
 import { gunzipSync } from 'node:zlib';
+import CODEPAGES from './codepages.js';
 
 // Legacy single-byte codepages per ISO 639-2 language, used when the file isn't valid UTF-8.
 const LEGACY = {
@@ -12,9 +13,12 @@ const LEGACY = {
 export function decode(buf, lang = '') {
   if (buf[0] === 0x1f && buf[1] === 0x8b) buf = gunzipSync(buf);
   if (buf[0] === 0xff && buf[1] === 0xfe) return new TextDecoder('utf-16le').decode(buf);
-  if (buf[0] === 0xfe && buf[1] === 0xff) return new TextDecoder('utf-16be').decode(buf);
+  if (buf[0] === 0xfe && buf[1] === 0xff) return new TextDecoder('utf-16le').decode(Buffer.from(buf.subarray(0, buf.length & ~1)).swap16());
   try { return new TextDecoder('utf-8', { fatal: true }).decode(buf); } catch {}
-  return new TextDecoder(LEGACY[lang.toLowerCase().slice(0, 3)] || 'windows-1252').decode(buf);
+  const hi = CODEPAGES[LEGACY[lang.toLowerCase().slice(0, 3)] || 'windows-1252'];
+  let s = '';
+  for (const b of buf) s += b < 0x80 ? String.fromCharCode(b) : hi[b - 0x80];
+  return s;
 }
 
 const ts = (s) => {
