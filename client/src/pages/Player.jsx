@@ -1,10 +1,9 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { Icon, Spinner, useAddons, useSettings, useAsync } from '../components.jsx';
-import { getMeta, fetchAll, fetchResource } from '../lib/addons.js';
+import { getMeta, fetchAll } from '../lib/addons.js';
 import { getState, saveProgress, finishVideo, saveSettings } from '../lib/store.js';
-import { useRoute, go } from '../lib/router.js';
+import { useRoute, go, href } from '../lib/router.js';
 import { unb64, fmtTime, fmtBytes, langName, sameLang, episodeLabel, releasedOf, sortVideos, escapeHtml } from '../lib/util.js';
-import { playStream } from './Detail.jsx';
 import { ENGINE, engineUrl, NATIVE } from '../lib/engine.js';
 import { Video } from '../lib/nativeVideo.jsx';
 import { setNativeFullscreen } from '../lib/platform.js';
@@ -63,9 +62,98 @@ const getJson = async (url, ms = 30000) => {
   } finally { clearTimeout(t); }
 };
 
+const SWITCH_AFTER = 90; // seconds a source gets to start before the next one is tried
+const playable = (s) => s.url || s.infoHash || s.ytId;
+const streamKey = (s) => (s.infoHash ? `${s.infoHash.toLowerCase()}:${s.fileIdx ?? ''}` : s.url || s.ytId);
+export const streamLabel = (s) => ({
+  name: (s.name || s._addonName || 'Stream').replace(/\s*\n\s*/g, ' '),
+  detail: (s.description || s.title || (s.infoHash ? 'Torrent' : 'Direct link')).split('\n').filter(Boolean).slice(0, 2).join(' · '),
+});
+
+// Picks a source by itself: the given one (resume / catch-up / recording) or the addons' streams in addon order.
+// A source that errors, or doesn't start within 90 s, is replaced by the next; "Source" switches by hand.
 export default function Player() {
   const { query } = useRoute();
-  const stream = useMemo(() => { try { return unb64(query.get('s')); } catch { return null; } }, []);
+  const type = query.get('type'), id = query.get('id'), videoId = query.get('video') || id;
+  const addons = useAddons();
+  const startAt = useRef(null);
+  const given = useRef(undefined);
+  if (given.current === undefined) {
+    const item = getState().library[id];
+    const resuming = item?.state.video_id === videoId && item.state.timeOffset > 0;
+    startAt.current = query.get('t') != null ? +query.get('t') : resuming ? item.state.timeOffset : 0;
+    try { given.current = query.get('s') ? unb64(query.get('s')) : null; } catch { given.current = null; }
+    if (!given.current && resuming && startAt.current > 0 && item.state.lastStream?.videoId === videoId) given.current = item.state.lastStream.stream;
+  }
+  const [list, setList] = useState(given.current ? [given.current] : null); // null: still asking the addons
+  const [idx, setIdx] = useState(0);
+  const [started, setStarted] = useState(false);
+  const [left, setLeft] = useState(SWITCH_AFTER);
+  const [exhausted, setExhausted] = useState(false);
+  const pos = useRef(0);
+
+  useEffect(() => {
+    if (type === 'tv') { setList((l) => l || []); return; } // IPTV catch-up / recordings: only the given stream
+    let live = true, ready = !!given.current, timer;
+    const got = [];
+    const bg = query.get('bg');
+    const seen = new Set(given.current ? [streamKey(given.current)] : []);
+    const flush = () => {
+      ready = true; clearTimeout(timer);
+      const add = got.splice(0)
+        .sort((a, b) => (bg ? (b.behaviorHints?.bingeGroup === bg) - (a.behaviorHints?.bingeGroup === bg) : 0) || a._o - b._o || a._i - b._i)
+        .filter((x) => !seen.has(streamKey(x)) && seen.add(streamKey(x)));
+      if (live) setList((prev) => [...(prev || []), ...add]);
+    };
+    fetchAll(addons, 'stream', type, videoId, null, ({ addon, res }) => {
+      if (!live || !res?.streams?.length) return;
+      const o = addons.indexOf(addon);
+      got.push(...res.streams.filter(playable).map((x, i) => ({ ...x, _addon: addon.transportUrl, _addonName: addon.manifest.name, _o: o, _i: i })));
+      if (ready) flush(); else timer ||= setTimeout(flush, 5000); // give slower, higher-priority addons a moment
+    }).finally(flush);
+    return () => { live = false; clearTimeout(timer); };
+  }, []);
+
+  const L = useRef();
+  L.current = { list, idx };
+  const pick = (i, auto) => {
+    if (pos.current > 5) startAt.current = pos.current; // a switch keeps the position
+    setStarted(false); setExhausted(false);
+    if (i < L.current.list.length) setIdx(i); else if (auto) setExhausted(true);
+  };
+  const failed = () => pick(L.current.idx + 1, true);
+
+  useEffect(() => {
+    if (started || exhausted || !list?.[idx]) return;
+    const t0 = Date.now();
+    setLeft(SWITCH_AFTER);
+    const iv = setInterval(() => {
+      const l = SWITCH_AFTER - Math.round((Date.now() - t0) / 1000);
+      setLeft(l);
+      if (l <= 0) { clearInterval(iv); failed(); }
+    }, 1000);
+    return () => clearInterval(iv);
+  }, [idx, started, exhausted, !!list?.[idx]]);
+
+  const back = () => (history.length > 1 ? history.back() : go(['detail', type, id]));
+  if (!list?.length) {
+    return (
+      <div className="player show-controls">
+        <div className="player-top"><button className="icon-btn" onClick={back} aria-label="Back"><Icon name="back" /></button></div>
+        <div className="player-center">
+          {!list ? <Spinner label="Finding a source…" /> : (
+            <div className="error-box"><h3>No sources found</h3><p>None of your addons has a stream for this title.</p><a className="btn" href="#/addons">Addons</a></div>
+          )}
+        </div>
+      </div>
+    );
+  }
+  const sources = { list, idx, pick, started, left, exhausted };
+  return <PlayerCore key={idx} stream={list[idx]} start={startAt.current} announce={idx === 0 && !!given.current} sources={sources} pos={pos} onFail={failed} onStarted={() => setStarted(true)} />;
+}
+
+function PlayerCore({ stream, start, announce, sources, pos, onFail, onStarted }) {
+  const { query } = useRoute();
   const type = query.get('type'), id = query.get('id'), videoId = query.get('video') || id;
   const addons = useAddons();
   const settings = useSettings();
@@ -81,7 +169,6 @@ export default function Player() {
   const [time, setTime] = useState(0);
   const [paused, setPaused] = useState(true);
   const [buffering, setBuffering] = useState(true);
-  const [error, setError] = useState(null);
   const [menu, setMenu] = useState(null);
   const [controls, setControls] = useState(true);
   const [scrub, setScrub] = useState(null);
@@ -103,10 +190,8 @@ export default function Player() {
   // ---- resume point
   const startRef = useRef(null);
   if (startRef.current === null) {
-    const item = getState().library[id];
-    startRef.current = query.get('t') != null ? +query.get('t')
-      : item?.state.video_id === videoId && item.state.timeOffset > 0 ? item.state.timeOffset : 0;
-    if (startRef.current > 0) setTimeout(() => setToast({ text: `Resumed from ${fmtTime(startRef.current)}`, action: 'Start over' }), 0);
+    startRef.current = start || 0;
+    if (announce && startRef.current > 0) setTimeout(() => setToast({ text: `Resumed from ${fmtTime(startRef.current)}`, action: 'Start over' }), 0);
   }
 
   const videos = useMemo(() => sortVideos(meta?.videos), [meta]);
@@ -144,7 +229,7 @@ export default function Player() {
   const switchPlan = (p) => {
     const t = absTime();
     if (p.mode === 'direct') startRef.current = t; else setOffset(t);
-    setError(null); setBuffering(true);
+    setBuffering(true);
     setPlan(p);
   };
 
@@ -173,16 +258,15 @@ export default function Player() {
   const onError = () => {
     const p = L.current.plan;
     if (!p) return;
-    if (NATIVE) { setError(videoRef.current?.error?.message || 'This stream could not be played.'); setBuffering(false); return; }
+    if (NATIVE) return onFail();
     if (p.mode === 'direct') return switchPlan({ mode: 'transcode', v: L.current.probe && videoOk(L.current.probe.video) ? 'copy' : 'enc', a: 'enc', audio: p.audio });
     if (p.v === 'copy') return switchPlan({ ...p, v: 'enc', a: 'enc' });
-    setError(videoRef.current?.error?.message || 'This stream could not be played.');
-    setBuffering(false);
+    onFail();
   };
 
   // ---- clock, progress saving, finish detection
   useEffect(() => {
-    const iv = setInterval(() => setTime(absTime()), 250);
+    const iv = setInterval(() => { const t = absTime(); setTime(t); pos.current = t; }, 250);
     return () => clearInterval(iv);
   }, []);
 
@@ -204,19 +288,11 @@ export default function Player() {
     return () => { clearInterval(iv); removeEventListener('pagehide', saveNow); saveNow(); };
   }, []);
 
-  const playNext = async () => {
+  const playNext = () => {
     const { next } = L.current;
     if (!next) return;
     saveNow();
-    const addon = addons.find((a) => a.transportUrl === stream._addon);
-    const group = stream.behaviorHints?.bingeGroup;
-    if (addon && group) {
-      setToast({ text: `Loading ${episodeLabel(next)}…` });
-      const res = await fetchResource(addon, 'stream', type, next.id).catch(() => null);
-      const match = res?.streams?.find((s) => s.behaviorHints?.bingeGroup === group);
-      if (match) return playStream({ stream: match, addon, type, id, videoId: next.id });
-    }
-    go(['detail', type, id, next.id]);
+    location.replace(href(['player'], { type, id, video: next.id, bg: stream.behaviorHints?.bingeGroup }));
   };
 
   // ---- torrent stats
@@ -363,8 +439,8 @@ export default function Player() {
   useEffect(() => { if (toast && !toast.sticky) { const t = setTimeout(() => setToast(null), 6000); return () => clearTimeout(t); } }, [toast]);
 
   const back = () => { saveNow(); history.length > 1 ? history.back() : go(['detail', type, id]); };
+  useEffect(() => { if (src.yt) onStarted(); }, []);
 
-  if (!stream) return <div className="player"><p className="error">Invalid stream.</p></div>;
   if (src.yt) {
     return (
       <div className="player">
@@ -397,7 +473,7 @@ export default function Player() {
         onPlay={() => { setPaused(false); bump(); }}
         onPause={() => { setPaused(true); saveNow(); setControls(true); }}
         onWaiting={() => setBuffering(true)}
-        onPlaying={() => { setBuffering(false); setError(null); }}
+        onPlaying={() => { setBuffering(false); onStarted(); }}
         onCanPlay={() => setBuffering(false)}
         onError={onError}
         onEnded={() => { saveNow(); if (L.current.next && settings.autoplayNext) playNext(); }}
@@ -405,16 +481,22 @@ export default function Player() {
 
       <SubtitleOverlay cues={selTrack?.native != null ? nativeCue.map((text) => ({ start: -1, end: Infinity, text })) : cues} getTime={absTime} delay={subDelay} settings={settings} size={subSize} raised={controls || paused} />
 
-      {(buffering || plan === null) && !error && (
+      {(buffering || plan === null) && !sources.exhausted && (
         <div className="player-center">
           <Spinner label={plan === null ? 'Preparing stream…' : 'Buffering…'} />
           {stats && <div className="torrent-stats">{stats.peers} peers · {fmtBytes(stats.downloadSpeed)}/s · {fmtBytes(stats.downloaded)}</div>}
         </div>
       )}
-      {error && (
+      {sources.exhausted && (
         <div className="player-center error-box">
-          <h3>Playback error</h3><p>{error}</p>
-          <div className="actions"><button className="btn" onClick={back}>Choose another stream</button></div>
+          <h3>No source would play</h3><p>Every source was tried. Pick one by hand, or try again.</p>
+          <div className="actions"><button className="btn primary" onClick={() => sources.pick(0)}>Try again</button><button className="btn" onClick={() => { setControls(true); setMenu('source'); }}>Sources</button></div>
+        </div>
+      )}
+      {!sources.started && !sources.exhausted && (
+        <div className="source-status">
+          Source {sources.idx + 1} of {sources.list.length} · {streamLabel(stream).name}
+          {sources.list.length > sources.idx + 1 && <small>Trying the next one in {sources.left}s</small>}
         </div>
       )}
 
@@ -462,6 +544,9 @@ export default function Player() {
           <div className="spacer" />
           {subState.loading && <span className="muted small">{selTrack?.embedded != null ? 'Extracting subtitles…' : 'Loading subtitles…'}</span>}
           {subState.error && <span className="error small">Subtitles: {subState.error}</span>}
+          <button className={'source-btn' + (menu === 'source' ? ' on' : '')} onClick={() => setMenu(menu === 'source' ? null : 'source')} aria-label="Source">
+            Source <small>{sources.idx + 1}/{sources.list.length}</small>
+          </button>
           <button className={'icon-btn' + (menu === 'subs' ? ' on' : '')} onClick={() => setMenu(menu === 'subs' ? null : 'subs')} aria-label="Subtitles"><Icon name="subtitles" /></button>
           {(NATIVE ? nativeTracks.audio.length : probe?.audio.length) > 1 && <button className={'icon-btn' + (menu === 'audio' ? ' on' : '')} onClick={() => setMenu(menu === 'audio' ? null : 'audio')} aria-label="Audio track"><Icon name="audio" /></button>}
           <button className={'icon-btn' + (menu === 'speed' ? ' on' : '')} onClick={() => setMenu(menu === 'speed' ? null : 'speed')} aria-label="Playback speed"><Icon name="speed" /></button>
@@ -514,6 +599,19 @@ export default function Player() {
           <div className="menu list-menu">
             <h4>Speed</h4>
             {[0.5, 0.75, 1, 1.25, 1.5, 2].map((r) => <button key={r} className={'item' + (rate === r ? ' on' : '')} onClick={() => { setRate(r); videoRef.current.playbackRate = r; setMenu(null); }}>{r}×</button>)}
+          </div>
+        )}
+        {menu === 'source' && (
+          <div className="menu list-menu source-menu">
+            <h4>Source</h4>
+            {sources.list.map((x, i) => {
+              const l = streamLabel(x);
+              return (
+                <button key={i} className={'item' + (i === sources.idx ? ' on' : '')} onClick={() => { setMenu(null); if (i !== sources.idx) sources.pick(i); }}>
+                  <b>{l.name}</b><small>{l.detail}</small>
+                </button>
+              );
+            })}
           </div>
         )}
         {menu === 'info' && <InfoMenu stream={stream} plan={plan} probe={probe} stats={stats} src={src} title={title} />}

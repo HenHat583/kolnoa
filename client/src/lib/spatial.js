@@ -49,7 +49,7 @@ export function focusEl(el) {
 }
 
 // Start where the content is: the first poster / channel / stream / tile, else the first control.
-const PRIMARY = ['.ch-row.on .ch-main', '.ch-main', '.poster', '.stream', '.episode a', '.profile-tile', '.rec-row button', '.addon-card button', '.group a'];
+const PRIMARY = ['.ch-row.on .ch-main', '.ch-main', '.poster', '.actions .btn.primary', '.play-card a', '.episode a', '.profile-tile', '.rec-row button', '.addon-card button', '.group a'];
 export function focusFirst(scope = document.querySelector('main') || document) {
   const all = [...scope.querySelectorAll(FOCUSABLE)].filter((x) => visible(x) && !x.closest('.topbar'));
   for (const sel of PRIMARY) { const hit = all.find((x) => x.matches(sel)); if (hit) return focusEl(hit); }

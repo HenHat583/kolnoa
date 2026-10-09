@@ -81,7 +81,9 @@ export const deleteProfile = async (id) => {
 export const currentProfile = () => state.profiles.find((p) => p.id === state.profileId);
 
 // ---- account
-export const accountLogin = async (email, password) => applyPublic(await req('POST', '/api/account/login', { email, password }));
+export const accountLinkCreate = () => req('POST', '/api/account/link');
+// true once the code was approved on stremio.com (state now has the account)
+export const accountLinkPoll = async (code) => { const r = await req('GET', `/api/account/link/${code}`); if (r.pending) return false; applyPublic(r); return true; };
 export const accountLogout = async () => applyPublic(await req('POST', '/api/account/logout'));
 export const accountSync = async () => applyPublic(await req('POST', '/api/account/sync'));
 export const importStremioLibrary = async () => {

@@ -1,7 +1,7 @@
-import { useState } from 'react';
-import { Icon, Select, useSettings } from '../components.jsx';
+import { useEffect, useState } from 'react';
+import { Icon, Select, Spinner, useSettings } from '../components.jsx';
 import {
-  saveSettings, saveServer, useStore, currentProfile, accountLogin, accountLogout, accountSync, importStremioLibrary,
+  saveSettings, saveServer, useStore, currentProfile, accountLinkCreate, accountLinkPoll, accountLogout, accountSync, importStremioLibrary,
   addSource, updateSource, removeSource, refreshSource,
 } from '../lib/store.js';
 import { LANGS, langName } from '../lib/util.js';
@@ -72,8 +72,6 @@ export default function Settings() {
 function Account() {
   const account = useStore((x) => x.account);
   const profile = useStore(() => currentProfile());
-  const [email, setEmail] = useState('');
-  const [password, setPassword] = useState('');
   const [st, run] = useAction();
   if (account) {
     return (
@@ -94,14 +92,51 @@ function Account() {
     <section>
       <h2>Stremio account</h2>
       <p className="muted">Sign in to sync your addons (with their configurations) between Stremio and Kolnoa. Profiles are Kolnoa's own, so everyone at home shares the account's addons with their own library, settings and channel lists.</p>
-      <form className="import-form" onSubmit={(e) => { e.preventDefault(); run(() => accountLogin(email, password).then(() => setPassword('')), 'Signed in — addons synced.'); }}>
-        <input type="email" autoComplete="username" value={email} onChange={(e) => setEmail(e.target.value)} placeholder="Stremio email" aria-label="Stremio email" required />
-        <input type="password" autoComplete="current-password" value={password} onChange={(e) => setPassword(e.target.value)} placeholder="Password" aria-label="Stremio password" required />
-        <button className="btn primary" disabled={st.busy}>{st.busy ? 'Signing in…' : 'Sign in'}</button>
-      </form>
-      <p className="muted small">Your password goes only to Stremio's API. The server keeps the session key in its local data folder so it can keep syncing.</p>
-      <Status st={st} />
+      <StremioLink />
     </section>
+  );
+}
+
+// Sign-in happens on stremio.com: we open its approval page (or show a QR code to scan on a TV) and wait.
+function StremioLink() {
+  const [link, setLink] = useState(null);
+  const [error, setError] = useState(null);
+  const tv = document.documentElement.classList.contains('kn-tv');
+  useEffect(() => {
+    if (!link) return;
+    let live = true;
+    const started = Date.now();
+    const iv = setInterval(async () => {
+      if (Date.now() - started > 10 * 60e3) { clearInterval(iv); setLink(null); setError('The sign-in code expired. Try again.'); return; }
+      try { if (await accountLinkPoll(link.code) && live) clearInterval(iv); } catch {}
+    }, 2500);
+    return () => { live = false; clearInterval(iv); };
+  }, [link]);
+  const start = async () => {
+    setError(null);
+    try {
+      const l = await accountLinkCreate();
+      setLink(l);
+      if (!tv) window.open(l.link, '_blank', 'noopener');
+    } catch (e) { setError(e.message); }
+  };
+  if (!link) {
+    return (
+      <>
+        <button className="btn primary" onClick={start}><Icon name="external" size={16} />Sign in with Stremio</button>
+        {error && <p className="error small">{error}</p>}
+      </>
+    );
+  }
+  return (
+    <div className="link-login">
+      <img src={link.qrcode} alt="QR code for Stremio sign-in" width="180" height="180" />
+      <div>
+        <p>{tv ? 'Scan the code with your phone' : 'Approve Kolnoa in the Stremio page that just opened'}, or go to <a href={link.link} target="_blank" rel="noreferrer">{link.link.replace('https://', '')}</a> and sign in.</p>
+        <Spinner label="Waiting for approval…" />
+        <button className="link-btn" onClick={() => setLink(null)}>Cancel</button>
+      </div>
+    </div>
   );
 }
 

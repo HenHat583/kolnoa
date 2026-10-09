@@ -113,7 +113,7 @@
 .live-player.full .live-controls { padding: 40px 18px 14px; }
 .live-player.show-controls .live-controls { opacity: 1; pointer-events: auto; }
 .live-controls .spacer { flex: 1; }
-.live-controls input[type=range] { width: 90px; }
+.live-controls .buttons input[type=range] { width: 90px; }
 .live-badge { background: #e11d48; color: #fff; font-size: 10px; font-weight: 800; padding: 2px 6px; border-radius: 4px; margin-left: 6px; letter-spacing: .05em; }
 .live-controls .menu { bottom: 52px; right: 8px; }
 .watch { position: fixed; inset: 0; background: #000; z-index: 30; }
@@ -212,3 +212,10 @@ html.kn-touch input[type=range]::-webkit-slider-thumb { width: 22px; height: 22p
 html.kn-tv .tv { grid-template-columns: 190px minmax(240px, 1fr) minmax(300px, 1.1fr); grid-template-rows: auto 1fr; height: calc(100vh - 64px); }
 html.kn-tv .tv-preview { grid-column: auto; grid-row: auto; margin-bottom: 0; }
 html.kn-tv .topbar { padding-top: 8px; padding-bottom: 8px; }
+
+/* programme bar */
+.dvr-track { position: relative; flex: 1; display: flex; align-items: center; }
+.dvr-track input { flex: 1; width: 100%; }
+.dvr-future { position: absolute; top: 50%; height: 5px; transform: translateY(-50%); background: repeating-linear-gradient(45deg, rgba(255,255,255,.08) 0 4px, transparent 4px 8px); border-radius: 2px; pointer-events: none; }
+.dvr-tip { position: absolute; bottom: 14px; transform: translateX(-50%); background: rgba(20,18,31,.95); border: 1px solid var(--line); border-radius: 6px; padding: 2px 6px; font-size: 12px; font-weight: 600; pointer-events: none; }
+.behind-label { font-size: 13px; color: var(--muted); font-variant-numeric: tabular-nums; margin-left: 4px; }

@@ -1,7 +1,9 @@
 // Live channel player.
 //  Web/desktop: the engine turns the channel into an HLS session (ffmpeg, 90-minute window) played with hls.js.
 //  Android: the engine mirrors HLS channels into a local time-shift buffer (/api/dvr) played by Media3;
-//           TS channels play directly. Either way pause / rewind stay inside the buffered window.
+//           TS channels play directly.
+//  The seek bar spans the current programme (TV guide). Inside the local buffer it seeks; before it, on channels
+//  with catch-up, playback re-opens from the provider's archive at that moment ("from"), and LIVE returns.
 import { useEffect, useRef, useState } from 'react';
 import Hls from 'hls.js';
 import { Icon, Spinner, useSettings } from '../components.jsx';
@@ -14,6 +16,14 @@ import { setNativeFullscreen } from '../lib/platform.js';
 const HEVC = !NATIVE && !!document.createElement('video').canPlayType('video/mp4; codecs="hvc1.1.6.L120.90"');
 const MAX_RETRIES = 3;
 const STEP = 10;
+const pad = (n) => String(n).padStart(2, '0');
+const hm = (ms) => new Date(ms).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
+// Xtream timeshift wants the provider's wall clock ("YYYY-MM-DD:HH-MM"): shift the guide's own wall time when known.
+const wallOf = (ms, ref) => {
+  const m = ref?.w?.match(/^(\d{4})-(\d\d)-(\d\d):(\d\d)-(\d\d)$/);
+  const d = new Date(m ? Date.UTC(+m[1], m[2] - 1, +m[3], +m[4], +m[5]) + (ms - ref.s) : ms - new Date(ms).getTimezoneOffset() * 60000);
+  return `${d.getUTCFullYear()}-${pad(d.getUTCMonth() + 1)}-${pad(d.getUTCDate())}:${pad(d.getUTCHours())}-${pad(d.getUTCMinutes())}`;
+};
 // One id per browser tab: the engine stops this tab's previous channel before opening a new one (providers cap connections).
 const VIEWER = sessionStorage.getItem('kolnoa:viewer') || Math.random().toString(36).slice(2);
 sessionStorage.setItem('kolnoa:viewer', VIEWER);
@@ -23,7 +33,7 @@ export const toggleFullscreen = () => (document.fullscreenElement ? document.exi
 const cueLines = (texts) => texts.flatMap((t) => t.split('\n'))
   .map((line) => `<div dir="auto">${escapeHtml(line.replace(/<(?!\/?[ibu]>)[^>]*>/g, '')).replace(/&lt;(\/?[ibu])&gt;/g, '<$1>')}</div>`).join('');
 
-export default function LivePlayer({ ch, full, title, subtitle, onBack, onExpand, onZap, onGuide, onRecord, recording, onStartOver }) {
+export default function LivePlayer({ ch, full, title, subtitle, onBack, onExpand, onZap, onGuide, onRecord, recording, epg = [], archive }) {
   const settings = useSettings();
   const videoRef = useRef();
   const [sel, setSel] = useState({});
@@ -41,6 +51,7 @@ export default function LivePlayer({ ch, full, title, subtitle, onBack, onExpand
   const [menu, setMenu] = useState(null);
   const [controls, setControls] = useState(true);
   const [dvr, setDvr] = useState({ start: 0, end: 0, t: 0 });
+  const [from, setFrom] = useState(null); // wall-clock ms when playing from the archive, null = live
   const [scrub, setScrub] = useState(null);
   const hideT = useRef();
 
@@ -51,10 +62,19 @@ export default function LivePlayer({ ch, full, title, subtitle, onBack, onExpand
     const v = videoRef.current;
     let hls, live = true, sessionId = null, ping;
     setStatus('loading'); setError(null);
+    setDvr({ start: 0, end: 0, t: 0 }); L.current.opened = Date.now();
     const fail = (msg) => { if (live) { setStatus('error'); setError(msg); } };
     const startPing = (id) => { ping = setInterval(() => req('POST', `/api/live/${id}/keepalive`).catch(() => {}), 20000); };
 
-    if (NATIVE) {
+    if (NATIVE && from) {
+      const end = Date.now();
+      req('GET', `/api/iptv/catchup?ch=${encodeURIComponent(ch.id)}&start=${from}&end=${end}&wall=${encodeURIComponent(wallOf(from, epg.find((p) => p.s <= from && from < p.e)))}`).then((r) => {
+        if (!live) return;
+        v.headers = { 'User-Agent': r.ua, ...r.headers };
+        v.src = r.url;
+        v.play();
+      }, (e) => fail(e.message));
+    } else if (NATIVE) {
       req('POST', '/api/dvr', { ch: ch.id, viewer: VIEWER }).then((r) => {
         if (!live) return r.id && navigator.sendBeacon(`/api/live/${r.id}/release`);
         sessionId = r.id;
@@ -64,14 +84,16 @@ export default function LivePlayer({ ch, full, title, subtitle, onBack, onExpand
         v.play();
       }, (e) => fail(e.message));
     } else {
-      req('POST', '/api/live', { ch: ch.id, ...sel, audioLang: settings.audioLanguage, subLang: settings.subtitlesLanguage, hevc: HEVC, viewer: VIEWER }).then((r) => {
+      const at = from && { from, wall: wallOf(from, epg.find((p) => p.s <= from && from < p.e)) };
+      req('POST', '/api/live', { ch: ch.id, ...sel, ...at, audioLang: settings.audioLanguage, subLang: settings.subtitlesLanguage, hevc: HEVC, viewer: VIEWER }).then((r) => {
         sessionId = r.id;
         if (!live) return navigator.sendBeacon(`/api/live/${r.id}/release`);
         startPing(r.id);
         setSess(r);
         if (Hls.isSupported()) {
           // No liveMaxLatency: a paused viewer must be allowed to fall behind the live edge (time-shift).
-          hls = new Hls({ liveSyncDurationCount: 2, backBufferLength: 90 * 60, enableWorker: true, renderTextTracksNatively: true, subtitleDisplay: false });
+          // From the archive, start at its first segment, not at the (fast-growing) edge.
+          hls = new Hls({ liveSyncDurationCount: 2, backBufferLength: 90 * 60, enableWorker: true, renderTextTracksNatively: true, subtitleDisplay: false, startPosition: from ? 0 : -1 });
           hls.on(Hls.Events.MANIFEST_PARSED, () => v.play().catch(() => setPaused(true)));
           hls.on(Hls.Events.SUBTITLE_TRACKS_UPDATED, (_, d) => { if (d.subtitleTracks.length) hls.subtitleTrack = 0; }); // cues load hidden; we draw them
           hls.on(Hls.Events.ERROR, (_, d) => {
@@ -95,7 +117,7 @@ export default function LivePlayer({ ch, full, title, subtitle, onBack, onExpand
       hls?.destroy();
       if (sessionId) navigator.sendBeacon(`/api/live/${sessionId}/release`);
     };
-  }, [ch.id, sel.audio, sel.sub, retry, nonce]);
+  }, [ch.id, sel.audio, sel.sub, retry, nonce, from]);
 
   // ---- tracks + subtitles
   useEffect(() => {
@@ -132,21 +154,46 @@ export default function LivePlayer({ ch, full, title, subtitle, onBack, onExpand
     return () => clearInterval(iv);
   }, [ccOn]);
 
-  // ---- time-shift window
+  // ---- position on the wall clock: live = behind the buffer's edge; archive = from + media time
+  const now = Date.now();
+  const wallAt = (d) => (from ? from + d.t * 1000 : now - Math.max(0, d.end - d.t) * 1000);
+  const pos = wallAt(dvr);
+  const L = useRef({});
+  L.current = { ...L.current, from, pos, dvr };
   useEffect(() => {
+    let lastT = -1, moved = Date.now();
     const iv = setInterval(() => {
       const v = videoRef.current;
       const s = v?.seekable;
       if (!s?.length) return;
       setDvr({ start: s.start(0), end: s.end(s.length - 1), t: v.currentTime });
+      // The archive ends where it was requested, so playback stalls there: continue from the same moment (or go live).
+      if (v.currentTime !== lastT || v.paused || Date.now() - L.current.opened < 15000) { lastT = v.currentTime; moved = Date.now(); }
+      else if (L.current.from && Date.now() - moved > 8000) { moved = Date.now(); reopen(); }
     }, 500);
     return () => clearInterval(iv);
   }, []);
-  const behind = Math.max(0, dvr.end - dvr.t);
-  const atLive = behind < 12;
-  const canShift = dvr.end - dvr.start > 30;
-  const seekTo = (t) => { const v = videoRef.current; v.currentTime = Math.max(dvr.start, Math.min(t, dvr.end - 2)); };
-  const goLive = () => seekTo(dvr.end - 3);
+  const reopen = () => { const { pos } = L.current; setFrom(Date.now() - pos > 60e3 ? Math.round(pos) : null); };
+  const behind = Math.max(0, (now - pos) / 1000);
+  const atLive = !from && behind < 12;
+  const bufStart = from ? from + dvr.start * 1000 : now - (dvr.end - dvr.start) * 1000;
+  const seekWall = (w) => {
+    const v = videoRef.current, t0 = Date.now();
+    w = Math.min(w, t0);
+    if (t0 - w < 8000) return goLive();
+    const t = from ? (w - from) / 1000 : dvr.end - (t0 - w) / 1000;
+    if (t >= dvr.start && t <= dvr.end - 1) { v.currentTime = t; setDvr({ ...dvr, t }); return; }
+    if (from && t > dvr.end && t - dvr.end < 60) { v.currentTime = Math.max(dvr.start, dvr.end - 1); return; } // still arriving
+    if (archive) return setFrom(Math.round(w));
+    v.currentTime = Math.max(dvr.start, Math.min(t, dvr.end - 2));
+  };
+  const goLive = () => (from ? setFrom(null) : (videoRef.current.currentTime = dvr.end - 3));
+  const skip = (sec) => seekWall(pos + sec * 1000);
+  const canBack = archive || dvr.end - dvr.start > STEP;
+  // The bar: the programme being watched, else the last two hours (archive) or the buffer.
+  const prog = epg.find((p) => p.s <= pos && pos < p.e);
+  const span = prog ? [prog.s, prog.e] : archive ? [now - 2 * 3600e3, now] : [bufStart, now];
+  const showBar = full && (prog || archive || dvr.end - dvr.start > 30);
 
   // ---- volume / controls
   useEffect(() => { const v = videoRef.current; v.volume = volume; v.muted = muted; }, [volume, muted]);
@@ -166,8 +213,8 @@ export default function LivePlayer({ ch, full, title, subtitle, onBack, onExpand
     const k = e.key.toLowerCase();
     const fn = {
       ' ': togglePlay, mediaplaypause: togglePlay, k: togglePlay, m: toggleMute, f: toggleFullscreen, c: () => setMenu(menu === 'subs' ? null : 'subs'),
-      arrowleft: () => canShift && seekTo(dvr.t - STEP), arrowright: () => canShift && (atLive ? null : seekTo(dvr.t + STEP)),
-      mediarewind: () => canShift && seekTo(dvr.t - 30), mediafastforward: () => canShift && seekTo(dvr.t + 30), r: () => onRecord?.(),
+      arrowleft: () => canBack && skip(-STEP), arrowright: () => !atLive && skip(STEP),
+      mediarewind: () => canBack && skip(-30), mediafastforward: () => !atLive && skip(30), r: () => onRecord?.(),
       enter: () => (document.activeElement?.closest('.live-controls') ? 'pass' : (bump(), setTimeout(() => document.querySelector('.live-controls .buttons button[aria-label="Play"], .live-controls .buttons button[aria-label="Pause"]')?.focus(), 50))),
     }[k];
     if (fn && fn() !== 'pass') { e.preventDefault(); bump(); }
@@ -185,7 +232,8 @@ export default function LivePlayer({ ch, full, title, subtitle, onBack, onExpand
   };
   const audioList = NATIVE ? nativeTracks.audio : t?.audio || [];
   const hasSubs = NATIVE ? nativeTracks.text.length > 0 : t?.subs.length > 0 || captions.length > 0;
-  const shown = scrub ?? dvr.t;
+  const shown = scrub ?? pos / 1000;
+  const pct = (ms) => `${Math.max(0, Math.min(100, ((ms - span[0]) / (span[1] - span[0] || 1)) * 100))}%`;
 
   return (
     <div className={`live-player ${full ? 'full' : 'compact'}${controls || paused || status !== 'playing' ? ' show-controls' : ''}`} onMouseMove={bump} onTouchStart={bump}>
@@ -195,6 +243,7 @@ export default function LivePlayer({ ch, full, title, subtitle, onBack, onExpand
         onPlaying={() => { setStatus('playing'); setPaused(false); }}
         onWaiting={() => setStatus((s) => (s === 'error' ? s : 'loading'))}
         onPause={() => setPaused(true)}
+        onEnded={() => from && reopen()}
         onPlay={() => setPaused(false)}
         onError={() => { if (NATIVE) { setStatus('error'); setError(videoRef.current?.error?.message || 'Playback failed'); } }}
         onClick={() => (full ? (menu ? setMenu(null) : bump()) : onExpand?.())}
@@ -208,41 +257,48 @@ export default function LivePlayer({ ch, full, title, subtitle, onBack, onExpand
           <button className="btn" onClick={() => { setRetry(0); setNonce((n) => n + 1); }}>Try again</button>
         </div>
       )}
-      {full && paused && status !== 'error' && <div className="paused-badge">❚❚ Paused{canShift ? ` · ${fmtTime(behind)} behind live` : ''}</div>}
+      {full && paused && status !== 'error' && <div className="paused-badge">❚❚ Paused · {fmtTime(behind)} behind live</div>}
 
       {full && (
         <div className="player-top">
           <button className="icon-btn" onClick={onBack} aria-label="Back"><Icon name="back" /></button>
-          <div className="player-title">{title}{subtitle && <small> · {subtitle}</small>}</div>
+          <div className="player-title">{title}{(prog?.t || subtitle) && <small> · {prog?.t || subtitle}</small>}</div>
           {recording && <span className="rec-dot">● REC</span>}
         </div>
       )}
 
       <div className="live-controls" onClick={(e) => e.stopPropagation()}>
-        {full && canShift && (
+        {showBar && (
           <div className="seek dvr">
-            <span>{atLive ? '' : `−${fmtTime(behind)}`}</span>
-            <input
-              type="range" min={dvr.start} max={dvr.end} step="1" value={Math.min(shown, dvr.end)} aria-label="Time-shift position"
-              style={{ '--p': `${((shown - dvr.start) / (dvr.end - dvr.start || 1)) * 100}%` }}
-              onChange={(e) => setScrub(+e.target.value)}
-              onPointerUp={() => { if (scrub != null) { seekTo(scrub); setScrub(null); } }}
-              onKeyUp={() => { if (scrub != null) { seekTo(scrub); setScrub(null); } }}
-            />
-            <span>{fmtTime(dvr.end - dvr.start)}</span>
+            <span>{hm(span[0])}</span>
+            <div className="dvr-track">
+              {/* what can't be reached: the future, and (without catch-up) everything before the buffer */}
+              <i className="dvr-future" style={{ left: pct(now), right: 0 }} />
+              {!archive && <i className="dvr-future" style={{ left: 0, width: pct(bufStart) }} />}
+              <input
+                type="range" min={Math.floor(span[0] / 1000)} max={Math.ceil(span[1] / 1000)} step="1" value={Math.round(shown)} aria-label="Position in programme"
+                style={{ '--p': pct(shown * 1000) }}
+                onChange={(e) => setScrub(Math.min(+e.target.value, Date.now() / 1000))}
+                onPointerUp={() => { if (scrub != null) { seekWall(scrub * 1000); setScrub(null); } }}
+                onKeyUp={() => { if (scrub != null) { seekWall(scrub * 1000); setScrub(null); } }}
+              />
+              {scrub != null && <b className="dvr-tip" style={{ left: pct(scrub * 1000) }}>{hm(scrub * 1000)}</b>}
+            </div>
+            <span>{hm(span[1])}</span>
           </div>
         )}
         <div className="buttons">
           {full && onZap && <button className="icon-btn" onClick={() => onZap(-1)} aria-label="Previous channel"><Icon name="up" /></button>}
           {full && onZap && <button className="icon-btn" onClick={() => onZap(1)} aria-label="Next channel"><Icon name="down" /></button>}
           <button className="icon-btn" onClick={togglePlay} aria-label={paused ? 'Play' : 'Pause'}><Icon name={paused ? 'play' : 'pause'} /></button>
-          {full && canShift && <button className="icon-btn" onClick={() => seekTo(dvr.t - STEP)} aria-label="Back 10 seconds"><Icon name="rewind" size={18} /></button>}
-          {full && canShift && !atLive && <button className="icon-btn" onClick={() => seekTo(dvr.t + STEP)} aria-label="Forward 10 seconds"><Icon name="ffwd" size={18} /></button>}
+          {full && canBack && <button className="icon-btn" onClick={() => skip(-STEP)} aria-label="Back 10 seconds"><Icon name="rewind" size={18} /></button>}
+          {full && !atLive && <button className="icon-btn" onClick={() => skip(STEP)} aria-label="Forward 10 seconds"><Icon name="ffwd" size={18} /></button>}
           <button className="icon-btn" onClick={toggleMute} aria-label={muted ? 'Unmute' : 'Mute'}><Icon name={muted ? 'mute' : 'volume'} /></button>
           {full && !NATIVE && <input type="range" min="0" max="1" step="0.05" value={muted ? 0 : volume} onChange={(e) => setVol(+e.target.value)} aria-label="Volume" style={{ '--p': `${(muted ? 0 : volume) * 100}%` }} />}
           <button className={'live-badge' + (atLive ? '' : ' behind')} onClick={goLive} aria-label="Jump to live">LIVE</button>
+          {full && !atLive && <span className="behind-label">−{fmtTime(behind)}</span>}
           <div className="spacer" />
-          {full && onStartOver && <button className="btn small-btn" onClick={onStartOver}>⟲ Start over</button>}
+          {full && archive && prog && <button className="btn small-btn" onClick={() => seekWall(prog.s)}>⟲ Start over</button>}
           {onRecord && <button className={'icon-btn rec-btn' + (recording ? ' on' : '')} onClick={onRecord} aria-label={recording ? 'Recording' : 'Record'} title={recording ? 'Recording — see Recordings' : 'Record this programme'}>●</button>}
           {hasSubs && <button className={'icon-btn' + (menu === 'subs' ? ' on' : '')} onClick={() => setMenu(menu === 'subs' ? null : 'subs')} aria-label="Subtitles"><Icon name="subtitles" /></button>}
           {full && audioList.length > 1 && <button className={'icon-btn' + (menu === 'audio' ? ' on' : '')} onClick={() => setMenu(menu === 'audio' ? null : 'audio')} aria-label="Audio track"><Icon name="audio" /></button>}

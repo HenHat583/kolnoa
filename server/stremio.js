@@ -12,9 +12,22 @@ async function call(method, body) {
 
 const isLocal = (a) => a.flags?.builtin;
 
-export async function login(email, password) {
-  const { authKey, user } = await call('login', { type: 'Login', email, password, facebook: false });
-  store.get().account = { email: user?.email || email, authKey, syncedAt: null };
+// Sign-in through stremio.com (no password here): create a link code, the user approves it in a browser
+// (or by scanning the QR on a TV), and polling the code yields the session key.
+const LINK = 'https://link.stremio.com/api/v2/';
+
+export async function linkCreate() {
+  const { result } = await (await fetch(LINK + 'create?type=Create')).json();
+  if (!result?.code) throw Object.assign(new Error('Stremio sign-in is unavailable right now'), { status: 502 });
+  return { code: result.code, link: result.link, qrcode: result.qrcode };
+}
+
+// null until the code is approved (Stremio answers "invalid or expired" while it waits).
+export async function linkRead(code) {
+  const { result } = await (await fetch(LINK + 'read?type=Read&code=' + encodeURIComponent(code))).json();
+  if (!result?.authKey) return null;
+  const user = await call('getUser', { type: 'GetUser', authKey: result.authKey }).catch(() => null);
+  store.get().account = { email: user?.email || 'Stremio account', authKey: result.authKey, syncedAt: null };
   await pull();
   return store.get().account;
 }

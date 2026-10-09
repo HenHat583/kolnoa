@@ -297,7 +297,7 @@ function EpgMatcher({ ch, onClose }) {
 function Watch({ org, list, chId, g }) {
   const idx = Math.max(0, list.findIndex((c) => c.id === chId));
   const ch = list[idx] || org.lists[ALL].find((c) => c.id === chId);
-  const epg = useEpg(ch ? [ch.id] : [], () => Date.now() - 60000, () => Date.now() + 6 * 3600e3);
+  const epg = useEpg(ch ? [ch.id] : [], () => Date.now() - 24 * 3600e3, () => Date.now() + 6 * 3600e3);
   const [digits, setDigits] = useState('');
   const [banner, setBanner] = useState(true);
   const zapTo = (c) => c && location.replace(href(['tv', 'watch'], { g, ch: c.id }));
@@ -330,7 +330,7 @@ function Watch({ org, list, chId, g }) {
     <div className="watch">
       <LivePlayer key={ch.id} ch={ch} full title={`${org.numberOf(ch.id) ?? ''} ${ch.name}`} subtitle={now?.t} onBack={back} onZap={zap} onGuide={() => go(['tv', 'guide'], { g })}
         recording={!!recNow} onRecord={() => (recNow ? stopRecording(recNow.id) : record(ch, now))}
-        onStartOver={ch.archive > 0 && now ? () => playCatchup(ch, now) : null} />
+        epg={epg[ch.id]} archive={ch.archive > 0} />
       {digits && <div className="digits">{digits}</div>}
       {banner && (
         <div className="channel-banner">

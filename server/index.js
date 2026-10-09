@@ -82,7 +82,8 @@ async function api(req, res, url) {
   }
 
   // ---- Stremio account
-  if (p === '/api/account/login' && M === 'POST') { const { email, password } = await body(req); await stremio.login(email, password); return json(res, store.publicState()); }
+  if (p === '/api/account/link' && M === 'POST') return json(res, await stremio.linkCreate());
+  if ((m = p.match(/^\/api\/account\/link\/(\w+)$/))) return json(res, (await stremio.linkRead(m[1])) ? store.publicState() : { pending: true });
   if (p === '/api/account/logout' && M === 'POST') { await stremio.logout(); return json(res, store.publicState()); }
   if (p === '/api/account/sync' && M === 'POST') { await stremio.pull(); return json(res, store.publicState()); }
 
@@ -150,10 +151,12 @@ async function api(req, res, url) {
 
   // ---- live sessions
   if (p === '/api/live' && M === 'POST') {
-    const { ch, audio, sub, audioLang, subLang, hevc, viewer } = await body(req);
+    const { ch, audio, sub, audioLang, subLang, hevc, viewer, from, wall } = await body(req);
     const c = iptv.channelById(ch);
     if (!c) throw bad('unknown channel', 404);
-    const r = await live.start({ url: c.url, ua: c.ua, headers: c.headers, audio, sub, audioLang, subLang, hevc, viewer, encoder: s.server.encoder });
+    // from: play the provider's archive from that moment (catch-up) instead of the live stream
+    const at = from ? iptv.catchupUrl(ch, { start: +from, end: Date.now(), wall }) : c;
+    const r = await live.start({ url: at.url, ua: at.ua || c.ua, headers: at.headers || c.headers, audio, sub, audioLang, subLang, hevc, viewer, encoder: s.server.encoder });
     return json(res, { ...r, master: `/live/${r.id}/master.m3u8` });
   }
 

@@ -3,16 +3,15 @@
 // text/teletext → WebVTT rendition, bitmap (DVB/PGS) → burned in. CEA-608 captions survive the copy.
 import { spawn } from 'node:child_process';
 import fs from 'node:fs';
-import os from 'node:os';
 import path from 'node:path';
 import crypto from 'node:crypto';
 import { probe, encoderFor } from './media.js';
-import { FFMPEG } from './paths.js';
+import { FFMPEG, TMP, rmQuiet } from './paths.js';
 
-const ROOT = path.join(os.tmpdir(), 'kolnoa-live');
+const ROOT = path.join(TMP, 'live');
 const IDLE_MS = 25000;
 const sessions = new Map(); // id -> { key, proc, dir, lastHit, error, tracks }
-fs.rmSync(ROOT, { recursive: true, force: true });
+rmQuiet(ROOT);
 
 const BITMAP = new Set(['dvb_subtitle', 'hdmv_pgs_subtitle', 'dvd_subtitle', 'xsub']);
 const ffHeaders = (h) => (h && Object.keys(h).length ? ['-headers', Object.entries(h).map(([k, v]) => `${k}: ${v}\r\n`).join('')] : []);
@@ -106,7 +105,7 @@ export function stop(id) {
   sessions.delete(id);
   s.stopped = true;
   s.proc.kill('SIGKILL');
-  setTimeout(() => fs.rmSync(s.dir, { recursive: true, force: true }), 1000);
+  setTimeout(() => rmQuiet(s.dir), 1000);
 }
 
 // The page left the channel: stop in a few seconds unless another player picks the same session up.

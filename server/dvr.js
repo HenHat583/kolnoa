@@ -2,17 +2,17 @@
 // served as a local sliding playlist of up to WINDOW_MS, so pause / rewind work even when the provider keeps
 // only a few seconds. Plain TS streams can't be segmented without ffmpeg — those play directly instead.
 import fs from 'node:fs';
-import os from 'node:os';
 import path from 'node:path';
 import crypto from 'node:crypto';
 import * as iptv from './iptv.js';
 import { client, resolveMedia, parseMedia, sleep } from './hls.js';
+import { TMP, rmQuiet } from './paths.js';
 
-const ROOT = path.join(os.tmpdir(), 'kolnoa-dvr');
+const ROOT = path.join(TMP, 'dvr');
 const WINDOW_MS = 90 * 60e3;
 const IDLE_MS = 3 * 60e3; // players ping /keepalive while mounted, so this only reaps abandoned sessions
 const sessions = new Map();
-fs.rmSync(ROOT, { recursive: true, force: true });
+rmQuiet(ROOT);
 
 export async function start({ ch, viewer }) {
   const c = iptv.channelById(ch);

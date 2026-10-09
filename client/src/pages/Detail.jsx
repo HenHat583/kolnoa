@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useState } from 'react';
 import { Icon, Spinner, Empty, useAddons, useLibrary, useAsync } from '../components.jsx';
-import { getMeta, fetchAll } from '../lib/addons.js';
+import { getMeta } from '../lib/addons.js';
 import { addToLibrary, removeFromLibrary, setWatched } from '../lib/store.js';
 import { useRoute, go, href } from '../lib/router.js';
 import { b64, fmtTime, episodeLabel, releasedOf, sortVideos } from '../lib/util.js';
@@ -15,6 +15,8 @@ export const playStream = ({ stream, addon, type, id, videoId, t }) => {
   if (stream.externalUrl && !stream.url && !stream.infoHash && !stream.ytId) return window.open(stream.externalUrl, '_blank', 'noopener');
   go(['player'], { type, id, video: videoId, t, s: b64({ ...stream, _addon: addon?.transportUrl, _addonName: addon?.manifest.name }) });
 };
+// The player picks the source itself (see Player.jsx); t=0 starts over.
+const playerHref = (type, id, videoId, t) => href(['player'], { type, id, video: videoId, t });
 
 export default function Detail() {
   const addons = useAddons();
@@ -62,6 +64,7 @@ export default function Detail() {
           {writers.length > 0 && <><dt>Writers</dt><dd>{writers.slice(0, 5).join(', ')}</dd></>}
         </dl>
         <div className="actions">
+          {!hasEpisodes && <PlayButtons type={type} id={meta.id} videoId={movieVideo} item={item} />}
           <button className={'btn' + (inLib ? ' active' : '')} onClick={() => (inLib ? removeFromLibrary(id) : addToLibrary(meta))}>
             <Icon name={inLib ? 'check' : 'plus'} size={18} />{inLib ? 'In library' : 'Add to library'}
           </button>
@@ -74,11 +77,7 @@ export default function Detail() {
           {imdb && <a className="btn" href={imdb.url} target="_blank" rel="noreferrer"><Icon name="external" size={16} />IMDb</a>}
         </div>
       </div>
-      <aside className="detail-side">
-        {hasEpisodes && !activeVideo
-          ? <Episodes meta={meta} item={item} />
-          : <Streams meta={meta} type={type} videoId={activeVideo} item={item} showBack={hasEpisodes} />}
-      </aside>
+      {hasEpisodes && <aside className="detail-side"><Episodes meta={meta} item={item} focus={activeVideo} /></aside>}
       {trailer && (
         <div className="modal" onClick={() => setTrailer(null)}>
           <iframe title="Trailer" src={`https://www.youtube-nocookie.com/embed/${trailer}?autoplay=1`} allow="autoplay; fullscreen" allowFullScreen />
@@ -88,10 +87,20 @@ export default function Detail() {
   );
 }
 
-function Episodes({ meta, item }) {
+function PlayButtons({ type, id, videoId, item }) {
+  const resume = item?.state.video_id === videoId && item.state.timeOffset > 0 ? item.state.timeOffset : 0;
+  return (
+    <>
+      <a className="btn primary big" href={playerHref(type, id, videoId)}><Icon name="play" size={20} />{resume ? `Resume from ${fmtTime(resume)}` : 'Play'}</a>
+      {resume > 0 && <a className="btn" href={playerHref(type, id, videoId, 0)}>Start over</a>}
+    </>
+  );
+}
+
+function Episodes({ meta, item, focus }) {
   const videos = useMemo(() => sortVideos(meta.videos), [meta]);
   const seasons = [...new Set(videos.map((v) => v.season ?? 0))].sort((a, b) => (a === 0) - (b === 0) || a - b);
-  const current = videos.find((v) => v.id === item?.state.video_id);
+  const current = videos.find((v) => v.id === (focus || item?.state.video_id));
   const [season, setSeason] = useState(current?.season ?? seasons[0]);
   useEffect(() => { setSeason(current?.season ?? seasons[0]); }, [meta.id]);
   const list = videos.filter((v) => (v.season ?? 0) === season);
@@ -99,8 +108,10 @@ function Episodes({ meta, item }) {
   const now = Date.now();
   const allWatched = list.length > 0 && list.every((v) => watched.has(v.id));
 
+  const up = current && !watched.has(current.id) && (focus || item?.state.timeOffset > 0 || item?.state.upNext) ? current : null;
   return (
     <div className="episodes">
+      {up && <div className="play-card"><b>{episodeLabel(up)} {up.title || up.name || ''}</b><PlayButtons type={meta.type} id={meta.id} videoId={up.id} item={item} /></div>}
       <div className="episodes-head">
         <select value={season} onChange={(e) => setSeason(+e.target.value)} aria-label="Season">
           {seasons.map((s) => <option key={s} value={s}>{s === 0 ? 'Specials' : `Season ${s}`}</option>)}
@@ -113,7 +124,7 @@ function Episodes({ meta, item }) {
           const isCur = item?.state.video_id === v.id && item.state.timeOffset > 0;
           return (
             <li key={v.id} className={'episode' + (future ? ' future' : '') + (watched.has(v.id) ? ' watched' : '')}>
-              <a href={href(['detail', meta.type, meta.id, v.id])}>
+              <a href={playerHref(meta.type, meta.id, v.id)}>
                 <div className="ep-thumb">
                   {v.thumbnail ? <img src={v.thumbnail} alt="" loading="lazy" /> : <Icon name="film" />}
                   {isCur && <div className="progress"><i style={{ width: `${(item.state.timeOffset / item.state.duration) * 100}%` }} /></div>}
@@ -131,62 +142,6 @@ function Episodes({ meta, item }) {
           );
         })}
       </ul>
-    </div>
-  );
-}
-
-function Streams({ meta, type, videoId, item, showBack }) {
-  const addons = useAddons();
-  const [results, setResults] = useState([]);
-  const [pending, setPending] = useState(true);
-  const [filter, setFilter] = useState('');
-  const video = meta.videos?.find((v) => v.id === videoId);
-
-  useEffect(() => {
-    let live = true;
-    setResults([]); setPending(true);
-    fetchAll(addons, 'stream', type, videoId, null, (r) => live && setResults((prev) => [...prev, r]))
-      .finally(() => live && setPending(false));
-    return () => { live = false; };
-  }, [type, videoId, addons.length]);
-
-  const ordered = addons.map((a) => results.find((r) => r.addon.transportUrl === a.transportUrl)).filter(Boolean);
-  const withStreams = ordered.filter((r) => r.res?.streams?.length);
-  const resume = item?.state.lastStream?.videoId === videoId && item.state.video_id === videoId && item.state.timeOffset > 0 ? item.state.lastStream.stream : null;
-
-  return (
-    <div className="streams">
-      <div className="streams-head">
-        {showBack && <a className="icon-btn" href={href(['detail', meta.type, meta.id])} aria-label="Back to episodes"><Icon name="back" /></a>}
-        <div>
-          {video ? <><b>{episodeLabel(video)} {video.title || video.name}</b>{releasedOf(video) && <small>{new Date(releasedOf(video)).toLocaleDateString()}</small>}</> : <b>Streams</b>}
-        </div>
-      </div>
-      {withStreams.length > 1 && (
-        <div className="chips filter-chips">
-          <button className={'chip' + (!filter ? ' on' : '')} onClick={() => setFilter('')}>All</button>
-          {withStreams.map((r) => <button key={r.addon.transportUrl} className={'chip' + (filter === r.addon.transportUrl ? ' on' : '')} onClick={() => setFilter(r.addon.transportUrl)}>{r.addon.manifest.name}</button>)}
-        </div>
-      )}
-      <div className="stream-list">
-        {resume && (
-          <button className="stream resume" onClick={() => playStream({ stream: resume, addon: addons.find((a) => a.transportUrl === resume._addon), type, id: meta.id, videoId, t: item.state.timeOffset })}>
-            <div className="stream-name"><Icon name="play" size={18} /> Resume</div>
-            <div className="stream-title">From {fmtTime(item.state.timeOffset)} · {resume.name || resume._addonName}</div>
-          </button>
-        )}
-        {withStreams.filter((r) => !filter || r.addon.transportUrl === filter).flatMap((r) => r.res.streams.map((st, i) => (
-          <button key={r.addon.transportUrl + i} className="stream" onClick={() => playStream({ stream: st, addon: r.addon, type, id: meta.id, videoId })}>
-            <div className="stream-name">{st.name || r.addon.manifest.name}</div>
-            <div className="stream-title">{st.description || st.title || (st.infoHash ? 'Torrent' : st.ytId ? 'YouTube' : st.externalUrl ? 'Open externally' : 'Direct link')}</div>
-          </button>
-        )))}
-        {pending && <Spinner label={`Loading streams…`} />}
-        {!pending && !withStreams.length && (
-          <Empty title="No streams found">Install addons that provide streams for this title from the <a href="#/addons">Addons</a> page.</Empty>
-        )}
-        {ordered.filter((r) => r.error).map((r) => <p key={r.addon.transportUrl} className="muted small">{r.addon.manifest.name}: {r.error.message}</p>)}
-      </div>
     </div>
   );
 }
