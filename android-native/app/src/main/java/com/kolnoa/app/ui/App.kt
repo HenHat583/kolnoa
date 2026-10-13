@@ -12,6 +12,8 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Explore
@@ -136,30 +138,30 @@ private fun go(nav: NavHostController, route: String) = nav.navigate(route) {
 @Composable
 private fun SideNav(current: String, onGo: (String) -> Unit) {
     val st by Store.state.collectAsStateWithLifecycle()
+    // 7 entries + profile don't fit a 1080p TV in one screen: scrolls, and the focused entry is brought into view.
     Column(
-        Modifier.fillMaxHeight().width(112.dp).background(K.surface).padding(vertical = 18.dp),
-        horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(6.dp),
+        Modifier.fillMaxHeight().width(104.dp).background(K.surface).verticalScroll(rememberScrollState()).padding(vertical = 10.dp),
+        horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(2.dp),
     ) {
-        Text("K", Modifier.padding(bottom = 12.dp), color = K.accent2, fontSize = 30.sp)
+        Text("K", Modifier.padding(bottom = 4.dp), color = K.accent2, fontSize = 24.sp)
         TABS.forEach { t ->
             val i = rememberInteraction()
             val on = current == t.route
             Column(
-                Modifier.width(96.dp).focusRing(i, RoundedCornerShape(12.dp), 1.04f).clip(RoundedCornerShape(12.dp))
+                Modifier.width(90.dp).focusRing(i, RoundedCornerShape(12.dp), 1.03f).clip(RoundedCornerShape(12.dp))
                     .background(if (on) K.surface2 else Color.Transparent)
-                    .clickable(interactionSource = i, indication = null) { onGo(t.route) }.padding(vertical = 10.dp),
+                    .clickable(interactionSource = i, indication = null) { onGo(t.route) }.padding(vertical = 6.dp),
                 horizontalAlignment = Alignment.CenterHorizontally,
             ) {
-                Icon(t.icon, null, tint = if (on) K.accent2 else K.muted, modifier = Modifier.size(26.dp))
-                Text(t.label, color = if (on) K.text else K.muted, fontSize = 12.sp, maxLines = 1)
+                Icon(t.icon, null, tint = if (on) K.accent2 else K.muted, modifier = Modifier.size(22.dp))
+                Text(t.label, color = if (on) K.text else K.muted, fontSize = 11.sp, maxLines = 1)
             }
         }
-        Box(Modifier.weight(1f))
         val i = rememberInteraction()
         Text(
             st.profile?.str("avatar") ?: "🙂",
-            Modifier.focusRing(i, RoundedCornerShape(12.dp)).clickable(interactionSource = i, indication = null) { Store.leaveProfile() }.padding(8.dp),
-            fontSize = 30.sp,
+            Modifier.focusRing(i, RoundedCornerShape(12.dp)).clickable(interactionSource = i, indication = null) { Store.leaveProfile() }.padding(6.dp),
+            fontSize = 26.sp,
         )
     }
 }

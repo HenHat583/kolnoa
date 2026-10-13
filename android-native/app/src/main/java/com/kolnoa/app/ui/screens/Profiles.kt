@@ -42,22 +42,23 @@ fun ProfilesScreen() {
     var pinFor by remember { mutableStateOf<J?>(null) }
     var adding by remember { mutableStateOf(false) }
     val first = remember { FocusRequester() }
+    val big = if (com.kolnoa.app.ui.LocalTv.current) 120.dp else 88.dp
     LaunchedEffect(st.profiles.size) { if (st.profiles.isEmpty()) adding = true else runCatching { first.requestFocus() } }
 
     Column(Modifier.fillMaxSize().background(K.bg).padding(32.dp), horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.Center) {
-        Text("Who's watching?", fontSize = 34.sp, color = K.text)
+        Text("Who's watching?", fontSize = if (big > 100.dp) 34.sp else 26.sp, color = K.text)
         Spacer(Modifier.height(32.dp))
-        LazyRow(horizontalArrangement = Arrangement.spacedBy(24.dp), contentPadding = PaddingValues(16.dp)) {
+        LazyRow(horizontalArrangement = Arrangement.spacedBy(if (big > 100.dp) 24.dp else 16.dp), contentPadding = PaddingValues(16.dp)) {
             items(st.profiles, key = { it.str("id")!! }) { p ->
-                ProfileTile(p, if (p == st.profiles.first()) Modifier.focusRequester(first) else Modifier) {
+                ProfileTile(p, big, if (p == st.profiles.first()) Modifier.focusRequester(first) else Modifier) {
                     if (p.bool("hasPin")) pinFor = p else scope.launch { Store.selectProfile(p.str("id")!!) }
                 }
             }
             item {
                 val i = rememberInteraction()
                 Column(horizontalAlignment = Alignment.CenterHorizontally, modifier = Modifier.clickable(interactionSource = i, indication = null) { adding = true }) {
-                    Box(Modifier.size(120.dp).focusRing(i, CircleShape).clip(CircleShape).background(K.surface2), contentAlignment = Alignment.Center) {
-                        Icon(Icons.Filled.Add, null, tint = K.muted, modifier = Modifier.size(48.dp))
+                    Box(Modifier.size(big).focusRing(i, CircleShape).clip(CircleShape).background(K.surface2), contentAlignment = Alignment.Center) {
+                        Icon(Icons.Filled.Add, null, tint = K.muted, modifier = Modifier.size(big * 0.4f))
                     }
                     Text("Add profile", Modifier.padding(top = 10.dp), color = K.muted)
                 }
@@ -117,11 +118,11 @@ fun ProfilesScreen() {
 }
 
 @Composable
-private fun ProfileTile(p: J, modifier: Modifier, onClick: () -> Unit) {
+private fun ProfileTile(p: J, size: androidx.compose.ui.unit.Dp, modifier: Modifier, onClick: () -> Unit) {
     val i = rememberInteraction()
     Column(horizontalAlignment = Alignment.CenterHorizontally, modifier = modifier.clickable(interactionSource = i, indication = null, onClick = onClick)) {
-        Box(Modifier.size(120.dp).focusRing(i, CircleShape).clip(CircleShape).background(parseColor(p.str("color"))), contentAlignment = Alignment.Center) {
-            Text(p.str("avatar") ?: "🙂", fontSize = 56.sp)
+        Box(Modifier.size(size).focusRing(i, CircleShape).clip(CircleShape).background(parseColor(p.str("color"))), contentAlignment = Alignment.Center) {
+            Text(p.str("avatar") ?: "🙂", fontSize = (size.value * 0.46f).sp)
             if (p.bool("hasPin")) Icon(Icons.Filled.Lock, null, tint = Color.White, modifier = Modifier.align(Alignment.BottomEnd).padding(8.dp).size(22.dp))
         }
         Text(p.str("name") ?: "", Modifier.padding(top = 10.dp), color = K.text, fontSize = 18.sp)
