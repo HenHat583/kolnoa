@@ -336,6 +336,7 @@ fun LivePlayerScreen(nav: NavHostController, startCh: String, group: String) {
                     AKey.KEYCODE_DPAD_LEFT -> if (!controls) { seekWall(wall - 10_000); bump(); true } else { bump(); false }
                     AKey.KEYCODE_DPAD_RIGHT -> if (!controls) { if (!atLive) seekWall(wall + 10_000); bump(); true } else { bump(); false }
                     AKey.KEYCODE_DPAD_CENTER, AKey.KEYCODE_ENTER -> if (!controls) { bump(); true } else { bump(); false }
+                    AKey.KEYCODE_BACK, AKey.KEYCODE_ESCAPE -> false // Back must not re-show the controls it is about to hide
                     else -> { bump(); false }
                 }
             }

@@ -7,8 +7,8 @@ It ships as three apps that share one codebase:
 | App | Where | How it plays video |
 |---|---|---|
 | **Windows** (`release/Kolnoa-Setup-*.exe`, or the portable exe) | PC | Embedded engine + Chromium; ffmpeg remuxes or transcodes what the browser can't decode (NVENC when available) |
-| **Android TV** (`release/Kolnoa-TV-*.apk`) | TV boxes, Google TV | On-device engine + Media3 (ExoPlayer); D-pad / remote navigation |
-| **Android phone/tablet** (`release/Kolnoa-Mobile-*.apk`) | Touch devices | Same as TV, touch-first player (double-tap to skip) |
+| **Android TV** (`release/Kolnoa-TV-*.apk`) | TV boxes, Google TV | Native Kotlin / Jetpack Compose app, on-device engine, Media3 (ExoPlayer); remote-first UI |
+| **Android phone/tablet** (`release/Kolnoa-Mobile-*.apk`) | Touch devices | Same native app, touch-first layout (bottom bar, double-tap to skip) |
 
 Each app keeps its own data: profiles, playlists and recordings live on the device. Signing in to the same Stremio account keeps addons in sync between them.
 
@@ -17,7 +17,7 @@ Each app keeps its own data: profiles, playlists and recordings live on the devi
 ```
 npm install
 npm run dist:win          # Windows installer + portable exe → release/
-npm run android           # Android TV + phone APKs → android/app/build/outputs/apk/*/release/
+npm run android           # Android TV + phone APKs (native app) → android-native/app/build/outputs/apk/*/release/
 npm test                  # parser, EPG, catch-up and channel-order tests
 ```
 

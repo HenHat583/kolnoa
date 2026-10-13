@@ -276,6 +276,7 @@ fun PlayerScreen(nav: NavHostController, type: String, id: String, videoId: Stri
                     AKey.KEYCODE_DPAD_LEFT -> if (!controls) { seekBy(-10_000); true } else { bump(); false }
                     AKey.KEYCODE_DPAD_RIGHT -> if (!controls) { seekBy(10_000); true } else { bump(); false }
                     AKey.KEYCODE_DPAD_CENTER, AKey.KEYCODE_ENTER, AKey.KEYCODE_DPAD_UP, AKey.KEYCODE_DPAD_DOWN -> if (!controls) { bump(); true } else { bump(); false }
+                    AKey.KEYCODE_BACK, AKey.KEYCODE_ESCAPE -> false // Back must not re-show the controls it is about to hide
                     else -> { bump(); false }
                 }
             }
