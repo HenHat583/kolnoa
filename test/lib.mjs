@@ -1,0 +1,112 @@
+// Shared helpers for the end-to-end suites: fake provider, isolated engines, result reporting.
+// Everything runs on its own data folder under test/.run — never the user's %APPDATA%\kolnoa or Desktop\kolnoa\data.
+import { spawn } from 'node:child_process';
+import fs from 'node:fs';
+import path from 'node:path';
+import { createRequire } from 'node:module';
+
+export const ROOT = path.resolve(import.meta.dirname, '..');
+export const OUT = path.join(ROOT, 'test', '.out');
+export const RUN = path.join(ROOT, 'test', '.run');
+export const PROVIDER = 'http://127.0.0.1:8901';
+fs.mkdirSync(OUT, { recursive: true });
+export const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+export const args = new Set(process.argv.slice(2));
+export const arg = (name, def) => { const a = process.argv.find((x) => x.startsWith(`--${name}=`)); return a ? a.slice(name.length + 3) : def; };
+
+const children = [];
+process.on('exit', () => { for (const c of children) try { c.kill(); } catch {} });
+process.on('SIGINT', () => process.exit(130));
+
+export async function ok(url, ms = 1500) {
+  try { return (await fetch(url, { signal: AbortSignal.timeout(ms) })).ok; } catch { return false; }
+}
+export async function waitFor(fn, ms, every = 500) {
+  const end = Date.now() + ms;
+  for (;;) { const v = await fn().catch(() => null); if (v) return v; if (Date.now() > end) return null; await sleep(every); }
+}
+
+/** Starts the fake provider unless one is already running. */
+export async function provider() {
+  if (await ok(`${PROVIDER}/list.m3u`)) return;
+  const c = spawn(process.execPath, [path.join(ROOT, 'test', 'fake-provider.mjs')], { stdio: ['ignore', 'pipe', 'inherit'] });
+  children.push(c);
+  c.stdout.on('data', (d) => fs.appendFileSync(path.join(OUT, 'provider.log'), d));
+  if (!(await waitFor(() => ok(`${PROVIDER}/list.m3u`), 180_000))) throw new Error('fake provider did not start');
+}
+export const providerLog = () => { try { return fs.readFileSync(path.join(OUT, 'provider.log'), 'utf8'); } catch { return ''; } };
+
+/** A fresh engine on its own data folder and a free port; serves the built client (dist/). */
+export async function engine(name) {
+  if (!fs.existsSync(path.join(ROOT, 'dist', 'index.html'))) throw new Error('dist/ missing: run `npm run build` first');
+  const data = path.join(RUN, name);
+  fs.rmSync(data, { recursive: true, force: true });
+  fs.mkdirSync(data, { recursive: true });
+  const req = createRequire(import.meta.url);
+  const c = spawn(process.execPath, [path.join(ROOT, 'server', 'index.js')], {
+    env: { ...process.env, KOLNOA_DATA: data, PORT: '0', HOST: '127.0.0.1', KOLNOA_FFMPEG: req('ffmpeg-static'), KOLNOA_FFPROBE: req('ffprobe-static').path },
+    stdio: ['ignore', 'pipe', 'pipe'],
+  });
+  children.push(c);
+  const log = path.join(OUT, `engine-${name}.log`);
+  c.stderr.on('data', (d) => fs.appendFileSync(log, d));
+  const base = await new Promise((res, rej) => {
+    c.stdout.on('data', (d) => { fs.appendFileSync(log, d); const m = /Kolnoa on (http:\/\/localhost:\d+)/.exec(d); if (m) res(m[1].replace('localhost', '127.0.0.1')); });
+    c.once('exit', (code) => rej(new Error(`engine exited (${code}), see ${log}`)));
+  });
+  return { base, data, stop: () => c.kill() };
+}
+
+export const api = (base) => async (method, p, body) => {
+  const r = await fetch(base + p, { method, headers: { 'Content-Type': 'application/json' }, body: body && JSON.stringify(body) });
+  const j = await r.json().catch(() => ({}));
+  if (!r.ok) throw new Error(`${method} ${p}: ${j.error || r.status}`);
+  return j;
+};
+
+/**
+ * The standard test world: one profile, the fake playlist, the fake addon as the only addon.
+ * `host` is how the engine reaches the provider (10.0.2.2 from an emulator).
+ */
+export async function seed(base, { host = '127.0.0.1:8901', addon = 'addon', profile = 'Tester' } = {}) {
+  const call = api(base);
+  let st = await call('GET', '/api/state');
+  if (!st.profiles.some((p) => p.name === profile)) st = await call('POST', '/api/profiles', { name: profile });
+  const manifest = await (await fetch(`${PROVIDER}/${addon}/manifest.json`)).json();
+  st = await call('PUT', '/api/addons', [{ transportUrl: `http://${host}/${addon}/manifest.json`, manifest, flags: {} }]);
+  if (!st.iptvSources?.length) st = await call('POST', '/api/iptv/sources', { type: 'm3u', name: 'Fake', url: `http://${host}/list.m3u` });
+  return st;
+}
+
+/** Id of the seeded test profile (a fresh engine also has a default "Main" profile, so profiles[0] is not it). */
+export const testerId = async (call) => (await call('GET', '/api/state')).profiles.find((p) => p.name === 'Tester').id;
+
+/** Collects pass/fail lines and writes test/.out/<suite>.json; exit code 1 when anything failed. */
+export function report(suite) {
+  fs.mkdirSync(OUT, { recursive: true });
+  const results = [];
+  const t0 = Date.now();
+  return {
+    dir: (() => { const d = path.join(OUT, suite); fs.mkdirSync(d, { recursive: true }); return d; })(),
+    async step(name, fn) {
+      const s = Date.now();
+      try {
+        const detail = await fn();
+        results.push({ name, ok: true, ms: Date.now() - s, detail });
+        console.log(`  ✓ ${name}${detail ? ` — ${typeof detail === 'string' ? detail : JSON.stringify(detail)}` : ''}`);
+        return detail;
+      } catch (e) {
+        results.push({ name, ok: false, ms: Date.now() - s, error: e.message });
+        console.log(`  ✗ ${name} — ${e.message}`);
+        return null;
+      }
+    },
+    done() {
+      const failed = results.filter((r) => !r.ok).length;
+      fs.writeFileSync(path.join(OUT, `${suite}.json`), JSON.stringify({ suite, at: new Date().toISOString(), seconds: Math.round((Date.now() - t0) / 1000), failed, results }, null, 2));
+      console.log(`${suite}: ${results.length - failed}/${results.length} passed → test/.out/${suite}.json`);
+      process.exit(failed ? 1 : 0);
+    },
+  };
+}
+export const assert = (cond, msg) => { if (!cond) throw new Error(msg); };

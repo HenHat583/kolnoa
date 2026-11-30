@@ -3,7 +3,7 @@ import { Icon, Spinner, useAddons, useSettings, useAsync } from '../components.j
 import { getMeta, fetchAll } from '../lib/addons.js';
 import { getState, saveProgress, finishVideo, saveSettings } from '../lib/store.js';
 import { useRoute, go, href } from '../lib/router.js';
-import { unb64, fmtTime, fmtBytes, langName, sameLang, episodeLabel, releasedOf, sortVideos, escapeHtml } from '../lib/util.js';
+import { unb64, fmtTime, fmtBytes, langName, sameLang, episodeLabel, releasedOf, sortVideos, escapeHtml, FITS, usePictureFit } from '../lib/util.js';
 import { ENGINE, engineUrl, NATIVE } from '../lib/engine.js';
 import { Video } from '../lib/nativeVideo.jsx';
 import { setNativeFullscreen } from '../lib/platform.js';
@@ -173,6 +173,7 @@ function PlayerCore({ stream, start, announce, sources, pos, onFail, onStarted }
   const [controls, setControls] = useState(true);
   const [scrub, setScrub] = useState(null);
   const [rate, setRate] = useState(1);
+  const [fit, setFit, cycleFit] = usePictureFit();
   const [volume, setVolume] = useState(() => +localStorage.getItem('kolnoa:volume') || 1);
   const [muted, setMuted] = useState(false);
   const [fullscreen, setFullscreen] = useState(false);
@@ -415,7 +416,7 @@ function PlayerCore({ stream, start, announce, sources, pos, onFail, onStarted }
       ' ': togglePlay, k: togglePlay, mediaplaypause: togglePlay, mediarewind: () => seek(absTime() - 30), mediafastforward: () => seek(absTime() + 30),
       enter: () => { if (document.activeElement?.closest('.player-bottom')) return 'pass'; setControls(true); setTimeout(() => wrapRef.current?.querySelector('.player-bottom .buttons button')?.focus(), 50); }, arrowleft: () => seek(absTime() - step), arrowright: () => seek(absTime() + step),
       arrowup: () => setVol(volume + 0.1), arrowdown: () => setVol(volume - 0.1), f: toggleFs, m: () => setMuted(!muted),
-      n: () => next && playNext(), g: () => setSubDelay((d) => d - 0.25), h: () => setSubDelay((d) => d + 0.25),
+      z: cycleFit, n: () => next && playNext(), g: () => setSubDelay((d) => d - 0.25), h: () => setSubDelay((d) => d + 0.25),
       escape: () => (menu ? setMenu(null)
         : document.activeElement?.closest('.player-bottom') ? (document.activeElement.blur(), setControls(false)) // TV: Back leaves the controls first
           : !document.fullscreenElement && back()),
@@ -468,6 +469,7 @@ function PlayerCore({ stream, start, announce, sources, pos, onFail, onStarted }
       <Video
         ref={videoRef}
         playsInline
+        style={{ objectFit: fit }}
         onClick={() => (menu ? setMenu(null) : togglePlay())}
         onDoubleClick={(e) => (document.documentElement.classList.contains('kn-touch') ? touchSeek(e) : toggleFs())}
         onPlay={() => { setPaused(false); bump(); }}
@@ -549,7 +551,7 @@ function PlayerCore({ stream, start, announce, sources, pos, onFail, onStarted }
           </button>
           <button className={'icon-btn' + (menu === 'subs' ? ' on' : '')} onClick={() => setMenu(menu === 'subs' ? null : 'subs')} aria-label="Subtitles"><Icon name="subtitles" /></button>
           {(NATIVE ? nativeTracks.audio.length : probe?.audio.length) > 1 && <button className={'icon-btn' + (menu === 'audio' ? ' on' : '')} onClick={() => setMenu(menu === 'audio' ? null : 'audio')} aria-label="Audio track"><Icon name="audio" /></button>}
-          <button className={'icon-btn' + (menu === 'speed' ? ' on' : '')} onClick={() => setMenu(menu === 'speed' ? null : 'speed')} aria-label="Playback speed"><Icon name="speed" /></button>
+          <button className={'icon-btn' + (menu === 'speed' ? ' on' : '')} onClick={() => setMenu(menu === 'speed' ? null : 'speed')} aria-label="Speed and picture"><Icon name="speed" /></button>
           <button className={'icon-btn' + (menu === 'info' ? ' on' : '')} onClick={() => setMenu(menu === 'info' ? null : 'info')} aria-label="Stream info"><Icon name="info" /></button>
           {!NATIVE && document.pictureInPictureEnabled && <button className="icon-btn" onClick={() => videoRef.current.requestPictureInPicture().catch(() => {})} aria-label="Picture in picture"><Icon name="copy" /></button>}
           {!NATIVE && <button className="icon-btn" onClick={toggleFs} aria-label={fullscreen ? 'Exit fullscreen' : 'Fullscreen'}><Icon name="fullscreen" /></button>}
@@ -599,6 +601,8 @@ function PlayerCore({ stream, start, announce, sources, pos, onFail, onStarted }
           <div className="menu list-menu">
             <h4>Speed</h4>
             {[0.5, 0.75, 1, 1.25, 1.5, 2].map((r) => <button key={r} className={'item' + (rate === r ? ' on' : '')} onClick={() => { setRate(r); videoRef.current.playbackRate = r; setMenu(null); }}>{r}×</button>)}
+            <h4>Picture <small className="muted">Z</small></h4>
+            {FITS.map(([k, label]) => <button key={k} className={'item' + (fit === k ? ' on' : '')} onClick={() => { setFit(k); setMenu(null); }}>{label}</button>)}
           </div>
         )}
         {menu === 'source' && (

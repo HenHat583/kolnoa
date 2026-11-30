@@ -33,7 +33,10 @@ import com.kolnoa.app.ui.*
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
+import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonObject
+import androidx.compose.ui.window.Dialog
+import androidx.compose.ui.window.DialogProperties
 
 private val LANGS = listOf("heb", "eng", "ara", "rus", "fre", "ger", "spa", "ita", "por", "tur", "pol", "ukr", "jpn", "kor", "chi")
 
@@ -210,6 +213,7 @@ private fun AddonsSection() {
     val scope = rememberCoroutineScope()
     var url by remember { mutableStateOf("") }
     var msg by remember { mutableStateOf<String?>(null) }
+    var browse by remember { mutableStateOf(false) }
     val off = st.settings.strs("disabledAddons").toSet()
     Section("Addons") {
         Text(if (st.account != null) "Installed on your Stremio account. Switching one off only affects this profile." else "Switching one off only affects this profile.", color = K.muted, fontSize = 13.sp)
@@ -230,6 +234,61 @@ private fun AddonsSection() {
             KButton("Install", { scope.launch { msg = runCatching { Store.installAddon(url); url = ""; "✓ Installed." }.getOrElse { it.message } } }, primary = true)
         }
         Status(msg)
+        KButton("Browse addons", { browse = true }, icon = Icons.Filled.Extension)
+    }
+    if (browse) AddonBrowser { browse = false }
+}
+
+private val COLLECTIONS = listOf("Official" to "https://api.strem.io/addonsofficialcollection.json", "Community" to "https://api.strem.io/addonscollection.json")
+
+/** Stremio's addon catalogues (the same lists the desktop app shows), with one-press install. */
+@Composable
+private fun AddonBrowser(onDismiss: () -> Unit) {
+    val st by Store.state.collectAsStateWithLifecycle()
+    val scope = rememberCoroutineScope()
+    var tab by remember { mutableIntStateOf(0) }
+    var list by remember(tab) { mutableStateOf<List<J>?>(null) }
+    var error by remember(tab) { mutableStateOf<String?>(null) }
+    var busy by remember { mutableStateOf<String?>(null) }
+    var filter by remember { mutableStateOf("") }
+    LaunchedEffect(tab) { runCatching { (Http.get(COLLECTIONS[tab].second) as JsonArray).map { it as J } }.onSuccess { list = it }.onFailure { error = it.message } }
+    val installed = st.serverAddons.map { it.transportUrl }.toSet()
+    Dialog(onDismissRequest = onDismiss, properties = DialogProperties(usePlatformDefaultWidth = false)) {
+        Column(Modifier.fillMaxWidth(0.92f).fillMaxHeight(0.9f).clip(RoundedCornerShape(16.dp)).background(K.surface).padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                Text("Addons", fontWeight = FontWeight.Bold, fontSize = 20.sp, color = K.text, modifier = Modifier.weight(1f))
+                COLLECTIONS.forEachIndexed { i, (name, _) -> Chip(name, i == tab, { tab = i }) }
+                IconBtn(Icons.Filled.Close, "Close", onDismiss)
+            }
+            OutlinedTextField(filter, { filter = it }, Modifier.fillMaxWidth(), placeholder = { Text("Filter…") }, singleLine = true)
+            val shown = list?.filter { a -> filter.isBlank() || "${a.obj("manifest")?.str("name")} ${a.obj("manifest")?.str("description")}".contains(filter.trim(), ignoreCase = true) }
+            when {
+                error != null -> Text("Couldn't load the list: $error", color = K.live)
+                shown == null -> Loading()
+                else -> LazyColumn(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    items(shown, key = { it.str("transportUrl") ?: it.hashCode().toString() }) { a ->
+                        val m = a.obj("manifest") ?: return@items
+                        val t = a.str("transportUrl") ?: return@items
+                        val needsSetup = m.obj("behaviorHints")?.bool("configurationRequired") == true
+                        Row(Modifier.fillMaxWidth().clip(RoundedCornerShape(10.dp)).background(K.surface2).padding(10.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                            Box(Modifier.size(44.dp).clip(RoundedCornerShape(8.dp)).background(K.bg)) { m.str("logo")?.let { AsyncImage(it, null, Modifier.fillMaxSize()) } }
+                            Column(Modifier.weight(1f)) {
+                                Text(m.str("name") ?: t, color = K.text, fontWeight = FontWeight.SemiBold, maxLines = 1)
+                                Text(listOfNotNull(m.strs("types").joinToString(", ").ifBlank { null }, m.str("description")).joinToString(" · "), color = K.muted, fontSize = 12.sp, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                            }
+                            when {
+                                t in installed -> Text("Installed", color = K.accent2, fontSize = 13.sp)
+                                needsSetup -> Text("Set up on stremio.com", color = K.muted, fontSize = 12.sp)
+                                else -> KButton(if (busy == t) "Installing…" else "Install", {
+                                    busy = t
+                                    scope.launch { runCatching { Store.installAddon(t) }; busy = null }
+                                }, primary = true, enabled = busy == null)
+                            }
+                        }
+                    }
+                }
+            }
+        }
     }
 }
 

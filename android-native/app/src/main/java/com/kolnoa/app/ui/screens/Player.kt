@@ -61,9 +61,6 @@ private fun streamUrl(s: J): Pair<String, Map<String, String>> {
     return s.str("url")!! to h
 }
 
-/** The next episode prefers a stream from the same binge group (same addon / release) as the one just watched. */
-object PlayerPrefs { var bingeGroup: String? = null }
-
 private data class Sub(val url: String, val lang: String, val origin: String)
 
 /**
@@ -254,6 +251,7 @@ fun PlayerScreen(nav: NavHostController, type: String, id: String, videoId: Stri
     val root = remember { FocusRequester() }
     val playBtn = remember { FocusRequester() }
     LaunchedEffect(controls) { runCatching { if (controls && tv) playBtn.requestFocus() else root.requestFocus() } }
+    val swipe = remember { SwipeLevel() }
     val seekBy = { d: Long -> player.seekTo((player.currentPosition + d).coerceIn(0, if (player.duration > 0) player.duration - 1000 else Long.MAX_VALUE)); bump() }
     val toggle = { if (player.isPlaying) player.pause() else player.play(); bump() }
     BackHandler {
@@ -285,9 +283,11 @@ fun PlayerScreen(nav: NavHostController, type: String, id: String, videoId: Stri
                     onTap = { if (menu == null) { controls = !controls; lastInput = System.currentTimeMillis() } },
                     onDoubleTap = { o -> val w = size.width; if (o.x < w / 3) seekBy(-10_000) else if (o.x > w * 2 / 3) seekBy(10_000) else toggle() },
                 )
-            },
+            }
+            .swipeLevels(ctx, swipe, !tv),
     ) {
         VideoSurface(player, Modifier.fillMaxSize(), (st.settings.num("subtitlesSize") ?: 100.0).toFloat() / 100f)
+        SwipeLevelBar(swipe)
 
         if ((buffering || !started) && !exhausted) CircularProgressIndicator(Modifier.align(Alignment.Center).size(56.dp), color = K.accent)
         if (list != null && list!!.isEmpty()) Empty("No sources found", "None of your addons has a stream for this title.", Modifier.align(Alignment.Center))
@@ -332,6 +332,7 @@ fun PlayerScreen(nav: NavHostController, type: String, id: String, videoId: Stri
                         KButton("Source ${idx + 1}/${list?.size ?: 1}", { menu = "source" })
                         IconBtn(Icons.Filled.Subtitles, "Subtitles", { menu = "subs" })
                         IconBtn(Icons.Filled.Audiotrack, "Audio", { menu = "audio" })
+                        IconBtn(Icons.Filled.Tune, "Picture and speed", { menu = "picture" })
                     }
                 }
             }
@@ -351,6 +352,7 @@ fun PlayerScreen(nav: NavHostController, type: String, id: String, videoId: Stri
             }
         }) { menu = null }
         "audio" -> PickerDialog("Audio", listOf(null to trackChoices(player, C.TRACK_TYPE_AUDIO))) { menu = null }
+        "picture" -> PickerDialog("Picture and speed", listOf("Picture" to pictureChoices(), "Speed" to speedChoices(player))) { menu = null }
     }
 }
 

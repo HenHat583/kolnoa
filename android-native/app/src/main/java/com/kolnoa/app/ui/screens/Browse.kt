@@ -19,7 +19,19 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.navigation.NavHostController
 import com.kolnoa.app.data.*
 import com.kolnoa.app.ui.*
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.delay
+import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.sp
+import coil3.compose.AsyncImage
 
 /** Where a tile leads: IPTV channels open the live player, everything else its detail page. */
 fun openMeta(nav: NavHostController, m: J) {
@@ -188,8 +200,59 @@ fun LibraryScreen(nav: NavHostController) {
     MetaGrid(nav, items) {
         Column {
             Spacer(Modifier.windowInsetsTopHeight(WindowInsets.statusBars))
+            EpisodeCalendar(nav)
             SectionTitle("Library")
             if (items.isEmpty()) Empty("Your library is empty", "Add movies and series from their detail page.")
+        }
+    }
+}
+
+private class Ep(val seriesId: String, val series: String, val poster: String?, val video: J, val at: Long)
+
+/** New and upcoming episodes of the series in the library: the last week and the next month (the desktop calendar). */
+@Composable
+private fun EpisodeCalendar(nav: NavHostController) {
+    val st by Store.state.collectAsStateWithLifecycle()
+    val series = remember(st.library) { st.library.values.filter { !it.bool("removed") && it.str("type") == "series" }.mapNotNull { it.str("_id") }.sorted() }
+    var eps by remember { mutableStateOf<List<Ep>>(emptyList()) }
+    LaunchedEffect(series, st.addons) {
+        val now = System.currentTimeMillis()
+        val out = java.util.Collections.synchronizedList(mutableListOf<Ep>())
+        kotlinx.coroutines.coroutineScope {
+            series.take(60).chunked(4).forEach { batch ->
+                batch.map { id ->
+                    async {
+                        val m = runCatching { Addons.meta(st.addons, "series", id) }.getOrNull() ?: return@async
+                        for (v in m.objs("videos")) {
+                            val at = releasedOf(v)?.let { runCatching { java.time.Instant.parse(it).toEpochMilli() }.getOrNull() } ?: continue
+                            if (at in (now - 7 * 86_400_000L)..(now + 30 * 86_400_000L)) out += Ep(id, m.str("name") ?: "", m.str("poster"), v, at)
+                        }
+                    }
+                }.awaitAll()
+            }
+        }
+        eps = out.sortedBy { it.at }
+    }
+    if (eps.isEmpty()) return
+    val day = remember { java.text.SimpleDateFormat("EEE d MMM", java.util.Locale.getDefault()) }
+    val now = System.currentTimeMillis()
+    SectionTitle("New & upcoming episodes")
+    LazyRow(horizontalArrangement = Arrangement.spacedBy(12.dp), contentPadding = PaddingValues(vertical = 6.dp)) {
+        items(eps, key = { it.seriesId + (it.video.str("id") ?: "") }) { e ->
+            val aired = e.at <= now
+            val i = rememberInteraction()
+            Row(
+                Modifier.width(300.dp).focusRing(i, RoundedCornerShape(12.dp), 1.03f).clip(RoundedCornerShape(12.dp)).background(K.surface)
+                    .clickable(interactionSource = i, indication = null) { nav.navigate(Routes.detail("series", e.seriesId, e.video.str("id"))) }.padding(8.dp),
+                horizontalArrangement = Arrangement.spacedBy(10.dp), verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Box(Modifier.width(54.dp).aspectRatio(2f / 3f).clip(RoundedCornerShape(6.dp)).background(K.surface2)) { e.poster?.let { AsyncImage(it, null, Modifier.fillMaxSize(), contentScale = ContentScale.Crop) } }
+                Column(Modifier.weight(1f)) {
+                    Text(e.series, color = K.text, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    Text("${episodeLabel(e.video)} ${e.video.str("title") ?: e.video.str("name") ?: ""}", color = K.muted, fontSize = 13.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    Text(if (aired) "Out ${day.format(java.util.Date(e.at))}" else "Coming ${day.format(java.util.Date(e.at))}", color = if (aired) K.accent2 else K.muted, fontSize = 12.sp)
+                }
+            }
         }
     }
 }

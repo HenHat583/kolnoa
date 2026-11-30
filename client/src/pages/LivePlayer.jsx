@@ -9,7 +9,7 @@ import { useEffect, useRef, useState } from 'react';
 import Hls from 'hls.js';
 import { Icon, Spinner, useSettings } from '../components.jsx';
 import { req } from '../lib/store.js';
-import { langName, escapeHtml, fmtTime } from '../lib/util.js';
+import { langName, escapeHtml, fmtTime, FITS, usePictureFit } from '../lib/util.js';
 import { NATIVE, ENGINE } from '../lib/engine.js';
 import { Video } from '../lib/nativeVideo.jsx';
 import { setNativeFullscreen } from '../lib/platform.js';
@@ -235,6 +235,7 @@ export default function LivePlayer({ ch, full, title, subtitle, onBack, onExpand
   };
 
   // Keyboard / TV remote (full mode): play-pause, ←/→ rewind/forward, m, f, c, r. Zapping and digits belong to the page.
+  const [fit, , cycleFit] = usePictureFit();
   const keyRef = useRef();
   keyRef.current = (e) => {
     if (!full || e.defaultPrevented || e.target.tagName === 'INPUT') return;
@@ -242,7 +243,7 @@ export default function LivePlayer({ ch, full, title, subtitle, onBack, onExpand
     const fn = {
       ' ': togglePlay, mediaplaypause: togglePlay, k: togglePlay, m: toggleMute, f: toggleFullscreen, c: () => setMenu(menu === 'subs' ? null : 'subs'),
       arrowleft: () => canBack && skip(-STEP), arrowright: () => !atLive && skip(STEP),
-      mediarewind: () => canBack && skip(-30), mediafastforward: () => !atLive && skip(30), r: () => onRecord?.(),
+      mediarewind: () => canBack && skip(-30), mediafastforward: () => !atLive && skip(30), r: () => onRecord?.(), z: cycleFit,
       enter: () => (document.activeElement?.closest('.live-controls') ? 'pass' : (bump(), setTimeout(() => document.querySelector('.live-controls .buttons button[aria-label="Play"], .live-controls .buttons button[aria-label="Pause"]')?.focus(), 50))),
     }[k];
     if (fn && fn() !== 'pass') { e.preventDefault(); bump(); }
@@ -268,6 +269,7 @@ export default function LivePlayer({ ch, full, title, subtitle, onBack, onExpand
       <Video
         ref={videoRef}
         playsInline
+        style={{ objectFit: fit }}
         onPlaying={() => { setStatus('playing'); setPaused(false); }}
         onWaiting={() => setStatus((s) => (s === 'error' ? s : 'loading'))}
         onPause={() => setPaused(true)}
@@ -331,6 +333,7 @@ export default function LivePlayer({ ch, full, title, subtitle, onBack, onExpand
           {hasSubs && <button className={'icon-btn' + (menu === 'subs' ? ' on' : '')} onClick={() => setMenu(menu === 'subs' ? null : 'subs')} aria-label="Subtitles"><Icon name="subtitles" /></button>}
           {full && audioList.length > 1 && <button className={'icon-btn' + (menu === 'audio' ? ' on' : '')} onClick={() => setMenu(menu === 'audio' ? null : 'audio')} aria-label="Audio track"><Icon name="audio" /></button>}
           {full && onGuide && <button className="icon-btn" onClick={onGuide} aria-label="TV guide"><Icon name="calendar" /></button>}
+          {full && <button className="btn small-btn" onClick={cycleFit} aria-label="Picture" title="Picture: fit / fill / stretch (Z)">▭ {FITS.find(([k]) => k === fit)[1]}</button>}
           {full && !NATIVE && document.pictureInPictureEnabled && <button className="icon-btn" onClick={() => videoRef.current.requestPictureInPicture().catch(() => {})} aria-label="Picture in picture"><Icon name="copy" /></button>}
           {!NATIVE && <button className="icon-btn" onClick={full ? toggleFullscreen : onExpand} aria-label="Fullscreen"><Icon name="fullscreen" /></button>}
           {NATIVE && !full && <button className="icon-btn" onClick={onExpand} aria-label="Full screen"><Icon name="fullscreen" /></button>}

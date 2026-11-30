@@ -17,6 +17,7 @@ import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material.icons.automirrored.filled.List
 import androidx.compose.material.icons.filled.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
@@ -113,11 +114,15 @@ fun LiveScreen(nav: NavHostController) {
         Store.saveTv(mapOf("favorites" to if (id in favs) favs.filter { it != id } else favs.toList() + id))
     }
 
+    var guideFor by remember { mutableStateOf<J?>(null) }
+    guideFor?.let { c ->
+        ProgrammeDialog(c, onWatch = { from -> guideFor = null; nav.navigate(Routes.watch(c.str("id")!!, group, from)) }) { guideFor = null }
+    }
     val channelList: @Composable (Modifier) -> Unit = { m ->
         val state = rememberLazyListState()
         LaunchedEffect(group) { state.scrollToItem(0) }
         LazyColumn(m, state = state, verticalArrangement = Arrangement.spacedBy(4.dp), contentPadding = PaddingValues(vertical = 8.dp)) {
-            items(list, key = { it.str("id")!! }) { c -> ChannelRow(c, org.numberOf(c.str("id")!!), progs(epg, c.str("id")!!), c.str("id") in favs, { open(c) }, { toggleFav(c) }) }
+            items(list, key = { it.str("id")!! }) { c -> ChannelRow(c, org.numberOf(c.str("id")!!), progs(epg, c.str("id")!!), c.str("id") in favs, { open(c) }, { toggleFav(c) }, { guideFor = c }) }
             if (list.isEmpty()) item { Empty("No channels here") }
         }
     }
@@ -153,7 +158,7 @@ fun LiveScreen(nav: NavHostController) {
 private fun rememberSaveableString(initial: String) = androidx.compose.runtime.saveable.rememberSaveable { mutableStateOf(initial) }
 
 @Composable
-private fun ChannelRow(c: J, num: Int?, guide: List<Prog>, fav: Boolean, onOpen: () -> Unit, onFav: () -> Unit) {
+private fun ChannelRow(c: J, num: Int?, guide: List<Prog>, fav: Boolean, onOpen: () -> Unit, onFav: () -> Unit, onGuide: () -> Unit) {
     val i = rememberInteraction()
     val now = System.currentTimeMillis()
     val cur = guide.firstOrNull { it.s <= now && now < it.e }
@@ -172,13 +177,57 @@ private fun ChannelRow(c: J, num: Int?, guide: List<Prog>, fav: Boolean, onOpen:
             }
         }
         if ((c.int("archive") ?: 0) > 0) Icon(Icons.Filled.History, "Catch-up", tint = K.muted, modifier = Modifier.size(18.dp))
+        IconBtn(Icons.AutoMirrored.Filled.List, "Guide", onGuide, size = 38.dp)
         IconBtn(if (fav) Icons.Filled.Star else Icons.Filled.StarBorder, "Favourite", onFav, size = 38.dp)
     }
 }
 
+/**
+ * A channel's programmes, a day per section: past ones replay from the provider's archive (when it has one),
+ * the current one plays live, future ones are recorded (or the recording cancelled) when picked.
+ */
+@Composable
+fun ProgrammeDialog(c: J, onWatch: (from: Long?) -> Unit, onDismiss: () -> Unit) {
+    val ctx = LocalContext.current
+    val scope = rememberCoroutineScope()
+    val id = c.str("id")!!
+    val now = remember { System.currentTimeMillis() }
+    val archiveFrom = now - (c.int("archive") ?: 0).coerceAtMost(7) * 86_400_000L
+    var guide by remember { mutableStateOf<List<Prog>?>(null) }
+    var recs by remember { mutableStateOf<List<J>>(emptyList()) }
+    LaunchedEffect(id) {
+        recs = runCatching { Store.recordings().map { it as JsonObject } }.getOrDefault(emptyList())
+        guide = runCatching { progs(Store.epg(listOf(id), minOf(archiveFrom, now - 3 * 3600_000), now + 24 * 3600_000), id) }.getOrDefault(emptyList())
+    }
+    val name = c.str("name") ?: "Guide"
+    val g = guide
+    if (g == null) return PickerDialog(name, listOf("Loading the guide…" to emptyList()), onDismiss)
+    if (g.isEmpty()) return PickerDialog(name, listOf(null to listOf(TrackChoice("Watch live", "No guide for this channel", true) { onWatch(null) })), onDismiss)
+    val day = SimpleDateFormat("EEEE d MMM", Locale.getDefault())
+    val sections = g.filter { it.e > now || it.s >= archiveFrom }.groupBy { day.format(Date(it.s)) }.map { (d, ps) ->
+        d to ps.map { p ->
+            val rec = recs.firstOrNull { it.str("ch") == id && it.str("status") in setOf("scheduled", "recording") && (it.long("start") ?: 0) < p.e && p.s < (it.long("end") ?: 0) }
+            when {
+                p.e <= now -> TrackChoice("⏪  ${hm(p.s)}  ${p.t}", "Watch from the start", false) { onWatch(p.s) }
+                p.s <= now -> TrackChoice("▶  ${hm(p.s)}  ${p.t}", "On now · watch live", true) { onWatch(null) }
+                else -> TrackChoice("${hm(p.s)}  ${p.t}", if (rec != null) "● Recording set · pick to cancel" else "Pick to record", false) {
+                    scope.launch {
+                        val msg = runCatching {
+                            if (rec != null) { Store.stopRecording(rec.str("id")!!); "Recording cancelled" }
+                            else { Store.record(id, p.t, p.s, p.e); "Will record “${p.t}” at ${hm(p.s)}" }
+                        }.getOrElse { it.message ?: "Couldn't set the recording" }
+                        android.widget.Toast.makeText(ctx, msg, android.widget.Toast.LENGTH_LONG).show()
+                    }
+                }
+            }
+        }
+    }
+    PickerDialog(name, sections, onDismiss)
+}
+
 // ---------------------------------------------------------------- full-screen live player
 @Composable
-fun LivePlayerScreen(nav: NavHostController, startCh: String, group: String) {
+fun LivePlayerScreen(nav: NavHostController, startCh: String, group: String, startFrom: Long? = null) {
     val st by Store.state.collectAsStateWithLifecycle()
     val ctx = LocalContext.current
     val tv = LocalTv.current
@@ -193,7 +242,7 @@ fun LivePlayerScreen(nav: NavHostController, startCh: String, group: String) {
     var chId by remember { mutableStateOf(startCh) }
     val ch = all.firstOrNull { it.str("id") == chId }
     val archive = (ch?.int("archive") ?: 0) > 0
-    var from by remember(chId) { mutableStateOf<Long?>(null) } // wall-clock ms when playing from the archive
+    var from by remember(chId) { mutableStateOf(if (chId == startCh) startFrom else null) } // wall-clock ms when playing from the archive
     var error by remember { mutableStateOf<String?>(null) }
     var banner by remember { mutableStateOf(true) }
     LaunchedEffect(chId) { banner = true; delay(5000); banner = false }
@@ -317,6 +366,7 @@ fun LivePlayerScreen(nav: NavHostController, startCh: String, group: String) {
     BackHandler {
         when { menu != null -> menu = null; controls && tv -> controls = false; else -> nav.popBackStack() }
     }
+    val swipe = remember { SwipeLevel() }
 
     Box(
         Modifier.fillMaxSize().background(Color.Black).focusRequester(root).focusable()
@@ -331,6 +381,7 @@ fun LivePlayerScreen(nav: NavHostController, startCh: String, group: String) {
                     AKey.KEYCODE_MEDIA_REWIND -> { seekWall(wall - 30_000); bump(); true }
                     AKey.KEYCODE_MEDIA_FAST_FORWARD -> { if (!atLive) seekWall(wall + 30_000); bump(); true }
                     AKey.KEYCODE_MEDIA_RECORD -> { toggleRec(); true }
+                    AKey.KEYCODE_GUIDE, AKey.KEYCODE_INFO, AKey.KEYCODE_MENU -> { menu = "guide"; true }
                     AKey.KEYCODE_DPAD_UP -> if (!controls) { zap(-1); true } else { bump(); false }
                     AKey.KEYCODE_DPAD_DOWN -> if (!controls) { zap(1); true } else { bump(); false }
                     AKey.KEYCODE_DPAD_LEFT -> if (!controls) { seekWall(wall - 10_000); bump(); true } else { bump(); false }
@@ -345,9 +396,11 @@ fun LivePlayerScreen(nav: NavHostController, startCh: String, group: String) {
                     onTap = { if (menu == null) { controls = !controls; lastInput = System.currentTimeMillis() } },
                     onDoubleTap = { o -> val w = size.width; if (o.x < w / 3) seekWall(wall - 10_000) else if (o.x > w * 2 / 3 && !atLive) seekWall(wall + 10_000) else toggle() },
                 )
-            },
+            }
+            .swipeLevels(ctx, swipe, !tv),
     ) {
         VideoSurface(player, Modifier.fillMaxSize(), (st.settings.num("subtitlesSize") ?: 100.0).toFloat() / 100f)
+        SwipeLevelBar(swipe)
         if (buffering && error == null) CircularProgressIndicator(Modifier.align(Alignment.Center).size(56.dp), color = K.accent)
         error?.let { msg ->
             Column(Modifier.align(Alignment.Center).clip(RoundedCornerShape(14.dp)).background(K.surface).padding(20.dp), horizontalAlignment = Alignment.CenterHorizontally) {
@@ -409,9 +462,11 @@ fun LivePlayerScreen(nav: NavHostController, startCh: String, group: String) {
                         if (!atLive) Text("−${fmtTime(behind / 1000.0)}", color = K.muted, fontSize = 13.sp)
                         Spacer(Modifier.weight(1f))
                         if (archive && prog != null) KButton("Start over", { seekWall(prog.s); bump() }, icon = Icons.Filled.Replay)
+                        IconBtn(Icons.AutoMirrored.Filled.List, "Guide", { menu = "guide" })
                         IconBtn(Icons.Filled.FiberManualRecord, if (recNow != null) "Stop recording" else "Record", { toggleRec(); bump() }, on = recNow != null)
                         IconBtn(Icons.Filled.Subtitles, "Subtitles", { menu = "subs" })
                         IconBtn(Icons.Filled.Audiotrack, "Audio", { menu = "audio" })
+                        IconBtn(Icons.Filled.AspectRatio, "Picture", { menu = "picture" })
                     }
                 }
             }
@@ -420,6 +475,8 @@ fun LivePlayerScreen(nav: NavHostController, startCh: String, group: String) {
     when (menu) {
         "subs" -> PickerDialog("Subtitles", listOf(null to (listOf(TrackChoice("Off", "", false) { disableText(player) }) + trackChoices(player, C.TRACK_TYPE_TEXT)))) { menu = null }
         "audio" -> PickerDialog("Audio", listOf(null to trackChoices(player, C.TRACK_TYPE_AUDIO))) { menu = null }
+        "picture" -> PickerDialog("Picture", listOf(null to pictureChoices())) { menu = null }
+        "guide" -> ch?.let { c -> ProgrammeDialog(c, onWatch = { f -> menu = null; if (f == null) goLive() else seekWall(f) }) { menu = null } }
     }
 }
 

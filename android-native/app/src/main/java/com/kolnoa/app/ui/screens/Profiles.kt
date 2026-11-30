@@ -9,6 +9,9 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Add
+import androidx.compose.material.icons.filled.Check
+import androidx.compose.material.icons.filled.Delete
+import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
@@ -40,23 +43,24 @@ fun ProfilesScreen() {
     val st by Store.state.collectAsStateWithLifecycle()
     val scope = rememberCoroutineScope()
     var pinFor by remember { mutableStateOf<J?>(null) }
-    var adding by remember { mutableStateOf(false) }
+    var editing by remember { mutableStateOf<J?>(null) } // NEW for a new profile
+    var manage by remember { mutableStateOf(false) }
     val first = remember { FocusRequester() }
     val big = if (com.kolnoa.app.ui.LocalTv.current) 120.dp else 88.dp
-    LaunchedEffect(st.profiles.size) { if (st.profiles.isEmpty()) adding = true else runCatching { first.requestFocus() } }
+    LaunchedEffect(st.profiles.size) { if (st.profiles.isEmpty()) editing = NEW else runCatching { first.requestFocus() } }
 
     Column(Modifier.fillMaxSize().background(K.bg).padding(32.dp), horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.Center) {
-        Text("Who's watching?", fontSize = if (big > 100.dp) 34.sp else 26.sp, color = K.text)
+        Text(if (manage) "Manage profiles" else "Who's watching?", fontSize = if (big > 100.dp) 34.sp else 26.sp, color = K.text)
         Spacer(Modifier.height(32.dp))
         LazyRow(horizontalArrangement = Arrangement.spacedBy(if (big > 100.dp) 24.dp else 16.dp), contentPadding = PaddingValues(16.dp)) {
             items(st.profiles, key = { it.str("id")!! }) { p ->
-                ProfileTile(p, big, if (p == st.profiles.first()) Modifier.focusRequester(first) else Modifier) {
-                    if (p.bool("hasPin")) pinFor = p else scope.launch { Store.selectProfile(p.str("id")!!) }
+                ProfileTile(p, big, if (p == st.profiles.first()) Modifier.focusRequester(first) else Modifier, manage) {
+                    if (manage) editing = p else if (p.bool("hasPin")) pinFor = p else scope.launch { Store.selectProfile(p.str("id")!!) }
                 }
             }
             item {
                 val i = rememberInteraction()
-                Column(horizontalAlignment = Alignment.CenterHorizontally, modifier = Modifier.clickable(interactionSource = i, indication = null) { adding = true }) {
+                Column(horizontalAlignment = Alignment.CenterHorizontally, modifier = Modifier.clickable(interactionSource = i, indication = null) { editing = NEW }) {
                     Box(Modifier.size(big).focusRing(i, CircleShape).clip(CircleShape).background(K.surface2), contentAlignment = Alignment.Center) {
                         Icon(Icons.Filled.Add, null, tint = K.muted, modifier = Modifier.size(big * 0.4f))
                     }
@@ -64,6 +68,7 @@ fun ProfilesScreen() {
                 }
             }
         }
+        if (st.profiles.isNotEmpty()) KButton(if (manage) "Done" else "Manage profiles", { manage = !manage }, Modifier.padding(top = 24.dp), if (manage) Icons.Filled.Check else Icons.Filled.Edit)
     }
 
     pinFor?.let { p ->
@@ -84,46 +89,83 @@ fun ProfilesScreen() {
         )
     }
 
-    if (adding) {
-        var name by remember { mutableStateOf("") }
-        var avatar by remember { mutableStateOf(AVATARS.first()) }
-        var color by remember { mutableStateOf(COLORS.first()) }
-        var kids by remember { mutableStateOf(false) }
-        AlertDialog(
-            onDismissRequest = { if (st.profiles.isNotEmpty()) adding = false },
-            title = { Text("New profile") },
-            text = {
-                Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                    OutlinedTextField(name, { name = it.take(24) }, label = { Text("Name") }, singleLine = true)
-                    LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                        items(AVATARS) { a -> Chip(a, a == avatar, { avatar = a }) }
-                    }
-                    LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        items(COLORS) { c ->
-                            val i = rememberInteraction()
-                            Box(Modifier.size(34.dp).focusRing(i, CircleShape).clip(CircleShape).background(parseColor(c))
-                                .border(if (c == color) 3.dp else 0.dp, Color.White, CircleShape).clickable(interactionSource = i, indication = null) { color = c })
-                        }
-                    }
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        Checkbox(kids, { kids = it })
-                        Text("Kids profile (hides adult channels and addons)")
+    editing?.let { p -> ProfileEditor(p.takeIf { it !== NEW }, canCancel = st.profiles.isNotEmpty()) { editing = null } }
+}
+
+private val NEW = J(emptyMap())
+
+/** Create or edit a profile: name, avatar, colour, kids mode, optional PIN; existing ones can be deleted. */
+@Composable
+private fun ProfileEditor(p: J?, canCancel: Boolean, onDone: () -> Unit) {
+    val scope = rememberCoroutineScope()
+    var name by remember { mutableStateOf(p?.str("name") ?: "") }
+    var avatar by remember { mutableStateOf(p?.str("avatar") ?: AVATARS.first()) }
+    var color by remember { mutableStateOf(p?.str("color") ?: COLORS.first()) }
+    var kids by remember { mutableStateOf(p?.bool("kids") == true) }
+    var pin by remember { mutableStateOf("") }
+    var removePin by remember { mutableStateOf(false) }
+    var confirmDelete by remember { mutableStateOf(false) }
+    var err by remember { mutableStateOf<String?>(null) }
+    AlertDialog(
+        onDismissRequest = { if (canCancel) onDone() },
+        title = { Text(if (p == null) "New profile" else "Edit ${p.str("name")}") },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                OutlinedTextField(name, { name = it.take(24) }, label = { Text("Name") }, singleLine = true)
+                LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    items(AVATARS) { a -> Chip(a, a == avatar, { avatar = a }) }
+                }
+                LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    items(COLORS) { c ->
+                        val i = rememberInteraction()
+                        Box(Modifier.size(34.dp).focusRing(i, CircleShape).clip(CircleShape).background(parseColor(c))
+                            .border(if (c == color) 3.dp else 0.dp, Color.White, CircleShape).clickable(interactionSource = i, indication = null) { color = c })
                     }
                 }
-            },
-            confirmButton = { KButton("Create", { if (name.isNotBlank()) scope.launch { Store.createProfile(name.trim(), avatar, color, kids); adding = false } }, primary = true) },
-            dismissButton = { if (st.profiles.isNotEmpty()) KButton("Cancel", { adding = false }) },
-        )
-    }
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Checkbox(kids, { kids = it })
+                    Text("Kids profile (hides adult channels and addons)")
+                }
+                OutlinedTextField(pin, { pin = it.filter(Char::isDigit).take(8); if (pin.isNotEmpty()) removePin = false },
+                    label = { Text(if (p?.bool("hasPin") == true) "New PIN (leave empty to keep)" else "PIN (optional, 4–8 digits)") }, singleLine = true,
+                    visualTransformation = PasswordVisualTransformation(), keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.NumberPassword))
+                if (p?.bool("hasPin") == true) Row(verticalAlignment = Alignment.CenterVertically) {
+                    Checkbox(removePin, { removePin = it; if (it) pin = "" })
+                    Text("Remove the PIN")
+                }
+                if (p != null) KButton(if (confirmDelete) "Tap again to delete ${p.str("name")}" else "Delete profile", {
+                    if (!confirmDelete) confirmDelete = true
+                    else scope.launch { runCatching { Store.deleteProfile(p.str("id")!!) }.onSuccess { onDone() }.onFailure { err = it.message } }
+                }, icon = Icons.Filled.Delete)
+                err?.let { Text(it, color = K.live) }
+            }
+        },
+        confirmButton = {
+            KButton(if (p == null) "Create" else "Save", {
+                when {
+                    name.isBlank() -> err = "Give the profile a name"
+                    pin.isNotEmpty() && pin.length < 4 -> err = "A PIN has 4 to 8 digits"
+                    else -> scope.launch {
+                        runCatching { Store.saveProfile(p?.str("id"), name.trim(), avatar, color, kids, if (pin.isNotEmpty()) pin else if (removePin) "" else null) }
+                            .onSuccess { onDone() }.onFailure { err = it.message }
+                    }
+                }
+            }, primary = true)
+        },
+        dismissButton = { if (canCancel) KButton("Cancel", onDone) },
+    )
 }
 
 @Composable
-private fun ProfileTile(p: J, size: androidx.compose.ui.unit.Dp, modifier: Modifier, onClick: () -> Unit) {
+private fun ProfileTile(p: J, size: androidx.compose.ui.unit.Dp, modifier: Modifier, manage: Boolean, onClick: () -> Unit) {
     val i = rememberInteraction()
     Column(horizontalAlignment = Alignment.CenterHorizontally, modifier = modifier.clickable(interactionSource = i, indication = null, onClick = onClick)) {
         Box(Modifier.size(size).focusRing(i, CircleShape).clip(CircleShape).background(parseColor(p.str("color"))), contentAlignment = Alignment.Center) {
             Text(p.str("avatar") ?: "🙂", fontSize = (size.value * 0.46f).sp)
             if (p.bool("hasPin")) Icon(Icons.Filled.Lock, null, tint = Color.White, modifier = Modifier.align(Alignment.BottomEnd).padding(8.dp).size(22.dp))
+            if (manage) Box(Modifier.matchParentSize().background(Color(0x88000000)), contentAlignment = Alignment.Center) {
+                Icon(Icons.Filled.Edit, "Edit", tint = Color.White, modifier = Modifier.size(size * 0.3f))
+            }
         }
         Text(p.str("name") ?: "", Modifier.padding(top = 10.dp), color = K.text, fontSize = 18.sp)
     }

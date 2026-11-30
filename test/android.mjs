@@ -1,0 +1,340 @@
+// Android end-to-end suite on an emulator: installs the native app, seeds its on-device engine through
+// `adb forward`, then drives the real UI — D-pad keys on TV, taps on the phone — and checks playback by
+// comparing screen frames. Fake provider only (the emulator reaches it as 10.0.2.2).
+//   node test/android.mjs --tv [--build] [--apk=path] [--keep]       node test/android.mjs --phone …
+// Wipes app data before the run, so it refuses anything but an emulator (emulator-NNNN).
+import { spawn, execFileSync } from 'node:child_process';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { ROOT, args, arg, sleep, waitFor, provider, providerLog, seed, api, testerId, report, assert } from './lib.mjs';
+
+const TV = !args.has('--phone');
+const FLAVOR = TV ? 'tv' : 'mobile';
+const SDK = process.env.ANDROID_HOME || path.join(os.homedir(), 'AppData', 'Local', 'Android', 'Sdk');
+const ADB = path.join(SDK, 'platform-tools', 'adb.exe');
+const AVD = TV ? 'kolnoa_tv' : 'kolnoa_phone';
+const PORT = TV ? 6400 : 6402;
+const SERIAL = arg('serial', `emulator-${PORT}`);
+const PKG = TV ? 'com.kolnoa.app.tv' : 'com.kolnoa.app';
+const FWD = TV ? 18787 : 18788;
+const APK = arg('apk', path.join(ROOT, 'android-native', 'app', 'build', 'outputs', 'apk', FLAVOR, 'debug', `app-${FLAVOR}-debug.apk`));
+const r = report(`android-${FLAVOR}`);
+assert(/^emulator-\d+$/.test(SERIAL), `refusing to wipe app data on ${SERIAL}: this suite only runs on emulators`);
+
+const adb = (...a) => execFileSync(ADB, ['-s', SERIAL, ...a], { maxBuffer: 64 << 20, timeout: 120_000 });
+const sh = (cmd) => adb('shell', cmd).toString().trim();
+const key = async (...names) => { for (const k of names) { sh(`input keyevent KEYCODE_${k}`); await sleep(350); } };
+const shot = (name) => { try { fs.writeFileSync(path.join(r.dir, name + '.png'), adb('exec-out', 'screencap', '-p')); } catch {} };
+
+// ---- UI tree (Compose exposes text / content-desc / focus to uiautomator). Can fail while video animates.
+function dump() {
+  try {
+    sh('uiautomator dump /sdcard/k.xml');
+    const xml = adb('exec-out', 'cat', '/sdcard/k.xml').toString();
+    return [...xml.matchAll(/<node ([^>]*?)\/?>/g)].map(([, a]) => {
+      const at = (n) => (a.match(new RegExp(` ${n}="([^"]*)"`)) || [])[1] || '';
+      const [x1, y1, x2, y2] = (at('bounds').match(/\d+/g) || [0, 0, 0, 0]).map(Number);
+      const unesc = (s) => s.replace(/&amp;/g, '&').replace(/&lt;/g, '<').replace(/&gt;/g, '>').replace(/&quot;/g, '"').replace(/&#10;/g, ' ').replace(/&#(\d+);/g, (_, n) => String.fromCodePoint(+n)).replace(/&amp;/g, '&');
+      return { text: unesc(at('text')), desc: unesc(at('content-desc')), focused: at('focused') === 'true', x: (x1 + x2) >> 1, y: (y1 + y2) >> 1, w: x2 - x1, h: y2 - y1, b: [x1, y1, x2, y2] };
+    });
+  } catch { return null; }
+}
+const label = (n) => `${n.text} ${n.desc}`.trim();
+const find = (re, nodes = dump()) => nodes?.find((n) => re.test(n.text) || re.test(n.desc));
+const waitText = (re, ms = 20_000) => waitFor(async () => find(re), ms, 800);
+const tap = async (re, ms = 15_000) => {
+  const n = await waitText(re, ms);
+  assert(n, `nothing on screen matches ${re}`);
+  sh(`input tap ${n.x} ${n.y}`); await sleep(600);
+  return label(n);
+};
+/** The focused element's label. uiautomator reports the focused clickable with an empty text and its Text children as separate nodes,
+ *  so the label is the clickable's own text plus the text of every node inside its bounds. */
+const focusedLabel = () => {
+  const nodes = dump(); if (!nodes) return null;
+  return nodes.filter((n) => n.focused).map((f) => [label(f), ...nodes.filter((n) => n !== f && !n.focused && n.b[0] >= f.b[0] && n.b[1] >= f.b[1] && n.b[2] <= f.b[2] && n.b[3] <= f.b[3]).map(label)].filter(Boolean).join(' ')).join(' | ');
+};
+const OPPOSITE = { DPAD_UP: 'DPAD_DOWN', DPAD_DOWN: 'DPAD_UP', DPAD_LEFT: 'DPAD_RIGHT', DPAD_RIGHT: 'DPAD_LEFT' };
+/** Presses `dir` until the focused element matches (D-pad navigation, like a remote); if it runs out, tries the opposite way
+ *  (focus can enter a list at either end — e.g. the side menu lands on the profile avatar at the bottom). */
+async function focus(re, dir, max = 14, batch = 1) {
+  for (const d of [dir, OPPOSITE[dir]]) {
+    for (let i = 0; i <= max; i++) {
+      const f = focusedLabel();
+      if (f && re.test(f)) return f;
+      sh(`input keyevent ${Array(batch).fill('KEYCODE_' + d).join(' ')}`); await sleep(350 * batch);
+    }
+  }
+  throw new Error(`focus never reached ${re} pressing ${dir} (focused: ${focusedLabel()})`);
+}
+
+/** Phone: a tap toggles the player controls, so tap only while the control `re` is not on screen. */
+async function showControls(re) {
+  if (await waitText(re, 3500)) return; // uiautomator often fails while the video moves, so give it a few tries before assuming they are hidden
+  sh('input tap 500 300'); await sleep(500);
+  if (!(await waitText(re, 4000))) { sh('input tap 500 300'); await sleep(500); } // the first tap had hidden controls that were up after all
+}
+/** Phone: swipe the page up until `re` is on screen. */
+async function scrollTo(re, tries = 14) {
+  for (let i = 0; i < tries && !find(re); i++) { const { w, h } = frame(); sh(`input swipe ${w >> 1} ${Math.round(h * 0.75)} ${w >> 1} ${Math.round(h * 0.3)} 300`); await sleep(700); }
+  return find(re);
+}
+
+// ---- playback check: raw frames 2.5 s apart; a region clear of the spinner and control bars must change.
+function frame() {
+  const b = adb('exec-out', 'screencap');
+  const w = b.readUInt32LE(0), h = b.readUInt32LE(4);
+  const hdr = b.length - w * h * 4; // 12 or 16 bytes depending on the Android version
+  return { w, h, px: b.subarray(hdr) };
+}
+function changed(a, b) {
+  let diff = 0, n = 0;
+  for (let y = Math.floor(a.h * 0.22); y < a.h * 0.62; y += 7) for (let x = Math.floor(a.w * 0.06); x < a.w * 0.38; x += 7) {
+    const i = (y * a.w + x) * 4; n++;
+    if (Math.abs(a.px[i] - b.px[i]) + Math.abs(a.px[i + 1] - b.px[i + 1]) + Math.abs(a.px[i + 2] - b.px[i + 2]) > 30) diff++;
+  }
+  return diff / n;
+}
+async function playing(ms = 40_000) {
+  return waitFor(async () => { const a = frame(); await sleep(2500); const c = changed(a, frame()); return c > 0.02 && c; }, ms, 1000);
+}
+
+// ---- emulator + app
+async function emulator() {
+  if (execFileSync(ADB, ['devices']).toString().includes(SERIAL)) return;
+  fs.rmSync(path.join(os.tmpdir(), 'AndroidEmulator'), { recursive: true, force: true }); // stale crash-report prompts block boot
+  spawn(path.join(SDK, 'emulator', 'emulator.exe'), ['-avd', AVD, '-ports', `${PORT},${PORT + 1}`, '-no-window', '-no-audio', '-no-boot-anim', '-no-snapshot', '-no-metrics', '-gpu', 'swiftshader_indirect'],
+    { detached: true, stdio: 'ignore' }).unref();
+  const up = await waitFor(async () => { try { return sh('getprop sys.boot_completed') === '1'; } catch { return false; } }, 300_000, 3000);
+  assert(up, `${AVD} did not boot`);
+  await sleep(5000);
+}
+async function launch() {
+  sh(`am force-stop ${PKG}`);
+  sh(`am start -n ${PKG}/com.kolnoa.app.MainActivity`);
+  execFileSync(ADB, ['-s', SERIAL, 'forward', `tcp:${FWD}`, 'tcp:8787']);
+  assert(await waitFor(async () => (await fetch(`http://127.0.0.1:${FWD}/api/state`)).ok, 60_000), 'engine on the device never answered');
+}
+
+await provider();
+await r.step('emulator boots', async () => { await emulator(); return `${SERIAL} Android ${sh('getprop ro.build.version.release')}`; });
+await r.step('install app', async () => {
+  if (args.has('--build')) execFileSync(path.join(ROOT, 'android-native', 'gradlew.bat'), [`assemble${TV ? 'Tv' : 'Mobile'}Debug`, '-PwithX86'], { cwd: path.join(ROOT, 'android-native'), stdio: 'inherit', shell: true });
+  assert(fs.existsSync(APK), `no APK at ${APK} (use --build)`);
+  adb('install', '-r', '-d', APK);
+  sh(`pm clear ${PKG}`);
+  return path.relative(ROOT, APK);
+});
+const call = api(`http://127.0.0.1:${FWD}`);
+await r.step('engine starts on the device and accepts the test world', async () => {
+  const t0 = Date.now();
+  await launch();
+  const st = await seed(`http://127.0.0.1:${FWD}`, { host: '10.0.2.2:8901' });
+  await call('PUT', `/api/p/${await testerId(call)}/settings`, { subtitlesLanguage: 'heb' });
+  const ch = await waitFor(async () => (await call('GET', '/api/iptv/channels')).length, 30_000);
+  assert(ch === 2, `channels: ${ch}`);
+  await launch(); // the UI reads state at start
+  return `engine up in ${((Date.now() - t0) / 1000).toFixed(1)} s, ${ch} channels`;
+});
+
+await r.step('profile picker → home with the test catalogs', async () => {
+  await waitText(/Tester/, 40_000);
+  shot('01-profiles');
+  if (TV) { await focus(/Tester/, 'DPAD_RIGHT', 3); await key('DPAD_CENTER'); } else await tap(/^Tester$/); // focus starts on "Main"
+  assert(await waitText(/Test movies/, 30_000), 'home never showed the "Test movies" row');
+  shot('02-home');
+});
+
+await r.step('live TV: open a channel', async () => {
+  if (TV) { await key('DPAD_LEFT', 'DPAD_LEFT'); await focus(/Live TV/, 'DPAD_DOWN'); await key('DPAD_CENTER'); }
+  else await tap(/^Live TV$/);
+  assert(await waitText(/Kolnoa Test 1/, 30_000), 'channel list empty');
+  shot('03-channels');
+  if (TV) { await key('DPAD_RIGHT', 'DPAD_RIGHT'); await focus(/Kolnoa Test 1/, 'DPAD_DOWN'); await key('DPAD_CENTER'); } else await tap(/Kolnoa Test 1/); // side menu → group list → channel list
+  const t0 = Date.now();
+  const c = await playing();
+  shot('04-live');
+  assert(c, 'live video never moved');
+  return `picture moving after ${((Date.now() - t0) / 1000).toFixed(1)} s`;
+});
+
+await r.step('live TV: pause → behind live → resume', async () => {
+  if (TV) { await key('DPAD_CENTER'); await sleep(500); await key('DPAD_CENTER'); } // show controls (focus on Pause), press it
+  else { sh('input tap 500 300'); await sleep(500); await tap(/^Pause$/); }
+  await sleep(7000);
+  const paused = await waitText(/Paused · .* behind live/, 8000);
+  shot('05-paused');
+  assert(paused, 'no "Paused · … behind live" note');
+  if (TV) await key('DPAD_CENTER'); else await tap(/^Play$/);
+  assert(await playing(20_000), 'did not resume');
+  return label(paused);
+});
+
+await r.step('live TV: zap to the next channel', async () => {
+  if (TV) { await key('BACK'); await sleep(800); } // hide the controls (on the phone Back would leave the player)
+  await key('CHANNEL_DOWN');
+  const on2 = await waitText(/Kolnoa Test 2/, 10_000);
+  assert(await playing(30_000), 'channel 2 did not play');
+  shot('06-zap');
+  assert(on2, 'channel name never changed to Kolnoa Test 2');
+});
+
+await r.step('live TV: Back leaves the player', async () => {
+  for (let i = 0; i < 3 && !find(/Kolnoa Test 1/); i++) await key('BACK');
+  assert(await waitText(/Kolnoa Test 1/, 8000), 'still in the player after Back');
+});
+
+if (TV) await r.step('live TV (TV): the Guide button of a channel row is reachable with the D-pad', async () => {
+  // Back from the player leaves focus in the side menu (the avatar) or nowhere
+  if (!/Kolnoa Test/.test(focusedLabel() || '')) { await focus(/^Live TV/, 'DPAD_UP', 8); await key('DPAD_RIGHT', 'DPAD_RIGHT'); }
+  await focus(/Kolnoa Test 1/, 'DPAD_UP');
+  await key('DPAD_RIGHT');
+  const f = focusedLabel() || '';
+  shot('06b-row-right');
+  assert(/^Guide$/.test(f), `Right from the channel row leaves focus on "${f.slice(0, 60)}": the row's Guide / Favourite buttons cannot be reached with a remote`);
+});
+
+await r.step('live TV: guide → an earlier programme plays from the archive', async () => {
+  const before = (providerLog().match(/catchup/g) || []).length;
+  // Touch on both flavours: the D-pad cannot reach the button on TV (previous step)
+  const n = await waitText(/Kolnoa Test 1/, 10_000); const g = dump().filter((x) => x.desc === 'Guide').sort((a, b) => Math.abs(a.y - n.y) - Math.abs(b.y - n.y))[0]; sh(`input tap ${g.x} ${g.y}`);
+  assert(await waitText(/On now · watch live/, 15_000), 'guide dialog never showed the current programme');
+  shot('07-guide');
+  if (TV) { await key('DPAD_UP', 'DPAD_UP'); await sleep(400); assert(/⏪/.test(focusedLabel() || ''), `focus on ${focusedLabel()}`); await key('DPAD_CENTER'); }
+  else await tap(/⏪/);
+  const used = await waitFor(async () => (providerLog().match(/catchup/g) || []).length > before, 20_000);
+  const c = await playing(40_000);
+  shot('07b-archive');
+  assert(used, 'the provider never got a catch-up request');
+  assert(c, 'the archive did not play');
+  for (let i = 0; i < 3 && !find(/Kolnoa Test 1/); i++) await key('BACK');
+  return 'catch-up playing';
+});
+
+await r.step('movie: detail → Play → automatic source (404 skipped)', async () => {
+  if (TV) { await key('DPAD_LEFT', 'DPAD_LEFT'); await focus(/^Home$/, 'DPAD_UP'); await key('DPAD_CENTER'); await key('DPAD_RIGHT'); await focus(/Test Movie/, 'DPAD_DOWN'); await key('DPAD_CENTER'); }
+  else { await tap(/^Home$/); await tap(/Test Movie/); }
+  assert(await waitText(/^Play$|Play$/, 20_000), 'detail page has no Play');
+  shot('07-detail');
+  if (TV) await key('DPAD_CENTER'); else await tap(/^Play$/);
+  const t0 = Date.now();
+  const c = await playing(60_000);
+  await sleep(3000); // let the first subtitle cue (Hebrew, drawn by the player — not in the UI tree) come up before the screenshot
+  shot('08-movie');
+  assert(c, 'movie never played');
+  return `playing after ${((Date.now() - t0) / 1000).toFixed(1)} s (screenshot 08 should show Hebrew subtitles)`;
+});
+
+await r.step('movie: Source picker lists the sources', async () => {
+  if (TV) { await key('DPAD_DOWN'); await focus(/Source \d\/\d/, 'DPAD_RIGHT'); await key('DPAD_CENTER'); } // Down shows hidden controls and does nothing when they are up (Center would pause; Left/Right seek)
+  else { await showControls(/Source \d\/\d/); await tap(/Source \d\/\d/); }
+  const ok = await waitText(/broken link/, 8000);
+  shot('09-sources');
+  assert(ok, 'source list does not show the broken-link source');
+  await key('BACK');
+});
+
+await r.step('movie: "Picture and speed" menu', async () => {
+  if (TV) { await key('DPAD_DOWN'); await focus(/Picture and speed/, 'DPAD_RIGHT', 8); await key('DPAD_CENTER'); } // (with the controls hidden, Left/Right would seek the video)
+  else { await showControls(/Picture and speed/); await tap(/Picture and speed/); }
+  const ok = await waitText(/Fill the screen/, 8000);
+  shot('09b-picture-speed');
+  assert(ok, 'the menu does not offer "Fill the screen (crop)"');
+  const seen = ['Fit', 'Stretch', 'Normal', '1.5×'].filter((t) => find(new RegExp('^' + t + '$')));
+  await key('BACK');
+  return `choices on screen: ${seen.join(', ')}`;
+});
+
+if (!TV) await r.step('phone: swipe up on the right half → volume overlay, left half → brightness overlay', async () => {
+  await showControls(/Source \d\/\d/); // the player must be in front
+  const { w, h } = frame();
+  const vol = () => +/volume is (\d+)/.exec(sh('cmd media_session volume --stream 3 --get'))[1];
+  const out = [];
+  for (const [kind, x] of [['volume', 0.8], ['brightness', 0.2]]) {
+    const v0 = vol();
+    const sw = spawn(ADB, ['-s', SERIAL, 'shell', `input swipe ${Math.round(w * x)} ${Math.round(h * 0.6)} ${Math.round(w * x)} ${Math.round(h * 0.25)} 6000`], { stdio: 'ignore' });
+    await sleep(1500);
+    let seen = null;
+    for (let i = 0; i < 4 && !seen; i++) seen = find(new RegExp('^' + kind + '$'));
+    shot(`09c-swipe-${kind}`);
+    await new Promise((res) => sw.on('exit', res));
+    const v1 = vol();
+    assert(seen, `no "${kind}" overlay while dragging`);
+    if (kind === 'volume') assert(v1 > v0, `volume stayed ${v0} → ${v1}`);
+    out.push(kind === 'volume' ? `volume ${v0}→${v1}` : 'brightness overlay');
+    await sleep(800);
+  }
+  return out.join(', ');
+});
+
+await r.step('movie: progress saved', async () => {
+  await sleep(11_000);
+  await key('BACK'); await sleep(600); await key('BACK'); await sleep(1500);
+  const st = await call('GET', '/api/state?profile=' + await testerId(call));
+  const s = st.profileData?.library?.ktm1?.state;
+  assert(s?.timeOffset > 5, 'no saved position: ' + JSON.stringify(s));
+  return `timeOffset ${Math.round(s.timeOffset)} s`;
+});
+
+await r.step('recording on the device (no ffmpeg)', async () => {
+  const chs = await call('GET', '/api/iptv/channels');
+  const now = Date.now();
+  const rec = await call('POST', '/api/recordings', { ch: chs[0].id, title: 'Device recording', start: now, end: now + 600_000 });
+  await sleep(20_000);
+  await call('POST', `/api/recordings/${rec.id}/stop`); // recordings keep 3 min of padding unless stopped
+  const done = await waitFor(async () => (await call('GET', '/api/recordings')).find((x) => x.id === rec.id && ['done', 'failed'].includes(x.status)), 30_000, 2000);
+  assert(done?.status === 'done' && done.bytes > 100_000, 'recording: ' + JSON.stringify(done || (await call('GET', '/api/recordings')).find((x) => x.id === rec.id)));
+  return `${(done.bytes / 1e6).toFixed(1)} MB`;
+});
+
+await r.step('settings reachable', async () => {
+  if (TV) { await key('DPAD_LEFT', 'DPAD_LEFT'); await focus(/^Settings$/, 'DPAD_DOWN'); await key('DPAD_CENTER'); } else await tap(/^Settings$/);
+  assert(await waitText(/Sign in with Stremio|Stremio account/, 10_000), 'Settings has no Stremio section');
+  shot('10-settings');
+});
+
+await r.step('profiles: Switch profile → Manage profiles → edit dialog → pick Tester again', async () => {
+  if (TV) { await key('DPAD_RIGHT'); await focus(/Switch profile/, 'DPAD_UP', 3); await key('DPAD_CENTER'); } else await tap(/Switch profile/);
+  assert(await waitText(/Who's watching/, 10_000), 'Switch profile did not open the picker');
+  if (TV) { await focus(/^Manage profiles$/, 'DPAD_DOWN', 2); await key('DPAD_CENTER'); } else await tap(/^Manage profiles$/);
+  assert(await waitText(/^Done$/, 8000), 'manage mode did not start (no Done button)');
+  shot('11-manage-profiles');
+  if (TV) { await key('DPAD_UP'); await focus(/Tester/, 'DPAD_RIGHT', 3); await key('DPAD_CENTER'); } else await tap(/^Tester$/);
+  assert(await waitText(/Edit Tester/, 8000), 'no "Edit Tester" dialog');
+  shot('12-edit-profile');
+  const fields = ['Name', 'Kids profile', 'Delete profile'].filter((t) => find(new RegExp(t)));
+  for (let i = 0; i < 3 && find(/Edit Tester/); i++) { await key('BACK'); await sleep(800); } // the first Back only hides the on-screen keyboard (the name field is focused on open)
+  assert(await waitText(/^Done$/, 8000), 'Back from the editor left manage mode');
+  if (TV) { await focus(/^Done$/, 'DPAD_DOWN', 3); await key('DPAD_CENTER'); } else await tap(/^Done$/);
+  assert(await waitText(/Who's watching/, 8000), 'Done did not return to the picker');
+  if (TV) { await key('DPAD_UP'); await focus(/Tester/, 'DPAD_RIGHT', 3); await key('DPAD_CENTER'); } else await tap(/^Tester$/);
+  assert(await waitText(/Test movies/, 20_000), 'home did not come back after picking Tester');
+  return `editor shows: ${fields.join(', ')}`;
+});
+
+await r.step('settings: Browse addons dialog opens', async () => {
+  // Touch-scroll and tap on both flavours: with the D-pad on TV the focused text fields of the "Add a playlist" form swallow Up/Down (see the report).
+  if (TV) { await key('DPAD_LEFT', 'DPAD_LEFT'); await focus(/^Settings$/, 'DPAD_DOWN'); await key('DPAD_CENTER'); } else await tap(/^Settings$/);
+  assert(await scrollTo(/Browse addons/), 'no "Browse addons" button in Settings');
+  await tap(/Browse addons/);
+  assert(await waitText(/^Official$/, 10_000), 'the addon browser did not open');
+  const list = await waitFor(async () => find(/Install|Installed|Set up on stremio/) || find(/Couldn't load the list/), 20_000, 1000);
+  shot('13-addon-browser');
+  await key('BACK');
+  return list ? (/Couldn't/.test(label(list)) ? 'dialog opens; list failed to load (no internet?)' : 'dialog opens, Official list loaded') : 'dialog opens; list still loading after 20 s';
+});
+
+await r.step('app still alive (no crash)', async () => {
+  const pid = sh(`pidof ${PKG}`);
+  const crash = sh(`logcat -d -b crash`);
+  assert(pid, 'app process is gone');
+  assert(!crash.includes(PKG), crash.slice(0, 800));
+  return `pid ${pid}`;
+});
+
+if (!args.has('--keep')) {
+  try { execFileSync(ADB, ['-s', SERIAL, 'emu', 'kill'], { timeout: 20_000 }); } catch {} // the console call can hang on a busy emulator
+  if (execFileSync(ADB, ['devices']).toString().includes(SERIAL)) try { execFileSync(ADB, ['-s', SERIAL, 'shell', 'reboot', '-p'], { timeout: 20_000 }); } catch {}
+}
+r.done();

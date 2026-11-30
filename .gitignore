@@ -4,3 +4,6 @@ data
 release
 build-out/
 build/
+test/.cache/
+test/.out/
+test/.run/

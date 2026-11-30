@@ -13,8 +13,18 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.gestures.detectVerticalDragGestures
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.VolumeUp
+import androidx.compose.material.icons.filled.BrightnessMedium
+import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
+import androidx.compose.ui.input.pointer.pointerInput
+import android.media.AudioManager
+import android.view.WindowManager
+import kotlin.math.roundToInt
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -75,7 +85,7 @@ object Players {
 /** ExoPlayer's surface + subtitle renderer; controls are drawn in Compose on top. */
 @OptIn(UnstableApi::class)
 @Composable
-fun VideoSurface(player: ExoPlayer, modifier: Modifier = Modifier, subtitleScale: Float = 1f) {
+fun VideoSurface(player: ExoPlayer, modifier: Modifier = Modifier, subtitleScale: Float = 1f, resize: Int = PlayerPrefs.resize) {
     AndroidView(
         factory = { ctx ->
             PlayerView(ctx).apply {
@@ -91,7 +101,7 @@ fun VideoSurface(player: ExoPlayer, modifier: Modifier = Modifier, subtitleScale
                 this.player = player
             }
         },
-        update = { it.player = player },
+        update = { it.player = player; it.resizeMode = resize },
         modifier = modifier,
     )
 }
@@ -109,9 +119,63 @@ fun Immersive() {
         c?.systemBarsBehavior = WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
         if (!tv) act?.requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE
         onDispose {
+            w?.let { it.attributes = it.attributes.apply { screenBrightness = WindowManager.LayoutParams.BRIGHTNESS_OVERRIDE_NONE } } // undo swipe brightness
             c?.show(WindowInsetsCompat.Type.systemBars())
             if (!tv) act?.requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED
         }
+    }
+}
+
+/** Choices that outlive one player: the picture mode applies to every video until changed. */
+object PlayerPrefs {
+    var bingeGroup: String? = null // the next episode prefers a stream from the same binge group (same addon / release)
+    var resize by mutableIntStateOf(AspectRatioFrameLayout.RESIZE_MODE_FIT)
+}
+
+@OptIn(UnstableApi::class)
+fun pictureChoices(): List<TrackChoice> = listOf(
+    "Fit" to AspectRatioFrameLayout.RESIZE_MODE_FIT, "Fill the screen (crop)" to AspectRatioFrameLayout.RESIZE_MODE_ZOOM, "Stretch" to AspectRatioFrameLayout.RESIZE_MODE_FILL,
+).map { (l, m) -> TrackChoice(l, "", PlayerPrefs.resize == m) { PlayerPrefs.resize = m } }
+
+fun speedChoices(player: ExoPlayer): List<TrackChoice> = listOf(0.5f, 0.75f, 1f, 1.25f, 1.5f, 2f).map { r ->
+    TrackChoice(if (r == 1f) "Normal" else "${r}×", "", player.playbackParameters.speed == r) { player.setPlaybackSpeed(r) }
+}
+
+/** Phones: drag up/down on the left half for brightness, on the right half for volume. */
+class SwipeLevel { var kind by mutableStateOf<String?>(null); var level by mutableFloatStateOf(0f) }
+
+fun Modifier.swipeLevels(ctx: Context, state: SwipeLevel, enabled: Boolean): Modifier = if (!enabled) this else pointerInput(Unit) {
+    val am = ctx.getSystemService(Context.AUDIO_SERVICE) as AudioManager
+    val max = am.getStreamMaxVolume(AudioManager.STREAM_MUSIC).coerceAtLeast(1)
+    val win = (ctx as? Activity)?.window
+    detectVerticalDragGestures(
+        onDragStart = { o ->
+            val vol = o.x > size.width / 2
+            state.level = if (vol) am.getStreamVolume(AudioManager.STREAM_MUSIC).toFloat() / max
+            else win?.attributes?.screenBrightness?.takeIf { it >= 0 } ?: 0.5f
+            state.kind = if (vol) "volume" else "brightness"
+        },
+        onDragEnd = { state.kind = null }, onDragCancel = { state.kind = null },
+    ) { change, dy ->
+        change.consume()
+        state.level = (state.level - dy / (size.height * 0.7f)).coerceIn(0f, 1f)
+        if (state.kind == "volume") am.setStreamVolume(AudioManager.STREAM_MUSIC, (state.level * max).roundToInt(), 0)
+        else win?.let { w -> w.attributes = w.attributes.apply { screenBrightness = state.level.coerceAtLeast(0.02f) } }
+    }
+}
+
+@Composable
+fun BoxScope.SwipeLevelBar(state: SwipeLevel) {
+    val kind = state.kind ?: return
+    Row(
+        Modifier.align(Alignment.Center).clip(RoundedCornerShape(50)).background(K.surface.copy(alpha = 0.9f)).padding(horizontal = 18.dp, vertical = 10.dp),
+        verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp),
+    ) {
+        Icon(if (kind == "volume") Icons.AutoMirrored.Filled.VolumeUp else Icons.Filled.BrightnessMedium, kind, tint = androidx.compose.ui.graphics.Color.White)
+        Box(Modifier.width(160.dp).height(6.dp).clip(RoundedCornerShape(3.dp)).background(K.surface2)) {
+            Box(Modifier.fillMaxWidth(state.level).fillMaxHeight().background(K.accent))
+        }
+        Text("${(state.level * 100).roundToInt()}%", color = K.text, fontSize = 14.sp)
     }
 }
 
@@ -148,7 +212,7 @@ fun disableText(player: ExoPlayer) {
     player.trackSelectionParameters = player.trackSelectionParameters.buildUpon().setTrackTypeDisabled(C.TRACK_TYPE_TEXT, true).build()
 }
 
-/** A list in a dialog; works with the remote (first item focused) and with touch. */
+/** A list in a dialog; works with the remote (the selected item, else the first, focused) and with touch. */
 @Composable
 fun PickerDialog(title: String, sections: List<Pair<String?, List<TrackChoice>>>, onDismiss: () -> Unit) {
     val first = remember { FocusRequester() }
@@ -156,8 +220,8 @@ fun PickerDialog(title: String, sections: List<Pair<String?, List<TrackChoice>>>
         Column(Modifier.widthIn(max = 520.dp).heightIn(max = 560.dp).clip(RoundedCornerShape(16.dp)).background(K.surface).padding(16.dp)) {
             Text(title, fontWeight = FontWeight.Bold, fontSize = 20.sp, color = K.text, modifier = Modifier.padding(bottom = 8.dp))
             val flat: List<Any> = sections.flatMap { (h, l) -> if (l.isEmpty()) emptyList() else listOfNotNull(h) + l }
-            val firstChoice = flat.indexOfFirst { it is TrackChoice }
-            LazyColumn(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+            val firstChoice = flat.indexOfFirst { it is TrackChoice && it.selected }.takeIf { it >= 0 } ?: flat.indexOfFirst { it is TrackChoice }
+            LazyColumn(state = rememberLazyListState((firstChoice - 2).coerceAtLeast(0)), verticalArrangement = Arrangement.spacedBy(2.dp)) {
                 itemsIndexed(flat) { idx, e ->
                     if (e is String) { Text(e.uppercase(), color = K.muted, fontSize = 12.sp, modifier = Modifier.padding(top = 10.dp, bottom = 4.dp)); return@itemsIndexed }
                     val c = e as TrackChoice

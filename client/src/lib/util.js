@@ -1,3 +1,5 @@
+import { useState } from 'react';
+
 export const b64 = (obj) => {
   const bytes = new TextEncoder().encode(JSON.stringify(obj));
   let s = '';
@@ -48,3 +50,11 @@ export const debounce = (fn, ms) => {
   let t;
   return (...a) => { clearTimeout(t); t = setTimeout(() => fn(...a), ms); };
 };
+
+// Picture mode, shared by both players and remembered: letterbox, crop to fill the screen, or stretch.
+export const FITS = [['contain', 'Fit'], ['cover', 'Fill (crop)'], ['fill', 'Stretch']];
+export function usePictureFit() {
+  const [fit, setFit] = useState(() => { try { return localStorage.getItem('kolnoa:fit') || 'contain'; } catch { return 'contain'; } });
+  const set = (f) => { setFit(f); try { localStorage.setItem('kolnoa:fit', f); } catch {} };
+  return [fit, set, () => set(FITS[(FITS.findIndex(([k]) => k === fit) + 1) % FITS.length][0])];
+}

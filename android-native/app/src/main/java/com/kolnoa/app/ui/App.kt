@@ -79,7 +79,7 @@ object Routes {
     fun detail(type: String, id: String, video: String? = null) = "detail/${e(type)}/${e(id)}?video=${e(video)}"
     fun player(type: String, id: String, video: String, t: Double? = null, stream: String? = null) =
         "player?type=${e(type)}&id=${e(id)}&video=${e(video)}&t=${t ?: -1.0}&s=${e(stream)}"
-    fun watch(ch: String, group: String) = "watch/${e(ch)}?g=${e(group)}"
+    fun watch(ch: String, group: String, from: Long? = null) = "watch/${e(ch)}?g=${e(group)}&from=${from ?: -1}"
 }
 
 @Composable
@@ -185,6 +185,9 @@ private fun Host(nav: NavHostController, modifier: Modifier) {
             PlayerScreen(nav, a.getString("type")!!, a.getString("id")!!, a.getString("video")!!,
                 a.getString("t")?.toDoubleOrNull()?.takeIf { it >= 0 }, a.getString("s")?.ifEmpty { null })
         }
-        composable("watch/{ch}?g={g}") { b -> LivePlayerScreen(nav, b.arguments!!.getString("ch")!!, b.arguments!!.getString("g") ?: "") }
+        composable("watch/{ch}?g={g}&from={from}") { b ->
+            val a = b.arguments!!
+            LivePlayerScreen(nav, a.getString("ch")!!, a.getString("g") ?: "", a.getString("from")?.toLongOrNull()?.takeIf { it > 0 })
+        }
     }
 }
