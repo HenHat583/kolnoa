@@ -7,7 +7,12 @@
 .profile-grid { display: flex; flex-wrap: wrap; justify-content: center; gap: 26px; }
 .profile-tile { background: none; border: 0; display: flex; flex-direction: column; align-items: center; gap: 10px; color: var(--muted); font-size: 17px; padding: 0; }
 .profile-tile:hover, .profile-tile:focus-visible { color: var(--text); outline: none; }
-.profile-tile:hover .avatar, .profile-tile:focus-visible .avatar { box-shadow: 0 0 0 4px var(--text); }
+.profile-tile .avatar { transition: transform .34s var(--ease-out), box-shadow .34s var(--ease-out); box-shadow: 0 0 0 0 rgba(255,255,255,0), 0 0 0 0 transparent; }
+.profile-tile:hover .avatar, .profile-tile:focus-visible .avatar { transform: translateY(-6px) scale(1.07); box-shadow: 0 0 0 4px var(--text), 0 24px 70px -10px var(--pc, rgb(var(--glow))); }
+.profiles-screen { position: relative; z-index: 1; }
+/* A pool of light behind the profiles, in the colour of the one you're on. */
+.profiles-screen::before { content: ''; position: fixed; inset: 0; z-index: -1; pointer-events: none; background-color: rgb(var(--glow)); opacity: .16; transition: background-color .8s ease;
+  -webkit-mask-image: radial-gradient(42% 46% at 50% 54%, #000, transparent); mask-image: radial-gradient(42% 46% at 50% 54%, #000, transparent); }
 .profile-tile.current .avatar { box-shadow: 0 0 0 3px var(--accent-2); }
 .avatar-wrap { position: relative; }
 .edit-badge, .lock-badge { position: absolute; right: -6px; bottom: -6px; background: var(--bg-3); border: 1px solid var(--line); border-radius: 50%; width: 34px; height: 34px; display: grid; place-items: center; color: var(--text); font-size: 15px; }
@@ -26,7 +31,7 @@
 .swatches button.on { border-color: #fff; }
 .profile-btn { margin-top: auto; }
 .settings .profile-section { flex-direction: row; align-items: center; }
-.profile-section > div { flex: 1; }
+.profile-section > div:not(.avatar) { flex: 1; }
 
 /* ---- shared dialog */
 .dialog { background: var(--bg-2); border: 1px solid var(--line); border-radius: 14px; padding: 20px; width: min(560px, 94vw); max-height: 86vh; display: flex; flex-direction: column; gap: 12px; }
@@ -60,7 +65,7 @@
 .group span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .group:hover { background: rgba(255,255,255,.05); color: var(--text); }
 .group.on { background: var(--text); color: var(--bg); }
-.group.on small { color: rgba(255,255,255,.8); }
+.group.on small { color: rgba(var(--bg-rgb), .65); }
 .group.hidden, .ch-row.hidden { opacity: .4; }
 .group-tools { display: flex; justify-content: space-between; padding: 0 4px 4px; }
 .handle { cursor: grab; color: var(--muted); padding: 0 4px; font-size: 12px; letter-spacing: -2px; }

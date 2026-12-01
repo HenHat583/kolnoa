@@ -1,4 +1,5 @@
 import { useState } from 'react';
+import { setGlowHex } from '../lib/ambient.js';
 import { Icon } from '../components.jsx';
 import { useStore, selectProfile, createProfile, updateProfile, deleteProfile } from '../lib/store.js';
 import { go } from '../lib/router.js';
@@ -7,7 +8,7 @@ const AVATARS = ['🍿', '🎬', '🦊', '🐼', '🦁', '🐸', '🐙', '🦄',
 const COLORS = ['#8f7cf0', '#ef4444', '#f59e0b', '#10b981', '#3b82f6', '#ec4899', '#14b8a6', '#64748b'];
 
 export const Avatar = ({ p, size = 120 }) => (
-  <div className="avatar" style={{ width: size, height: size, background: p.color, fontSize: size * 0.5 }}>{p.avatar}</div>
+  <div className="avatar" style={{ width: size, height: size, background: p.color, fontSize: size * 0.5, '--pc': p.color }}>{p.avatar}</div>
 );
 
 function PinPrompt({ profile, onCancel }) {
@@ -86,7 +87,7 @@ export default function Profiles() {
       <h1>{manage ? 'Manage profiles' : 'Who’s watching?'}</h1>
       <div className="profile-grid">
         {profiles.map((p) => (
-          <button key={p.id} className={'profile-tile' + (p.id === active ? ' current' : '')} onClick={() => pick(p)}>
+          <button key={p.id} className={'profile-tile' + (p.id === active ? ' current' : '')} onClick={() => pick(p)} onMouseEnter={() => setGlowHex(p.color)} onFocus={() => setGlowHex(p.color)}>
             <div className="avatar-wrap">
               <Avatar p={p} />
               {manage && <span className="edit-badge"><Icon name="gear" size={20} /></span>}

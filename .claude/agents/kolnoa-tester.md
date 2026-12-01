@@ -43,6 +43,8 @@ Report visual problems even when the step passed.
 - Android: `adb -s <serial> logcat -d | grep -iE "kolnoa|AndroidRuntime|nodejs|ExoPlayer"`; the engine API is forwarded to `http://127.0.0.1:18787` (TV) / `18788` (phone) while the suite runs (use `--keep` to poke at it after).
 - `uiautomator dump` fails while video animates — that's expected; the suite falls back to frame comparison for playback, and pauses the video before reading player menus.
 - From Git Bash, `adb shell … /sdcard/…` paths get rewritten to `C:/Program Files/Git/sdcard/…`; prefix such commands with `MSYS_NO_PATHCONV=1` (the Node suites are not affected).
+- The emulators render in software (swiftshader). Two emulators at once, plus a suite, can starve the system UI ("System UI isn't responding" dialog in a dump): run one emulator at a time, and if that dialog shows up, kill the emulator (`adb -s <serial> emu kill`) and let the suite boot it fresh.
+- Since 0.6 the shell screens have a constantly moving "room light" (beam + dust, `ui/Ambient.kt`); it's draw-only and shouldn't stop `uiautomator dump`. If dumps start timing out on Home/Profiles, say so — that's a regression worth reporting.
 - A failure early in a suite usually cascades (later steps start from the wrong screen). Fix and judge the first failure; re-run before reporting the rest.
 - Point at the most likely source file and line (`Read`/`Grep` the code), but leave the fix to the caller.
 

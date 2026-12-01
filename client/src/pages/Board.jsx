@@ -3,6 +3,7 @@ import { Row, Poster, Icon, useAddons, useLibrary, useAsync, Empty } from '../co
 import { catalogsOf, requiredExtras, fetchResource } from '../lib/addons.js';
 import { continueWatching, dismissContinue } from '../lib/store.js';
 import { href } from '../lib/router.js';
+import { setAmbient } from '../lib/ambient.js';
 
 const TYPE_LABEL = { movie: 'Movies', series: 'Series', tv: 'Channels', channel: 'Channels' };
 export const typeLabel = (t) => TYPE_LABEL[t] || (t ? t[0].toUpperCase() + t.slice(1) : '');
@@ -37,6 +38,9 @@ function Hero({ addon, catalog }) {
     return () => clearTimeout(t);
   }, [i, paused, items.length]);
   const [logoOk, setLogoOk] = useState({});
+  const lit = items.length ? large(items[i % items.length].background) : null;
+  // The room light follows the poster under the mouse / focus; the rotating hero only takes it back when nothing is picked.
+  useEffect(() => { if (lit && !document.querySelector('.poster:hover, .poster:focus-visible')) setAmbient(lit); }, [lit]);
   if (!items.length) return s.loading ? <div className="hero hero-skeleton" /> : null;
   const cur = i % items.length;
   const m = items[cur];

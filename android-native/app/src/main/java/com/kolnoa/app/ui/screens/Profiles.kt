@@ -1,5 +1,7 @@
 package com.kolnoa.app.ui.screens
 
+import androidx.compose.ui.draw.shadow
+import androidx.compose.foundation.interaction.collectIsFocusedAsState
 import androidx.compose.foundation.*
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.layout.FlowRow
@@ -50,7 +52,7 @@ fun ProfilesScreen() {
     val big = if (com.kolnoa.app.ui.LocalTv.current) 120.dp else 88.dp
     LaunchedEffect(st.profiles.size) { if (st.profiles.isEmpty()) editing = NEW else runCatching { first.requestFocus() } }
 
-    Column(Modifier.fillMaxSize().background(K.bg).padding(32.dp), horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.Center) {
+    Column(Modifier.fillMaxSize().padding(32.dp), horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.Center) {
         Text(if (manage) "Manage profiles" else "Who's watching?", fontSize = if (big > 100.dp) 34.sp else 26.sp, color = K.text)
         Spacer(Modifier.height(32.dp))
         // Wraps instead of scrolling sideways: every profile is visible on a phone too.
@@ -167,8 +169,12 @@ private fun ProfileEditor(p: J?, canCancel: Boolean, onDone: () -> Unit) {
 @Composable
 private fun ProfileTile(p: J, size: androidx.compose.ui.unit.Dp, modifier: Modifier, manage: Boolean, onClick: () -> Unit) {
     val i = rememberInteraction()
+    val color = parseColor(p.str("color"))
+    val focused by i.collectIsFocusedAsState()
+    LaunchedEffect(focused) { if (focused) com.kolnoa.app.ui.Ambient.glow = color }
+    val bloom by androidx.compose.animation.core.animateDpAsState(if (focused) 30.dp else 0.dp, androidx.compose.animation.core.tween(340, easing = com.kolnoa.app.ui.EaseOutStrong), label = "bloom")
     Column(horizontalAlignment = Alignment.CenterHorizontally, modifier = modifier.clickable(interactionSource = i, indication = null, onClick = onClick)) {
-        Box(Modifier.size(size).focusRing(i, CircleShape).clip(CircleShape).background(parseColor(p.str("color"))), contentAlignment = Alignment.Center) {
+        Box(Modifier.size(size).focusRing(i, CircleShape).shadow(bloom, CircleShape, ambientColor = color, spotColor = color).clip(CircleShape).background(color), contentAlignment = Alignment.Center) {
             Text(p.str("avatar") ?: "🙂", fontSize = (size.value * 0.46f).sp)
             if (p.bool("hasPin")) Icon(Icons.Filled.Lock, null, tint = Color.White, modifier = Modifier.align(Alignment.BottomEnd).padding(8.dp).size(22.dp))
             if (manage) Box(Modifier.matchParentSize().background(Color(0x88000000)), contentAlignment = Alignment.Center) {

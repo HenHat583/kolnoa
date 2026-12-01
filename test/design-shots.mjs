@@ -18,9 +18,12 @@ const shot = async (name, wait = 2500) => { await sleep(wait); await page.screen
 await page.goto(base + '/');
 await page.waitForSelector('.profile-tile', { timeout: 30_000 });
 await shot('profiles', 800);
+await page.locator('.profile-tile', { hasText: 'Noa' }).hover(); await shot('profiles-hover', 1200);
 await page.locator('.profile-tile', { hasText: 'Noa' }).click();
 await page.waitForSelector('.nav');
 await shot('board', 5000);
+await page.locator('.row .poster').nth(2).hover(); await shot('board-hover', 1400);
+await page.mouse.move(5, 450);
 await page.mouse.wheel(0, 900); await shot('board-scrolled', 1500);
 for (const [name, hash] of [['movie', '#/detail/movie/tt1375666'], ['series', '#/detail/series/tt0903747'], ['discover', '#/discover'], ['live', '#/tv'], ['settings', '#/settings']]) {
   await page.goto(base + '/' + hash);

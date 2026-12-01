@@ -45,6 +45,15 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.sp
 import coil3.compose.AsyncImage
+import androidx.compose.animation.EnterTransition
+import androidx.compose.foundation.gestures.BringIntoViewSpec
+import androidx.compose.foundation.gestures.LocalBringIntoViewSpec
+import androidx.compose.animation.slideInVertically
+import androidx.compose.ui.draw.drawWithContent
+import androidx.compose.ui.graphics.BlendMode
+import androidx.compose.ui.graphics.CompositingStrategy
+import androidx.compose.ui.graphics.TransformOrigin
+import androidx.compose.ui.graphics.graphicsLayer
 
 /** Where a tile leads: IPTV channels open the live player, everything else its detail page. */
 fun openMeta(nav: NavHostController, m: J) {
@@ -69,6 +78,7 @@ fun posterWidth() = if (LocalTv.current) 132.dp else 112.dp
  * Home. TV: the top of the screen belongs to whatever poster the remote is on — its backdrop, logo and a few facts —
  * and the rows sit underneath (Google TV / Netflix style). Phone: a featured title at the top, then the rows.
  */
+@OptIn(androidx.compose.foundation.ExperimentalFoundationApi::class)
 @Composable
 fun HomeScreen(nav: NavHostController) {
     val st by Store.state.collectAsStateWithLifecycle()
@@ -77,15 +87,15 @@ fun HomeScreen(nav: NavHostController) {
         st.addons.flatMap { a -> a.catalogs.filter { requiredExtras(it).isEmpty() }.map { a to it } }.take(16)
     }
     var featured by remember { mutableStateOf<J?>(null) }
-    val feature = { m: J -> featured = m }
+    val feature = { m: J -> featured = m; Ambient.art = large(m.str("background")) ?: m.str("poster") }
     val pad = pagePadding()
     val start = pad.calculateLeftPadding(androidx.compose.ui.unit.LayoutDirection.Ltr)
     val rows: LazyListScope.() -> Unit = {
         val cont = st.continueWatching
         if (cont.isNotEmpty()) item(key = "continue") {
-            Column(Modifier.padding(start = start)) {
-                SectionTitle("Continue watching")
-                LazyRow(horizontalArrangement = Arrangement.spacedBy(14.dp), contentPadding = PaddingValues(end = 24.dp, top = 6.dp, bottom = 10.dp)) {
+            Column {
+                SectionTitle("Continue watching", Modifier.padding(start = start))
+                LazyRow(horizontalArrangement = Arrangement.spacedBy(14.dp), contentPadding = PaddingValues(start = start, end = 24.dp, top = 6.dp, bottom = 10.dp)) {
                     items(cont, key = { it.str("_id")!! }) { item ->
                         val s = item.obj("state")!!
                         val dur = s.num("duration") ?: 0.0
@@ -104,33 +114,52 @@ fun HomeScreen(nav: NavHostController) {
         if (catalogs.isEmpty()) item { Empty("No catalogs yet", "Sign in with your Stremio account in Settings, or install addons.") }
     }
     if (tv) {
-        Box(Modifier.fillMaxSize().background(K.bg)) {
+        // Console-style pivot: the row the remote is on slides up to the top of the list, and the tile it's on
+        // slides to the start of its row, so focus stays in one place and the content moves around it.
+        val lead = with(androidx.compose.ui.platform.LocalDensity.current) { start.toPx() }
+        val pivot = remember(lead) { object : BringIntoViewSpec { override fun calculateScrollDistance(offset: Float, size: Float, containerSize: Float) = offset - lead } }
+        Box(Modifier.fillMaxSize()) {
             Backdrop(featured, Modifier.fillMaxWidth().fillMaxHeight(0.72f).align(Alignment.TopEnd))
             Column(Modifier.fillMaxSize()) {
                 FeaturedInfo(featured, Modifier.fillMaxHeight(0.4f).padding(start = start, top = 28.dp, end = 360.dp))
-                LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(bottom = 40.dp), content = rows)
+                CompositionLocalProvider(LocalBringIntoViewSpec provides pivot) {
+                    LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(bottom = 40.dp), content = rows)
+                }
             }
         }
     } else {
-        LazyColumn(Modifier.fillMaxSize().background(K.bg), contentPadding = PaddingValues(bottom = 24.dp)) {
-            item(key = "hero") { PhoneHero(nav, featured) }
-            rows()
+        Box(Modifier.fillMaxSize()) {
+            LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(bottom = 24.dp)) {
+                item(key = "hero") { PhoneHero(nav, featured) }
+                rows()
+            }
+            // Rows scroll under the status bar: a soft band keeps the clock readable over posters.
+            Box(Modifier.fillMaxWidth().windowInsetsTopHeight(WindowInsets.statusBars).background(Brush.verticalGradient(listOf(K.bg.copy(alpha = 0.75f), K.bg.copy(alpha = 0.35f)))))
         }
     }
 }
 
-/** The featured title's backdrop, fading into the page on the left and at the bottom; crossfades when it changes. */
+/**
+ * The featured title's backdrop. Its edges fade to transparent (not to a colour), so it melts into the room light;
+ * it drifts slowly closer while it's on screen and crossfades when the title changes.
+ */
 @Composable
 private fun Backdrop(m: J?, modifier: Modifier) {
     // A title without artwork keeps the last backdrop rather than flashing to black.
     var art by remember { mutableStateOf<String?>(null) }
     large(m?.str("background"))?.let { art = it }
-    Box(modifier) {
-        Crossfade(art, animationSpec = tween(700), label = "backdrop") { url ->
-            if (url != null) AsyncImage(url, null, Modifier.fillMaxSize(), contentScale = ContentScale.Crop, alignment = Alignment.TopCenter)
+    Box(modifier.graphicsLayer { compositingStrategy = CompositingStrategy.Offscreen }.drawWithContent {
+        drawContent()
+        drawRect(Brush.horizontalGradient(0f to Color.Transparent, 0.3f to Color.Black.copy(alpha = 0.3f), 0.66f to Color.Black), blendMode = BlendMode.DstIn)
+        drawRect(Brush.verticalGradient(0.4f to Color.Black, 1f to Color.Transparent), blendMode = BlendMode.DstIn)
+    }) {
+        Crossfade(art, animationSpec = tween(900, easing = EaseOutStrong), label = "backdrop") { url ->
+            if (url == null) return@Crossfade
+            val drift = remember(url) { androidx.compose.animation.core.Animatable(1f) }
+            LaunchedEffect(url) { drift.animateTo(1.07f, tween(24_000, easing = androidx.compose.animation.core.LinearEasing)) }
+            AsyncImage(url, null, Modifier.fillMaxSize().graphicsLayer { scaleX = drift.value; scaleY = drift.value; transformOrigin = TransformOrigin(0.7f, 0.3f) },
+                contentScale = ContentScale.Crop, alignment = Alignment.TopCenter)
         }
-        Box(Modifier.fillMaxSize().background(Brush.horizontalGradient(0f to K.bg, 0.38f to K.bg.copy(alpha = 0.78f), 0.7f to Color.Transparent)))
-        Box(Modifier.fillMaxSize().background(Brush.verticalGradient(0.45f to Color.Transparent, 1f to K.bg)))
     }
 }
 
@@ -139,14 +168,17 @@ private fun Backdrop(m: J?, modifier: Modifier) {
 private fun FeaturedInfo(m: J?, modifier: Modifier) {
     Column(modifier, verticalArrangement = Arrangement.spacedBy(10.dp, Alignment.Bottom)) {
         if (m == null) return@Column
-        AnimatedContent(m, transitionSpec = { fadeIn(tween(350)) togetherWith fadeOut(tween(200)) }, label = "featured") { x ->
+        // Each new title arrives in one movement: logo, facts, story, a beat apart; the old one just fades.
+        AnimatedContent(m, transitionSpec = { EnterTransition.None togetherWith fadeOut(tween(160)) }, label = "featured") { x ->
+            fun Modifier.beat(n: Int) = animateEnterExit(enter = fadeIn(tween(420, delayMillis = 70 * n, easing = EaseOutStrong)) +
+                slideInVertically(tween(560, delayMillis = 70 * n, easing = EaseOutStrong)) { it / 5 })
             Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                 var logoOk by remember(x.str("logo")) { mutableStateOf(true) }
                 val logo = x.str("logo")
-                if (logo != null && logoOk) AsyncImage(logo, x.str("name"), Modifier.height(84.dp).widthIn(max = 380.dp), alignment = Alignment.BottomStart, contentScale = ContentScale.Fit, onError = { logoOk = false })
-                else Text(x.str("name") ?: "", fontSize = 34.sp, fontWeight = FontWeight.Bold, color = K.text, maxLines = 2, overflow = TextOverflow.Ellipsis, letterSpacing = (-0.5).sp)
-                Facts(x)
-                x.str("description")?.let { Text(it, color = Color(0xFFD9D9E1), fontSize = 15.sp, lineHeight = 22.sp, maxLines = 3, overflow = TextOverflow.Ellipsis, modifier = Modifier.widthIn(max = 560.dp)) }
+                if (logo != null && logoOk) AsyncImage(logo, x.str("name"), Modifier.beat(0).height(84.dp).widthIn(max = 380.dp), alignment = Alignment.BottomStart, contentScale = ContentScale.Fit, onError = { logoOk = false })
+                else Text(x.str("name") ?: "", Modifier.beat(0), fontSize = 34.sp, fontWeight = FontWeight.Bold, color = K.text, maxLines = 2, overflow = TextOverflow.Ellipsis, letterSpacing = (-0.5).sp)
+                Box(Modifier.beat(1)) { Facts(x) }
+                x.str("description")?.let { Text(it, color = Color(0xFFD9D9E1), fontSize = 15.sp, lineHeight = 22.sp, maxLines = 3, overflow = TextOverflow.Ellipsis, modifier = Modifier.beat(2).widthIn(max = 560.dp)) }
             }
         }
     }
@@ -172,8 +204,12 @@ private fun PhoneHero(nav: NavHostController, m: J?) {
     val type = m.str("type") ?: "movie"
     val id = m.str("id") ?: m.str("_id") ?: return
     Box(Modifier.fillMaxWidth().height(520.dp).clickable { nav.navigate(Routes.detail(type, id)) }) {
-        AsyncImage(large(m.str("background")) ?: m.str("poster"), null, Modifier.fillMaxSize(), contentScale = ContentScale.Crop, alignment = Alignment.TopCenter)
-        Box(Modifier.fillMaxSize().background(Brush.verticalGradient(0f to K.bg.copy(alpha = 0.55f), 0.18f to Color.Transparent, 0.5f to Color.Transparent, 0.78f to K.bg.copy(alpha = 0.85f), 1f to K.bg)))
+        // The art fades out at the bottom into the room light rather than into a flat colour.
+        AsyncImage(large(m.str("background")) ?: m.str("poster"), null, Modifier.fillMaxSize()
+            .graphicsLayer { compositingStrategy = CompositingStrategy.Offscreen }
+            .drawWithContent { drawContent(); drawRect(Brush.verticalGradient(0.45f to Color.Black, 1f to Color.Transparent), blendMode = BlendMode.DstIn) },
+            contentScale = ContentScale.Crop, alignment = Alignment.TopCenter)
+        Box(Modifier.fillMaxSize().background(Brush.verticalGradient(0f to K.bg.copy(alpha = 0.55f), 0.18f to Color.Transparent, 0.55f to Color.Transparent, 0.85f to K.bg.copy(alpha = 0.45f), 1f to Color.Transparent)))
         Column(Modifier.align(Alignment.BottomStart).padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
             var logoOk by remember(m.str("logo")) { mutableStateOf(true) }
             val logo = m.str("logo")
@@ -197,12 +233,13 @@ private fun CatalogRow(nav: NavHostController, a: Addon, c: J, start: androidx.c
         metas?.let(onLoaded)
     }
     if (metas?.isEmpty() == true) return
-    Column(Modifier.padding(start = start, top = 6.dp)) {
-        SectionTitle(c.str("name") ?: c.str("id") ?: "", kind = kindOf(c.str("type")))
+    // The row's start padding lives inside the LazyRow, so the first tile has room to grow when it's focused.
+    Column(Modifier.padding(top = 6.dp)) {
+        SectionTitle(c.str("name") ?: c.str("id") ?: "", Modifier.padding(start = start), kind = kindOf(c.str("type")))
         val list = metas
         val landscape = list?.firstOrNull()?.str("posterShape") == "landscape"
-        if (list == null) SkeletonRow(posterWidth(), landscape = landscape)
-        else LazyRow(horizontalArrangement = Arrangement.spacedBy(14.dp), contentPadding = PaddingValues(end = 24.dp, top = 6.dp, bottom = 10.dp)) {
+        if (list == null) Box(Modifier.padding(start = start)) { SkeletonRow(posterWidth(), landscape = landscape) }
+        else LazyRow(horizontalArrangement = Arrangement.spacedBy(14.dp), contentPadding = PaddingValues(start = start, end = 24.dp, top = 6.dp, bottom = 10.dp)) {
             items(list.take(30), key = { it.str("id") ?: it.hashCode().toString() }) { m ->
                 PosterCard(m.str("name"), m.str("poster"), { openMeta(nav, m) }, posterWidth(), landscape = m.str("posterShape") == "landscape", onFocus = { onFocus(m) })
             }

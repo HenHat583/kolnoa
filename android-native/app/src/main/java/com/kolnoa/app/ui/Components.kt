@@ -47,6 +47,11 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import coil3.compose.AsyncImage
+import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.animateDpAsState
+import androidx.compose.ui.draw.drawWithContent
+import androidx.compose.ui.geometry.Offset
 
 /** Pill button that works the same with a finger and with a remote. */
 @Composable
@@ -58,9 +63,11 @@ fun KButton(
     val shape = RoundedCornerShape(50)
     val focused by i.collectIsFocusedAsState()
     val light = (primary || focused) && enabled // primary, and whatever the remote is on, turn white
+    val glow by animateDpAsState(if (focused && enabled) 14.dp else 0.dp, tween(260, easing = EaseOutStrong), label = "btnGlow")
     Row(
         modifier
             .focusRing(i, shape, 1.04f)
+            .shadow(glow, shape, ambientColor = Color.White, spotColor = Ambient.glow)
             .clip(shape)
             .background(if (light) K.text else Color.White.copy(alpha = 0.12f))
             .clickable(interactionSource = i, indication = null, enabled = enabled, onClick = onClick)
@@ -97,17 +104,31 @@ fun PosterCard(
     val i = rememberInteraction()
     val shape = RoundedCornerShape(10.dp)
     val focused by i.collectIsFocusedAsState()
-    LaunchedEffect(focused) { if (focused) onFocus?.invoke() }
+    LaunchedEffect(focused) { if (focused) { if (onFocus != null) onFocus() else Ambient.art = image } }
     var broken by remember(image) { mutableStateOf(false) }
+    // Picked up: the tile rises (focusRing), blooms underneath in the colour of the art, and one sweep of light crosses it.
+    val bloom by animateDpAsState(if (focused) 26.dp else 0.dp, tween(340, easing = EaseOutStrong), label = "bloom")
+    val glow by animateColorAsState(Ambient.glow, tween(900), label = "tileGlow")
+    val sheen = remember { Animatable(0f) }
+    LaunchedEffect(focused) { if (focused) { sheen.snapTo(0f); sheen.animateTo(1f, tween(850, delayMillis = 60, easing = EaseOutStrong)) } }
     Column(modifier.width(width)) {
         Box(
             Modifier
                 .fillMaxWidth()
                 .aspectRatio(if (landscape) 16f / 9f else 2f / 3f)
                 .focusRing(i, shape)
-                .shadow(if (focused) 18.dp else 0.dp, shape, ambientColor = Color.Black, spotColor = Color.Black)
+                .shadow(bloom, shape, ambientColor = glow, spotColor = glow)
                 .clip(shape)
                 .background(Brush.radialGradient(listOf(Color(0xFF2A2A34), K.surface2)))
+                .drawWithContent {
+                    drawContent()
+                    val p = sheen.value
+                    if (focused && p > 0f && p < 1f) {
+                        val x = size.width * (-0.6f + p * 2.2f)
+                        drawRect(Brush.linearGradient(0f to Color.Transparent, 0.5f to Color.White.copy(alpha = 0.26f), 1f to Color.Transparent,
+                            start = Offset(x - size.width * 0.32f, 0f), end = Offset(x + size.width * 0.32f, size.height * 0.35f)))
+                    }
+                }
                 .clickable(interactionSource = i, indication = null, onClick = onClick),
         ) {
             if (image != null && !broken) AsyncImage(image, title, Modifier.fillMaxSize(), contentScale = ContentScale.Crop, onError = { broken = true })

@@ -3,6 +3,7 @@ import { href, useRoute, go } from './lib/router.js';
 import { useStore, currentProfile } from './lib/store.js';
 import { useNotifications } from './lib/series.js';
 import { episodeLabel } from './lib/util.js';
+import { setAmbient, useAmbient } from './lib/ambient.js';
 
 const P = {
   home: <path d="M3 11l9-8 9 8v9a1 1 0 0 1-1 1h-5v-6H9v6H4a1 1 0 0 1-1-1z" />,
@@ -136,8 +137,9 @@ export function Poster({ item, progress, onDismiss, to }) {
   const shape = item.posterShape || 'poster';
   const id = item.id || item._id;
   const link = to || (id.startsWith('iptv:c:') ? href(['tv', 'watch'], { ch: id.slice(7) }) : href(['detail', item.type, id]));
+  const light = () => setAmbient(item.background || item.poster);
   return (
-    <a className={`poster ${shape}`} href={link} title={item.name}>
+    <a className={`poster ${shape}`} href={link} title={item.name} onMouseEnter={light} onFocus={light}>
       <div className="poster-img">
         {item.poster && !broken
           ? <img src={item.poster} alt="" loading="lazy" onError={() => setBroken(true)} />
@@ -216,4 +218,26 @@ export function useOnScreen(cb) {
     return () => io.disconnect();
   }, []);
   return ref;
+}
+
+// Dust in the projector light: fixed seeds so the layout is stable between renders.
+const MOTES = Array.from({ length: 16 }, (_, i) => ({ x: (i * 41 + 7) % 100, d: -((i * 3.7) % 30), t: 22 + ((i * 7) % 16), s: 2 + (i % 3), dx: ((i % 5) - 2) * 3 }));
+
+/**
+ * The room light behind every screen: the current artwork, blurred and dimmed (two layers that crossfade),
+ * a slow beam of light in its colour, and a little dust drifting up through it.
+ */
+export function Ambient() {
+  const url = useAmbient();
+  const [s, setS] = useState({ urls: [null, null], front: 0 });
+  useEffect(() => {
+    if (url) setS(({ urls, front }) => { const b = 1 - front; const u = [...urls]; u[b] = url; return { urls: u, front: b }; });
+  }, [url]);
+  return (
+    <div className="ambient" aria-hidden="true">
+      {s.urls.map((u, k) => <div key={k} className={'ambient-art' + (k === s.front && u ? ' on' : '')} style={u ? { backgroundImage: `url("${u}")` } : undefined} />)}
+      <div className="ambient-beam" />
+      <div className="motes">{MOTES.map((m, i) => <i key={i} style={{ '--x': m.x + '%', '--d': m.d + 's', '--t': m.t + 's', '--s': m.s + 'px', '--dx': m.dx + 'vw' }} />)}</div>
+    </div>
+  );
 }

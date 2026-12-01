@@ -49,6 +49,10 @@ val Rubik = FontFamily(
     Font(R.font.rubik_semibold, FontWeight.SemiBold), Font(R.font.rubik_bold, FontWeight.Bold),
 )
 
+/** Strong ease-out for entrances and focus; strong ease-in-out for things moving on screen (same curves as the desktop app). */
+val EaseOutStrong = androidx.compose.animation.core.CubicBezierEasing(0.23f, 1f, 0.32f, 1f)
+val EaseInOutStrong = androidx.compose.animation.core.CubicBezierEasing(0.77f, 0f, 0.175f, 1f)
+
 /** True on Android TV / Google TV: remote control, 10-foot layout. */
 val LocalTv = staticCompositionLocalOf { false }
 fun isTv(ctx: Context) = (ctx.getSystemService(Context.UI_MODE_SERVICE) as UiModeManager).currentModeType == Configuration.UI_MODE_TYPE_TELEVISION

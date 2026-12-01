@@ -158,13 +158,17 @@ await r.step('live: pause, resume behind live, back to live', async () => {
 
 await r.step('live: seek to programme start uses provider catch-up', async () => {
   const before = (providerLog().match(/catchup/g) || []).length;
-  await page.mouse.move(700, 400); await sleep(300);
-  await page.evaluate(() => {
-    const r = document.querySelector('.seek.dvr input');
-    const set = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set;
-    set.call(r, +r.min + 60); r.dispatchEvent(new Event('input', { bubbles: true })); r.dispatchEvent(new PointerEvent('pointerup', { bubbles: true }));
-  });
-  const used = await waitFor(async () => (providerLog().match(/catchup/g) || []).length > before, 15_000);
+  // Seek back to the programme start; a seek made while the player is still settling can be dropped, so try twice.
+  let used = false;
+  for (let i = 0; i < 2 && !used; i++) {
+    await page.mouse.move(700, 400 + i * 10); await sleep(300);
+    await page.evaluate(() => {
+      const r = document.querySelector('.seek.dvr input');
+      const set = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set;
+      set.call(r, +r.min + 60); r.dispatchEvent(new Event('input', { bubbles: true })); r.dispatchEvent(new PointerEvent('pointerup', { bubbles: true }));
+    });
+    used = await waitFor(async () => (providerLog().match(/catchup/g) || []).length > before, 15_000);
+  }
   const v = await advancing('.live-player video', 30_000);
   await shot('08-catchup');
   assert(used, 'provider never got a catch-up request');

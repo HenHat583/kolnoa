@@ -4,7 +4,7 @@ import { useEffect, useState } from 'react';
 import '@fontsource-variable/rubik'; // Latin + Hebrew, bundled: the desktop app works offline
 import './styles.css';
 import './live.css';
-import { NavBar, TopBar, Spinner, Empty } from './components.jsx';
+import { NavBar, TopBar, Spinner, Empty, Ambient } from './components.jsx';
 import { useRoute } from './lib/router.js';
 import { load, useStore } from './lib/store.js';
 import { initPlatform, waitForEngine } from './lib/platform.js';
@@ -33,18 +33,21 @@ function App() {
 
   if (error) return <Empty title="Can't reach the Kolnoa server">{error.message}</Empty>;
   if (!loaded) return <div className="boot"><Spinner label="Starting Kolnoa…" /></div>;
-  if (!profileId || parts[0] === 'profiles') return <Profiles />;
+  if (!profileId || parts[0] === 'profiles') return <><Ambient /><Profiles /></>;
   if (parts[0] === 'player') return <Player key={hash} />;
   if (parts[0] === 'tv' && (parts[1] === 'watch')) return <LiveTV />;
   const Page = PAGES[parts[0] || ''] || Board;
   return (
-    <div className="app">
-      <NavBar />
-      <main>
-        <TopBar />
-        <Page key={(parts[0] === 'detail' ? parts.slice(0, 3).join('/') : parts[0]) + ':' + profileId} />
-      </main>
-    </div>
+    <>
+      <Ambient />
+      <div className="app">
+        <NavBar />
+        <main>
+          <TopBar />
+          <Page key={(parts[0] === 'detail' ? parts.slice(0, 3).join('/') : parts[0]) + ':' + profileId} />
+        </main>
+      </div>
+    </>
   );
 }
 

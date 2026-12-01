@@ -100,7 +100,7 @@ fun Root() {
         when {
             error != null -> Empty("Kolnoa couldn't start", error)
             !st.loaded -> Loading("Starting Kolnoa…", Modifier.align(Alignment.Center))
-            st.profileId == null -> ProfilesScreen()
+            st.profileId == null -> { AmbientLight(); ProfilesScreen() }
             else -> AppNav()
         }
     }
@@ -117,12 +117,14 @@ private fun AppNav() {
     if (!shell) return host(Modifier.fillMaxSize())
     if (tv) {
         Box(Modifier.fillMaxSize()) {
+            AmbientLight()
             host(Modifier.fillMaxSize().padding(start = RAIL))
             SideNav(route) { go(nav, it) }
         }
     } else {
+        AmbientLight()
         Scaffold(
-            containerColor = K.bg,
+            containerColor = Color.Transparent,
             contentWindowInsets = WindowInsets(0, 0, 0, 0), // screens draw under the status bar (the home hero) and pad themselves
             bottomBar = {
                 NavigationBar(containerColor = K.bg.copy(alpha = 0.96f)) {
@@ -154,7 +156,7 @@ private fun SideNav(current: String, onGo: (String) -> Unit) {
     val fade = if (open) 240.dp else 0.dp
     Box(
         Modifier.fillMaxHeight().width(w + fade)
-            .background(Brush.horizontalGradient(0f to K.bg, w / (w + fade) to K.bg, 1f to K.bg.copy(alpha = 0f)))
+            .background(Brush.horizontalGradient(0f to K.bg.copy(alpha = 0.95f), w / (w + fade) to K.bg.copy(alpha = 0.95f), 1f to K.bg.copy(alpha = 0f)))
             .onFocusChanged { open = it.hasFocus },
     ) {
         Column(
