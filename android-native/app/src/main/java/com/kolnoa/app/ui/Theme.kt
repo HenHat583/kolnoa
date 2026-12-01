@@ -16,23 +16,38 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.composed
-import androidx.compose.ui.draw.scale
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.spring
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.text.font.Font
+import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.text.font.FontWeight
+import com.kolnoa.app.R
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Shape
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 
+/** Neutral darks, one calm accent for selection and progress; the main action is white, as on every big-screen UI. */
 object K {
-    val bg = Color(0xFF0C0B14)
-    val surface = Color(0xFF16141F)
-    val surface2 = Color(0xFF211E2E)
-    val line = Color(0xFF2E2A40)
-    val accent = Color(0xFF8B5CF6)
-    val accent2 = Color(0xFFA78BFA)
-    val text = Color(0xFFF4F2FA)
-    val muted = Color(0xFF9C97B5)
+    val bg = Color(0xFF0B0B0E)
+    val surface = Color(0xFF141418)
+    val surface2 = Color(0xFF1F1F26)
+    val line = Color(0xFF2C2C35)
+    val accent = Color(0xFF8F7CF0)
+    val accent2 = Color(0xFFB4A8F6)
+    val text = Color(0xFFF2F2F5)
+    val muted = Color(0xFF9D9DAA)
     val live = Color(0xFFE5484D)
+    val star = Color(0xFFF5C451)
 }
+
+/** Rubik (Latin + Hebrew), the same family as the desktop app; built by tools/android-fonts.py. */
+val Rubik = FontFamily(
+    Font(R.font.rubik_regular, FontWeight.Normal), Font(R.font.rubik_medium, FontWeight.Medium),
+    Font(R.font.rubik_semibold, FontWeight.SemiBold), Font(R.font.rubik_bold, FontWeight.Bold),
+)
 
 /** True on Android TV / Google TV: remote control, 10-foot layout. */
 val LocalTv = staticCompositionLocalOf { false }
@@ -47,16 +62,25 @@ fun KolnoaTheme(content: @Composable () -> Unit) {
             surfaceContainer = K.surface, surfaceContainerHigh = K.surface2, surfaceContainerHighest = K.surface2,
         ),
         typography = Typography().let { t ->
-            t.copy(titleLarge = t.titleLarge.copy(fontSize = 22.sp), headlineMedium = t.headlineMedium.copy(fontSize = 28.sp))
+            fun TextStyle.r() = copy(fontFamily = Rubik)
+            Typography(
+                displayLarge = t.displayLarge.r(), displayMedium = t.displayMedium.r(), displaySmall = t.displaySmall.r(),
+                headlineLarge = t.headlineLarge.r(), headlineMedium = t.headlineMedium.r().copy(fontSize = 28.sp), headlineSmall = t.headlineSmall.r(),
+                titleLarge = t.titleLarge.r().copy(fontSize = 21.sp, fontWeight = FontWeight.SemiBold, letterSpacing = (-0.2).sp),
+                titleMedium = t.titleMedium.r(), titleSmall = t.titleSmall.r(),
+                bodyLarge = t.bodyLarge.r().copy(letterSpacing = 0.sp), bodyMedium = t.bodyMedium.r(), bodySmall = t.bodySmall.r(),
+                labelLarge = t.labelLarge.r(), labelMedium = t.labelMedium.r(), labelSmall = t.labelSmall.r(),
+            )
         },
         content = content,
     )
 }
 
-/** The remote's focus has to be obvious from across the room: accent ring + a little lift. */
+/** The remote's focus has to be obvious from across the room: a white ring and a springy lift. */
 fun Modifier.focusRing(interaction: MutableInteractionSource, shape: Shape = RoundedCornerShape(12.dp), lift: Float = 1.06f): Modifier = composed {
     val focused by interaction.collectIsFocusedAsState()
-    this.scale(if (focused) lift else 1f).border(if (focused) 3.dp else 0.dp, if (focused) Color.White else Color.Transparent, shape)
+    val s by animateFloatAsState(if (focused) lift else 1f, spring(dampingRatio = 0.75f, stiffness = 500f), label = "lift")
+    this.graphicsLayer { scaleX = s; scaleY = s }.border(if (focused) 2.5.dp else 0.dp, if (focused) Color.White else Color.Transparent, shape)
 }
 
 @Composable

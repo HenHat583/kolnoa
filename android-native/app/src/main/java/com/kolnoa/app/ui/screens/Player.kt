@@ -286,7 +286,7 @@ fun PlayerScreen(nav: NavHostController, type: String, id: String, videoId: Stri
             }
             .swipeLevels(ctx, swipe, !tv),
     ) {
-        VideoSurface(player, Modifier.fillMaxSize(), (st.settings.num("subtitlesSize") ?: 100.0).toFloat() / 100f)
+        VideoSurface(player, Modifier.fillMaxSize(), (st.settings.num("subtitlesSize") ?: 100.0).toFloat() / 100f, raised = controls)
         SwipeLevelBar(swipe)
 
         if ((buffering || !started) && !exhausted) CircularProgressIndicator(Modifier.align(Alignment.Center).size(56.dp), color = K.accent)

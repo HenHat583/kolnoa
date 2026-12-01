@@ -1,6 +1,6 @@
 // Kolnoa desktop app: runs the engine in-process (127.0.0.1 only) and shows the UI in its own window.
 // Closing the window while recordings are scheduled keeps Kolnoa in the tray so they still happen.
-import { app, BrowserWindow, Tray, Menu, nativeImage, shell, dialog } from 'electron';
+import { app, BrowserWindow, Tray, Menu, nativeImage, shell, dialog, screen } from 'electron';
 import path from 'node:path';
 import fs from 'node:fs';
 import net from 'node:net';
@@ -44,12 +44,24 @@ async function startEngine() {
 
 let win, tray, port, quitting = false;
 
+// Window size, position and maximized state, kept between runs.
+const BOUNDS = () => path.join(app.getPath('userData'), 'window.json');
+const savedBounds = () => { try { return JSON.parse(fs.readFileSync(BOUNDS(), 'utf8')); } catch { return {}; } };
+const saveBounds = () => { try { fs.writeFileSync(BOUNDS(), JSON.stringify({ ...win.getNormalBounds(), maximized: win.isMaximized() })); } catch {} };
+
 function createWindow() {
+  let b = savedBounds();
+  // A window saved on a monitor that is gone would open where nobody can see it.
+  if (b.x != null && !screen.getAllDisplays().some(({ workArea: a }) => b.x < a.x + a.width - 100 && b.x + b.width > a.x + 100 && b.y >= a.y - 20 && b.y < a.y + a.height - 100)) b = { width: b.width, height: b.height, maximized: b.maximized };
   win = new BrowserWindow({
-    width: 1440, height: 900, minWidth: 900, minHeight: 600, backgroundColor: '#0c0b14', title: 'Kolnoa', icon: ICON,
+    width: b.width || 1440, height: b.height || 900, x: b.x, y: b.y, minWidth: 900, minHeight: 600, backgroundColor: '#0b0b0e', title: 'Kolnoa', icon: ICON,
     autoHideMenuBar: true, show: false,
+    // The app draws its own (dark) title area; Windows keeps its real minimize / maximize / close buttons on top of it.
+    titleBarStyle: 'hidden', titleBarOverlay: { color: '#0b0b0e', symbolColor: '#f2f2f5', height: 40 },
     webPreferences: { contextIsolation: true, sandbox: true, backgroundThrottling: false },
   });
+  if (b.maximized) win.maximize();
+  win.on('close', saveBounds);
   win.loadURL(`http://127.0.0.1:${port}/`);
   win.once('ready-to-show', () => win.show());
   // External links (IMDb, addon configure pages) open in the real browser.

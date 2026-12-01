@@ -36,6 +36,7 @@ export default function Detail() {
   const hasEpisodes = meta.videos?.length > 0 && !(meta.videos.length === 1 && meta.videos[0].id === meta.id);
   const movieVideo = meta.behaviorHints?.defaultVideoId || (meta.videos?.length === 1 ? meta.videos[0].id : meta.id);
   const activeVideo = hasEpisodes ? videoId : movieVideo;
+  const nextEp = hasEpisodes ? nextEpisode(meta.videos, item, videoId) : null;
   const watched = new Set(item?.state.watched || []);
   const inLib = item && !item.removed;
   const genres = listOf(meta, 'genres', 'Genres').length ? listOf(meta, 'genres', 'Genres') : meta.genre || [];
@@ -65,6 +66,7 @@ export default function Detail() {
         </dl>
         <div className="actions">
           {!hasEpisodes && <PlayButtons type={type} id={meta.id} videoId={movieVideo} item={item} />}
+          {nextEp && <PlayButtons type={type} id={meta.id} videoId={nextEp.id} item={item} label={episodeLabel(nextEp)} />}
           <button className={'btn' + (inLib ? ' active' : '')} onClick={() => (inLib ? removeFromLibrary(id) : addToLibrary(meta))}>
             <Icon name={inLib ? 'check' : 'plus'} size={18} />{inLib ? 'In library' : 'Add to library'}
           </button>
@@ -87,11 +89,23 @@ export default function Detail() {
   );
 }
 
-function PlayButtons({ type, id, videoId, item }) {
+/** The episode the Play button offers: the one asked for, the one in progress or up next, else the first unwatched one out. */
+function nextEpisode(videos, item, wanted) {
+  const list = sortVideos(videos);
+  const watched = new Set(item?.state.watched || []);
+  const out = (v) => !releasedOf(v) || new Date(releasedOf(v)) <= Date.now();
+  return list.find((v) => v.id === wanted)
+    || list.find((v) => v.id === item?.state.video_id && !watched.has(v.id) && (item.state.timeOffset > 0 || item.state.upNext))
+    || list.find((v) => (v.season ?? 0) !== 0 && !watched.has(v.id) && out(v))
+    || list[0];
+}
+
+function PlayButtons({ type, id, videoId, item, label }) {
   const resume = item?.state.video_id === videoId && item.state.timeOffset > 0 ? item.state.timeOffset : 0;
+  const what = label ? ` ${label}` : '';
   return (
     <>
-      <a className="btn primary big" href={playerHref(type, id, videoId)}><Icon name="play" size={20} />{resume ? `Resume from ${fmtTime(resume)}` : 'Play'}</a>
+      <a className="btn primary big" href={playerHref(type, id, videoId)}><Icon name="play" size={20} />{resume ? `Resume${what} · ${fmtTime(resume)}` : `Play${what}`}</a>
       {resume > 0 && <a className="btn" href={playerHref(type, id, videoId, 0)}>Start over</a>}
     </>
   );
@@ -108,10 +122,8 @@ function Episodes({ meta, item, focus }) {
   const now = Date.now();
   const allWatched = list.length > 0 && list.every((v) => watched.has(v.id));
 
-  const up = current && !watched.has(current.id) && (focus || item?.state.timeOffset > 0 || item?.state.upNext) ? current : null;
   return (
     <div className="episodes">
-      {up && <div className="play-card"><b>{episodeLabel(up)} {up.title || up.name || ''}</b><PlayButtons type={meta.type} id={meta.id} videoId={up.id} item={item} /></div>}
       <div className="episodes-head">
         <select value={season} onChange={(e) => setSeason(+e.target.value)} aria-label="Season">
           {seasons.map((s) => <option key={s} value={s}>{s === 0 ? 'Specials' : `Season ${s}`}</option>)}

@@ -24,6 +24,12 @@ You are the QA engineer for Kolnoa (`C:\Users\henha\Desktop\kolnoa`), a Stremio-
 
 Each suite prints ✓/✗ lines and writes `test/.out/<suite>.json` plus screenshots in `test/.out/<suite>/`. Engine logs: `test/.out/engine-*.log`; provider log: `test/.out/provider.log` (catch-up requests show as `catchup …`).
 
+## Design screenshots (real artwork)
+The suites use placeholder posters. To judge the look with real posters and backdrops (the public Cinemeta catalog, still isolated data):
+- Desktop: `node test/design-env.mjs` (keep it running; Vite HMR on http://127.0.0.1:8790), then `node test/design-shots.mjs http://127.0.0.1:8790 <prefix>`.
+- Android: `node test/android-design.mjs --tv <prefix>` / `--phone <prefix>` (needs a debug APK; wipes app data like the suites).
+Shots land in `test/.out/design/`. Compare against the previous prefix when reviewing a UI change.
+
 ## After the scripted checks: look at the screenshots
 Open every PNG in `test/.out/<suite>/` with Read and judge it like a picky user on a TV across the room or a phone in hand:
 - text cut off, overlapping, or unreadable; items off-screen (e.g. a side-menu entry you can't reach)
@@ -35,7 +41,9 @@ Report visual problems even when the step passed.
 ## Debugging a failure
 - Re-run just that suite; if it's flaky, say how often it failed.
 - Android: `adb -s <serial> logcat -d | grep -iE "kolnoa|AndroidRuntime|nodejs|ExoPlayer"`; the engine API is forwarded to `http://127.0.0.1:18787` (TV) / `18788` (phone) while the suite runs (use `--keep` to poke at it after).
-- `uiautomator dump` fails while video animates — that's expected; the suite falls back to frame comparison for playback.
+- `uiautomator dump` fails while video animates — that's expected; the suite falls back to frame comparison for playback, and pauses the video before reading player menus.
+- From Git Bash, `adb shell … /sdcard/…` paths get rewritten to `C:/Program Files/Git/sdcard/…`; prefix such commands with `MSYS_NO_PATHCONV=1` (the Node suites are not affected).
+- A failure early in a suite usually cascades (later steps start from the wrong screen). Fix and judge the first failure; re-run before reporting the rest.
 - Point at the most likely source file and line (`Read`/`Grep` the code), but leave the fix to the caller.
 
 ## Extending coverage

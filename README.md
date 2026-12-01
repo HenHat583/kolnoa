@@ -39,6 +39,8 @@ Android builds need JDK 21, the Android SDK (platform 36, build-tools 36, NDK 28
 
 ## Features
 
+- **Look and feel**: dark, artwork-first screens in the Rubik typeface (Latin and Hebrew) on every app. Home opens on a featured title — its backdrop, logo, rating, year and synopsis — with Play and More info; on Android TV the top of Home follows whichever poster the remote is on, and the side menu is a slim icon rail that widens when you move into it. The main action is always the white button; posters lift and glow under focus or the mouse. The PC window has its own dark title bar and remembers its size and position.
+
 - **Profiles** (Netflix-style): "Who's watching?", avatar + colour, optional PIN, kids mode (hides adult channel groups and adult addons). Each profile has its own library, progress, settings, channel order and favourites, and can switch individual addons off.
 - **Stremio account sync**: Settings → *Sign in with Stremio* opens stremio.com to approve the device (on a TV, scan the QR code with a phone); no password is typed into Kolnoa. The account's addons, with their configurations, sync both ways. You can also import the Stremio library into a profile.
 - **IPTV**: Xtream Codes accounts, M3U links, or uploaded M3U files.

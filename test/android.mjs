@@ -69,11 +69,11 @@ async function focus(re, dir, max = 14, batch = 1) {
   throw new Error(`focus never reached ${re} pressing ${dir} (focused: ${focusedLabel()})`);
 }
 
-/** Phone: a tap toggles the player controls, so tap only while the control `re` is not on screen. */
+/** Shows the player controls without toggling them: a tap would hide them if they were up; Down only ever shows them. */
 async function showControls(re) {
-  if (await waitText(re, 3500)) return; // uiautomator often fails while the video moves, so give it a few tries before assuming they are hidden
-  sh('input tap 500 300'); await sleep(500);
-  if (!(await waitText(re, 4000))) { sh('input tap 500 300'); await sleep(500); } // the first tap had hidden controls that were up after all
+  // On a phone the first D-pad press only takes the window out of touch mode, so press until the controls are up.
+  for (let i = 0; i < 3; i++) { await key('DPAD_DOWN'); if (await waitText(re, 3000)) return; }
+  throw new Error(`controls never showed ${re}`);
 }
 /** Phone: swipe the page up until `re` is on screen. */
 async function scrollTo(re, tries = 14) {
@@ -213,7 +213,7 @@ await r.step('live TV: guide → an earlier programme plays from the archive', a
 });
 
 await r.step('movie: detail → Play → automatic source (404 skipped)', async () => {
-  if (TV) { await key('DPAD_LEFT', 'DPAD_LEFT'); await focus(/^Home$/, 'DPAD_UP'); await key('DPAD_CENTER'); await key('DPAD_RIGHT'); await focus(/Test Movie/, 'DPAD_DOWN'); await key('DPAD_CENTER'); }
+  if (TV) { await key('DPAD_LEFT', 'DPAD_LEFT'); await focus(/^Home$/, 'DPAD_UP'); await key('DPAD_CENTER'); await waitText(/Test movies/, 15_000); await focus(/Test Movie/, 'DPAD_RIGHT', 3); await key('DPAD_CENTER'); } // Right from the rail lands on the first poster once the rows are there
   else { await tap(/^Home$/); await tap(/Test Movie/); }
   assert(await waitText(/^Play$|Play$/, 20_000), 'detail page has no Play');
   shot('07-detail');
@@ -228,7 +228,7 @@ await r.step('movie: detail → Play → automatic source (404 skipped)', async 
 
 await r.step('movie: Source picker lists the sources', async () => {
   if (TV) { await key('DPAD_DOWN'); await focus(/Source \d\/\d/, 'DPAD_RIGHT'); await key('DPAD_CENTER'); } // Down shows hidden controls and does nothing when they are up (Center would pause; Left/Right seek)
-  else { await showControls(/Source \d\/\d/); await tap(/Source \d\/\d/); }
+  else { await key('MEDIA_PAUSE'); await showControls(/Source \d\/\d/); await tap(/Source \d\/\d/); } // paused, the controls stay up and the screen can be read
   const ok = await waitText(/broken link/, 8000);
   shot('09-sources');
   assert(ok, 'source list does not show the broken-link source');
@@ -243,17 +243,19 @@ await r.step('movie: "Picture and speed" menu', async () => {
   assert(ok, 'the menu does not offer "Fill the screen (crop)"');
   const seen = ['Fit', 'Stretch', 'Normal', '1.5×'].filter((t) => find(new RegExp('^' + t + '$')));
   await key('BACK');
+  if (!TV) await key('MEDIA_PLAY'); // resume (paused for the Source step)
   return `choices on screen: ${seen.join(', ')}`;
 });
 
-if (!TV) await r.step('phone: swipe up on the right half → volume overlay, left half → brightness overlay', async () => {
+if (!TV) await r.step('phone: swipe down on the right half → volume overlay, left half → brightness overlay', async () => {
   await showControls(/Source \d\/\d/); // the player must be in front
   const { w, h } = frame();
   const vol = () => +/volume is (\d+)/.exec(sh('cmd media_session volume --stream 3 --get'))[1];
   const out = [];
   for (const [kind, x] of [['volume', 0.8], ['brightness', 0.2]]) {
     const v0 = vol();
-    const sw = spawn(ADB, ['-s', SERIAL, 'shell', `input swipe ${Math.round(w * x)} ${Math.round(h * 0.6)} ${Math.round(w * x)} ${Math.round(h * 0.25)} 6000`], { stdio: 'ignore' });
+    // Swipe down (quieter / darker): the emulator starts at full volume, so "up" could not be seen.
+    const sw = spawn(ADB, ['-s', SERIAL, 'shell', `input swipe ${Math.round(w * x)} ${Math.round(h * 0.25)} ${Math.round(w * x)} ${Math.round(h * 0.6)} 6000`], { stdio: 'ignore' });
     await sleep(1500);
     let seen = null;
     for (let i = 0; i < 4 && !seen; i++) seen = find(new RegExp('^' + kind + '$'));
@@ -261,7 +263,7 @@ if (!TV) await r.step('phone: swipe up on the right half → volume overlay, lef
     await new Promise((res) => sw.on('exit', res));
     const v1 = vol();
     assert(seen, `no "${kind}" overlay while dragging`);
-    if (kind === 'volume') assert(v1 > v0, `volume stayed ${v0} → ${v1}`);
+    if (kind === 'volume') assert(v1 < v0, `volume stayed ${v0} → ${v1}`);
     out.push(kind === 'volume' ? `volume ${v0}→${v1}` : 'brightness overlay');
     await sleep(800);
   }
@@ -300,7 +302,8 @@ await r.step('profiles: Switch profile → Manage profiles → edit dialog → p
   if (TV) { await focus(/^Manage profiles$/, 'DPAD_DOWN', 2); await key('DPAD_CENTER'); } else await tap(/^Manage profiles$/);
   assert(await waitText(/^Done$/, 8000), 'manage mode did not start (no Done button)');
   shot('11-manage-profiles');
-  if (TV) { await key('DPAD_UP'); await focus(/Tester/, 'DPAD_RIGHT', 3); await key('DPAD_CENTER'); } else await tap(/^Tester$/);
+  if (TV) { await key('DPAD_UP'); await focus(/Tester/, 'DPAD_RIGHT', 3); await key('DPAD_CENTER'); }
+  else { await sleep(800); await tap(/^Tester$/); if (!(await waitText(/Edit Tester/, 4000))) await tap(/^Tester$/); } // the first tap can land while the screen is still switching to manage mode
   assert(await waitText(/Edit Tester/, 8000), 'no "Edit Tester" dialog');
   shot('12-edit-profile');
   const fields = ['Name', 'Kids profile', 'Delete profile'].filter((t) => find(new RegExp(t)));

@@ -4,7 +4,7 @@ import { useStore, selectProfile, createProfile, updateProfile, deleteProfile } 
 import { go } from '../lib/router.js';
 
 const AVATARS = ['🍿', '🎬', '🦊', '🐼', '🦁', '🐸', '🐙', '🦄', '🐯', '🐻', '🚀', '⭐', '🎮', '⚽', '🎧', '🌈', '👾', '🐶', '🐱', '🧸'];
-const COLORS = ['#8b5cf6', '#ef4444', '#f59e0b', '#10b981', '#3b82f6', '#ec4899', '#14b8a6', '#64748b'];
+const COLORS = ['#8f7cf0', '#ef4444', '#f59e0b', '#10b981', '#3b82f6', '#ec4899', '#14b8a6', '#64748b'];
 
 export const Avatar = ({ p, size = 120 }) => (
   <div className="avatar" style={{ width: size, height: size, background: p.color, fontSize: size * 0.5 }}>{p.avatar}</div>

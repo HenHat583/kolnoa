@@ -73,7 +73,7 @@ export const data = (id) => {
 };
 
 export function createProfile({ name, avatar, color, kids, pin }) {
-  const p = { id: newId(), name: String(name || 'Profile').slice(0, 30), avatar: avatar || '🙂', color: color || '#8b5cf6', kids: !!kids, pinHash: pin ? hashPin(pin) : null };
+  const p = { id: newId(), name: String(name || 'Profile').slice(0, 30), avatar: avatar || '🙂', color: color || '#8f7cf0', kids: !!kids, pinHash: pin ? hashPin(pin) : null };
   state.profiles.push(p);
   state.data[p.id] = profileData();
   save();

@@ -11,6 +11,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.*
+import androidx.compose.material.icons.outlined.RadioButtonUnchecked
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
@@ -78,15 +79,22 @@ fun DetailScreen(nav: NavHostController, type: String, id: String, focusVideo: S
             if (logo != null && logoOk) AsyncImage(logo, m.str("name"), Modifier.height(if (tv) 110.dp else 80.dp).widthIn(max = 420.dp), alignment = Alignment.CenterStart, onError = { logoOk = false })
             else Text(m.str("name") ?: "", fontSize = if (tv) 40.sp else 30.sp, fontWeight = FontWeight.Bold, color = K.text)
             Row(horizontalArrangement = Arrangement.spacedBy(14.dp)) {
-                listOfNotNull(m.str("runtime"), m.str("releaseInfo"), m.str("imdbRating")?.let { "★ $it" }).forEach { Text(it, color = K.muted) }
+                m.str("imdbRating")?.takeIf { it.isNotBlank() }?.let {
+                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                        Icon(Icons.Filled.Star, null, tint = K.star, modifier = Modifier.size(16.dp)); Text(it, color = K.text, fontWeight = FontWeight.SemiBold)
+                    }
+                }
+                listOfNotNull(m.str("releaseInfo"), m.str("runtime")).forEach { Text(it, color = Color(0xFFD4D4DC), fontWeight = FontWeight.Medium) }
             }
             val genres = m.strs("genres").ifEmpty { m.objs("links").filter { it.str("category") == "Genres" }.mapNotNull { it.str("name") } }
-            if (genres.isNotEmpty()) Text(genres.take(4).joinToString(" · "), color = K.accent2)
+            if (genres.isNotEmpty()) Text(genres.take(4).joinToString("  ·  "), color = K.muted, fontWeight = FontWeight.Medium)
             m.str("description")?.let { Text(it, color = K.text, maxLines = if (tv) 4 else 8, overflow = TextOverflow.Ellipsis, modifier = Modifier.widthIn(max = 640.dp)) }
             val cast = m.strs("cast").ifEmpty { m.objs("links").filter { it.str("category") == "Cast" }.mapNotNull { it.str("name") } }
             if (cast.isNotEmpty()) Text("Cast: " + cast.take(6).joinToString(", "), color = K.muted, fontSize = 13.sp, maxLines = 2)
             Spacer(Modifier.height(6.dp))
-            Row(horizontalArrangement = Arrangement.spacedBy(10.dp), modifier = Modifier.horizontalScroll(rememberScrollState())) {
+            // TV: one row the remote scrolls through; phone: wraps, so no button is cut off at the edge.
+            FlowRow(horizontalArrangement = Arrangement.spacedBy(10.dp), verticalArrangement = Arrangement.spacedBy(10.dp),
+                maxLines = if (tv) 1 else Int.MAX_VALUE, modifier = if (tv) Modifier.horizontalScroll(rememberScrollState()) else Modifier) {
                 if (playId != null) {
                     val label = (if (series) episodeLabel(current) + " · " else "") + if (resume > 5) "Resume ${fmtTime(resume)}" else "Play"
                     KButton(label, { nav.navigate(Routes.player(type, id, playId)) }, Modifier.focusRequester(playFocus), Icons.Filled.PlayArrow, primary = true)
@@ -139,10 +147,14 @@ private fun Episodes(nav: NavHostController, m: J, type: String, id: String, vid
                 }
                 Column(Modifier.weight(1f)) {
                     Text("${v.int("episode") ?: v.int("number") ?: ""}. ${v.str("title") ?: v.str("name") ?: ""}", color = if (released(v)) K.text else K.muted, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                    releasedOf(v)?.take(10)?.let { Text(it, color = K.muted, fontSize = 12.sp) }
+                    releasedOf(v)?.let { r -> runCatching { java.time.Instant.parse(r) }.getOrNull() }?.let {
+                        Text(java.time.format.DateTimeFormatter.ofPattern("d MMM yyyy").withZone(java.time.ZoneId.systemDefault()).format(it), color = K.muted, fontSize = 12.sp)
+                    }
                     v.str("overview")?.let { Text(it, color = K.muted, fontSize = 12.sp, maxLines = 2, overflow = TextOverflow.Ellipsis) }
                 }
-                IconBtn(Icons.Filled.Check, "Watched", { Store.setWatched(m, listOf(vid), vid !in watched) }, on = vid in watched, size = 36.dp)
+                val seen = vid in watched
+                IconBtn(if (seen) Icons.Filled.CheckCircle else Icons.Outlined.RadioButtonUnchecked, if (seen) "Watched" else "Mark watched",
+                    { Store.setWatched(m, listOf(vid), !seen) }, size = 36.dp, tint = if (seen) K.text else K.muted.copy(alpha = 0.6f))
             }
         }
         if (LocalTv.current) LazyColumn(verticalArrangement = Arrangement.spacedBy(4.dp)) { items(list, key = { it.str("id")!! }) { rows(it) } }

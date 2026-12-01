@@ -162,21 +162,27 @@ private fun ChannelRow(c: J, num: Int?, guide: List<Prog>, fav: Boolean, onOpen:
     val i = rememberInteraction()
     val now = System.currentTimeMillis()
     val cur = guide.firstOrNull { it.s <= now && now < it.e }
+    // The channel itself and its buttons are siblings, so the remote's Right moves from the channel to Guide and Favourite.
     Row(
-        Modifier.fillMaxWidth().focusRing(i, RoundedCornerShape(12.dp), 1.02f).clip(RoundedCornerShape(12.dp)).background(K.surface)
-            .clickable(interactionSource = i, indication = null, onClick = onOpen).padding(horizontal = 12.dp, vertical = 8.dp),
-        verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp),
+        Modifier.fillMaxWidth().clip(RoundedCornerShape(12.dp)).background(K.surface).padding(end = 8.dp),
+        verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp),
     ) {
-        Text(num?.toString() ?: "", Modifier.width(40.dp), color = K.muted, fontSize = 14.sp)
-        ChannelLogo(c, 48.dp)
-        Column(Modifier.weight(1f)) {
-            Text(c.str("name") ?: "", color = K.text, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
-            if (cur != null) {
-                Text("${hm(cur.s)} ${cur.t}", color = K.muted, fontSize = 13.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                LinearProgressIndicator({ ((now - cur.s).toFloat() / (cur.e - cur.s)).coerceIn(0f, 1f) }, Modifier.fillMaxWidth().padding(top = 4.dp).height(3.dp), color = K.accent, trackColor = K.surface2, drawStopIndicator = {})
+        Row(
+            Modifier.weight(1f).focusRing(i, RoundedCornerShape(12.dp), 1.02f).clip(RoundedCornerShape(12.dp))
+                .clickable(interactionSource = i, indication = null, onClick = onOpen).padding(horizontal = 12.dp, vertical = 8.dp),
+            verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp),
+        ) {
+            Text(num?.toString() ?: "", Modifier.width(40.dp), color = K.muted, fontSize = 14.sp)
+            ChannelLogo(c, 48.dp)
+            Column(Modifier.weight(1f)) {
+                Text(c.str("name") ?: "", color = K.text, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                if (cur != null) {
+                    Text("${hm(cur.s)} ${cur.t}", color = K.muted, fontSize = 13.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    LinearProgressIndicator({ ((now - cur.s).toFloat() / (cur.e - cur.s)).coerceIn(0f, 1f) }, Modifier.fillMaxWidth().padding(top = 4.dp).height(3.dp), color = K.accent, trackColor = K.surface2, drawStopIndicator = {})
+                }
             }
+            if ((c.int("archive") ?: 0) > 0) Icon(Icons.Filled.History, "Catch-up", tint = K.muted, modifier = Modifier.size(18.dp))
         }
-        if ((c.int("archive") ?: 0) > 0) Icon(Icons.Filled.History, "Catch-up", tint = K.muted, modifier = Modifier.size(18.dp))
         IconBtn(Icons.AutoMirrored.Filled.List, "Guide", onGuide, size = 38.dp)
         IconBtn(if (fav) Icons.Filled.Star else Icons.Filled.StarBorder, "Favourite", onFav, size = 38.dp)
     }
@@ -201,7 +207,7 @@ fun ProgrammeDialog(c: J, onWatch: (from: Long?) -> Unit, onDismiss: () -> Unit)
     }
     val name = c.str("name") ?: "Guide"
     val g = guide
-    if (g == null) return PickerDialog(name, listOf("Loading the guide…" to emptyList()), onDismiss)
+    if (g == null) return PickerDialog(name, listOf(null to listOf(TrackChoice("Loading the guide…", "", false) {})), onDismiss)
     if (g.isEmpty()) return PickerDialog(name, listOf(null to listOf(TrackChoice("Watch live", "No guide for this channel", true) { onWatch(null) })), onDismiss)
     val day = SimpleDateFormat("EEEE d MMM", Locale.getDefault())
     val sections = g.filter { it.e > now || it.s >= archiveFrom }.groupBy { day.format(Date(it.s)) }.map { (d, ps) ->
@@ -399,7 +405,7 @@ fun LivePlayerScreen(nav: NavHostController, startCh: String, group: String, sta
             }
             .swipeLevels(ctx, swipe, !tv),
     ) {
-        VideoSurface(player, Modifier.fillMaxSize(), (st.settings.num("subtitlesSize") ?: 100.0).toFloat() / 100f)
+        VideoSurface(player, Modifier.fillMaxSize(), (st.settings.num("subtitlesSize") ?: 100.0).toFloat() / 100f, raised = controls)
         SwipeLevelBar(swipe)
         if (buffering && error == null) CircularProgressIndicator(Modifier.align(Alignment.Center).size(56.dp), color = K.accent)
         error?.let { msg ->

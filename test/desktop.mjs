@@ -72,9 +72,10 @@ await r.step('movie: automatic source', async () => {
   await page.locator('a.btn.primary.big').first().click({ timeout: 15_000 });
   const t0 = Date.now();
   const v = await waitFor(async () => { const v = await video('.player video'); return v?.src.includes('good.mp4') && v.t > 1 && v; }, slow ? 130_000 : 40_000);
+  const secs = ((Date.now() - t0) / 1000).toFixed(1); // before the screenshot, which can take a while with video running
   await shot('02-movie');
   assert(v, `good source never played: ${JSON.stringify(await video('.player video'))} status=${await page.locator('.source-status').innerText().catch(() => '-')}`);
-  return `good source playing after ${Math.round((Date.now() - t0) / 1000)} s`;
+  return `good source playing ${secs} s after Play`;
 });
 
 await r.step('movie: Hebrew subtitles (windows-1255) shown automatically', async () => {

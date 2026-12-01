@@ -9,6 +9,10 @@ const P = () => ({ App, KolnoaPlayer });
 export let IS_TV = false;
 
 export async function initPlatform() {
+  // Desktop app: the page draws the title bar and Windows overlays its window buttons (see desktop/main.js).
+  const wco = navigator.windowControlsOverlay;
+  if (wco?.visible) document.documentElement.classList.add('kn-wco');
+  wco?.addEventListener?.('geometrychange', (e) => document.documentElement.classList.toggle('kn-wco', e.visible));
   if (!NATIVE) {
     // Remote / keyboard-only mode in the browser or desktop app: open once with ?tv (remembered).
     try {

@@ -37,14 +37,14 @@ export async function provider() {
 export const providerLog = () => { try { return fs.readFileSync(path.join(OUT, 'provider.log'), 'utf8'); } catch { return ''; } };
 
 /** A fresh engine on its own data folder and a free port; serves the built client (dist/). */
-export async function engine(name) {
-  if (!fs.existsSync(path.join(ROOT, 'dist', 'index.html'))) throw new Error('dist/ missing: run `npm run build` first');
+export async function engine(name, { port = '0', dev = false } = {}) {
+  if (!dev && !fs.existsSync(path.join(ROOT, 'dist', 'index.html'))) throw new Error('dist/ missing: run `npm run build` first');
   const data = path.join(RUN, name);
   fs.rmSync(data, { recursive: true, force: true });
   fs.mkdirSync(data, { recursive: true });
   const req = createRequire(import.meta.url);
-  const c = spawn(process.execPath, [path.join(ROOT, 'server', 'index.js')], {
-    env: { ...process.env, KOLNOA_DATA: data, PORT: '0', HOST: '127.0.0.1', KOLNOA_FFMPEG: req('ffmpeg-static'), KOLNOA_FFPROBE: req('ffprobe-static').path },
+  const c = spawn(process.execPath, [path.join(ROOT, 'server', 'index.js'), ...(dev ? ['--dev'] : [])], {
+    env: { ...process.env, KOLNOA_DATA: data, PORT: String(port), HOST: '127.0.0.1', KOLNOA_FFMPEG: req('ffmpeg-static'), KOLNOA_FFPROBE: req('ffprobe-static').path },
     stdio: ['ignore', 'pipe', 'pipe'],
   });
   children.push(c);

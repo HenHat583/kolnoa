@@ -1,6 +1,7 @@
 import './lib/engine.js'; // must run first: routes engine URLs on Android
 import { createRoot } from 'react-dom/client';
 import { useEffect, useState } from 'react';
+import '@fontsource-variable/rubik'; // Latin + Hebrew, bundled: the desktop app works offline
 import './styles.css';
 import './live.css';
 import { NavBar, TopBar, Spinner, Empty } from './components.jsx';

@@ -56,6 +56,7 @@ import androidx.media3.exoplayer.source.MediaSource
 import androidx.media3.ui.AspectRatioFrameLayout
 import androidx.media3.ui.CaptionStyleCompat
 import androidx.media3.ui.PlayerView
+import androidx.media3.ui.SubtitleView
 import com.kolnoa.app.data.Http
 import com.kolnoa.app.ui.K
 import com.kolnoa.app.ui.LocalTv
@@ -85,7 +86,7 @@ object Players {
 /** ExoPlayer's surface + subtitle renderer; controls are drawn in Compose on top. */
 @OptIn(UnstableApi::class)
 @Composable
-fun VideoSurface(player: ExoPlayer, modifier: Modifier = Modifier, subtitleScale: Float = 1f, resize: Int = PlayerPrefs.resize) {
+fun VideoSurface(player: ExoPlayer, modifier: Modifier = Modifier, subtitleScale: Float = 1f, resize: Int = PlayerPrefs.resize, raised: Boolean = false) {
     AndroidView(
         factory = { ctx ->
             PlayerView(ctx).apply {
@@ -101,7 +102,8 @@ fun VideoSurface(player: ExoPlayer, modifier: Modifier = Modifier, subtitleScale
                 this.player = player
             }
         },
-        update = { it.player = player; it.resizeMode = resize },
+        // Subtitles sit above the seek bar and buttons while the controls are up.
+        update = { it.player = player; it.resizeMode = resize; it.subtitleView?.setBottomPaddingFraction(if (raised) 0.24f else SubtitleView.DEFAULT_BOTTOM_PADDING_FRACTION) },
         modifier = modifier,
     )
 }
@@ -152,7 +154,8 @@ fun Modifier.swipeLevels(ctx: Context, state: SwipeLevel, enabled: Boolean): Mod
         onDragStart = { o ->
             val vol = o.x > size.width / 2
             state.level = if (vol) am.getStreamVolume(AudioManager.STREAM_MUSIC).toFloat() / max
-            else win?.attributes?.screenBrightness?.takeIf { it >= 0 } ?: 0.5f
+            else win?.attributes?.screenBrightness?.takeIf { it >= 0 }
+                ?: (android.provider.Settings.System.getInt(ctx.contentResolver, android.provider.Settings.System.SCREEN_BRIGHTNESS, 128) / 255f)
             state.kind = if (vol) "volume" else "brightness"
         },
         onDragEnd = { state.kind = null }, onDragCancel = { state.kind = null },

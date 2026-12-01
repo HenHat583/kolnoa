@@ -215,7 +215,10 @@ function PlayerCore({ stream, start, announce, sources, pos, onFail, onStarted }
     if (!src.url) return;
     if (NATIVE) return setProbe(null);
     let live = true;
-    getJson('/api/probe?' + qs({ url: src.url, h }), 60000).then((p) => live && setProbe(p), () => live && setProbe(null));
+    // A link that is gone (404/410) or a host that doesn't exist won't play any other way either: next source right away.
+    // Anything else (403 to ffprobe, odd servers) still gets a direct try in the browser.
+    const DEAD = /Server returned 40[4]|Server returned 410|Connection refused|Name or service not known|No such host|getaddrinfo|ENOTFOUND|ECONNREFUSED/i;
+    getJson('/api/probe?' + qs({ url: src.url, h }), 60000).then((p) => live && setProbe(p), (e) => live && (DEAD.test(e?.message || '') ? onFail() : setProbe(null)));
     return () => { live = false; };
   }, []);
 

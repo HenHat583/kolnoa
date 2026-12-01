@@ -1,9 +1,18 @@
 package com.kolnoa.app.ui
 
 import android.net.Uri
+import androidx.compose.animation.core.animateDpAsState
+import androidx.compose.animation.core.spring
 import androidx.compose.foundation.background
+import androidx.compose.foundation.interaction.collectIsFocusedAsState
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.height
+import androidx.compose.ui.focus.onFocusChanged
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -107,20 +116,21 @@ private fun AppNav() {
     val host = @Composable { m: Modifier -> Host(nav, m) }
     if (!shell) return host(Modifier.fillMaxSize())
     if (tv) {
-        Row(Modifier.fillMaxSize()) {
+        Box(Modifier.fillMaxSize()) {
+            host(Modifier.fillMaxSize().padding(start = RAIL))
             SideNav(route) { go(nav, it) }
-            host(Modifier.weight(1f).fillMaxHeight())
         }
     } else {
         Scaffold(
             containerColor = K.bg,
+            contentWindowInsets = WindowInsets(0, 0, 0, 0), // screens draw under the status bar (the home hero) and pad themselves
             bottomBar = {
-                NavigationBar(containerColor = K.surface) {
+                NavigationBar(containerColor = K.bg.copy(alpha = 0.96f)) {
                     TABS.filter { it.route != "library" }.forEach { t ->
                         NavigationBarItem(
                             selected = route == t.route, onClick = { go(nav, t.route) },
                             icon = { Icon(t.icon, t.label) }, label = { Text(t.label, fontSize = 10.sp, maxLines = 1) },
-                            colors = NavigationBarItemDefaults.colors(indicatorColor = K.surface2, selectedIconColor = K.accent2, unselectedIconColor = K.muted, selectedTextColor = K.text, unselectedTextColor = K.muted),
+                            colors = NavigationBarItemDefaults.colors(indicatorColor = Color.White.copy(alpha = 0.1f), selectedIconColor = K.text, unselectedIconColor = K.muted, selectedTextColor = K.text, unselectedTextColor = K.muted),
                         )
                     }
                 }
@@ -135,36 +145,57 @@ private fun go(nav: NavHostController, route: String) = nav.navigate(route) {
     restoreState = true
 }
 
+/** TV: a slim icon rail that widens to show labels while the remote is in it, drawn over the content. */
 @Composable
 private fun SideNav(current: String, onGo: (String) -> Unit) {
     val st by Store.state.collectAsStateWithLifecycle()
-    // 7 entries + profile don't fit a 1080p TV in one screen: scrolls, and the focused entry is brought into view.
-    Column(
-        Modifier.fillMaxHeight().width(104.dp).background(K.surface).verticalScroll(rememberScrollState()).padding(vertical = 10.dp),
-        horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(2.dp),
+    var open by remember { mutableStateOf(false) }
+    val w by animateDpAsState(if (open) 220.dp else RAIL, spring(dampingRatio = 0.9f, stiffness = 600f), label = "rail")
+    val fade = if (open) 240.dp else 0.dp
+    Box(
+        Modifier.fillMaxHeight().width(w + fade)
+            .background(Brush.horizontalGradient(0f to K.bg, w / (w + fade) to K.bg, 1f to K.bg.copy(alpha = 0f)))
+            .onFocusChanged { open = it.hasFocus },
     ) {
-        Text("K", Modifier.padding(bottom = 4.dp), color = K.accent2, fontSize = 24.sp)
-        TABS.forEach { t ->
+        Column(
+            Modifier.fillMaxHeight().verticalScroll(rememberScrollState()).padding(vertical = 18.dp, horizontal = 12.dp).width(196.dp),
+            verticalArrangement = Arrangement.spacedBy(4.dp),
+        ) {
+            Box(Modifier.padding(start = 6.dp, bottom = 18.dp).size(40.dp).clip(RoundedCornerShape(12.dp))
+                .background(Brush.linearGradient(listOf(Color(0xFFA597F5), Color(0xFF7563E3)))), contentAlignment = Alignment.Center) {
+                Text("K", color = Color.White, fontSize = 20.sp, fontWeight = FontWeight.Bold)
+            }
+            TABS.forEach { t ->
+                val i = rememberInteraction()
+                val on = current == t.route
+                val focused by i.collectIsFocusedAsState()
+                Row(
+                    Modifier.width(if (open) 196.dp else 52.dp).clip(RoundedCornerShape(12.dp))
+                        .background(if (focused) K.text else if (on) Color.White.copy(alpha = 0.08f) else Color.Transparent)
+                        .clickable(interactionSource = i, indication = null) { onGo(t.route) }.padding(horizontal = 14.dp, vertical = 11.dp),
+                    verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(16.dp),
+                ) {
+                    Icon(t.icon, null, tint = if (focused) K.bg else if (on) K.text else K.muted, modifier = Modifier.size(24.dp))
+                    Text(t.label, color = if (focused) K.bg else if (on) K.text else K.muted, fontSize = 16.sp, maxLines = 1, softWrap = false,
+                        fontWeight = if (on || focused) FontWeight.SemiBold else FontWeight.Normal)
+                }
+            }
+            Spacer(Modifier.height(18.dp))
             val i = rememberInteraction()
-            val on = current == t.route
-            Column(
-                Modifier.width(90.dp).focusRing(i, RoundedCornerShape(12.dp), 1.03f).clip(RoundedCornerShape(12.dp))
-                    .background(if (on) K.surface2 else Color.Transparent)
-                    .clickable(interactionSource = i, indication = null) { onGo(t.route) }.padding(vertical = 6.dp),
-                horizontalAlignment = Alignment.CenterHorizontally,
+            val focused by i.collectIsFocusedAsState()
+            Row(
+                Modifier.width(if (open) 196.dp else 52.dp).clip(RoundedCornerShape(12.dp)).background(if (focused) K.text else Color.Transparent)
+                    .clickable(interactionSource = i, indication = null) { Store.leaveProfile() }.padding(horizontal = 8.dp, vertical = 6.dp),
+                verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp),
             ) {
-                Icon(t.icon, null, tint = if (on) K.accent2 else K.muted, modifier = Modifier.size(22.dp))
-                Text(t.label, color = if (on) K.text else K.muted, fontSize = 11.sp, maxLines = 1)
+                Text(st.profile?.str("avatar") ?: "🙂", fontSize = 24.sp)
+                Text(st.profile?.str("name") ?: "", color = if (focused) K.bg else K.text, fontSize = 15.sp, maxLines = 1, softWrap = false)
             }
         }
-        val i = rememberInteraction()
-        Text(
-            st.profile?.str("avatar") ?: "🙂",
-            Modifier.focusRing(i, RoundedCornerShape(12.dp)).clickable(interactionSource = i, indication = null) { Store.leaveProfile() }.padding(6.dp),
-            fontSize = 26.sp,
-        )
     }
 }
+
+private val RAIL = 76.dp
 
 @Composable
 private fun Host(nav: NavHostController, modifier: Modifier) {

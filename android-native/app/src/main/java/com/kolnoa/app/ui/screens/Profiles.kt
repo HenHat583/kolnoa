@@ -2,6 +2,7 @@ package com.kolnoa.app.ui.screens
 
 import androidx.compose.foundation.*
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.CircleShape
@@ -52,13 +53,20 @@ fun ProfilesScreen() {
     Column(Modifier.fillMaxSize().background(K.bg).padding(32.dp), horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.Center) {
         Text(if (manage) "Manage profiles" else "Who's watching?", fontSize = if (big > 100.dp) 34.sp else 26.sp, color = K.text)
         Spacer(Modifier.height(32.dp))
-        LazyRow(horizontalArrangement = Arrangement.spacedBy(if (big > 100.dp) 24.dp else 16.dp), contentPadding = PaddingValues(16.dp)) {
-            items(st.profiles, key = { it.str("id")!! }) { p ->
-                ProfileTile(p, big, if (p == st.profiles.first()) Modifier.focusRequester(first) else Modifier, manage) {
-                    if (manage) editing = p else if (p.bool("hasPin")) pinFor = p else scope.launch { Store.selectProfile(p.str("id")!!) }
+        // Wraps instead of scrolling sideways: every profile is visible on a phone too.
+        FlowRow(
+            Modifier.padding(16.dp).widthIn(max = 1100.dp),
+            horizontalArrangement = Arrangement.spacedBy(if (big > 100.dp) 28.dp else 22.dp, Alignment.CenterHorizontally),
+            verticalArrangement = Arrangement.spacedBy(22.dp),
+        ) {
+            st.profiles.forEach { p ->
+                key(p.str("id")) {
+                    ProfileTile(p, big, if (p == st.profiles.first()) Modifier.focusRequester(first) else Modifier, manage) {
+                        if (manage) editing = p else if (p.bool("hasPin")) pinFor = p else scope.launch { Store.selectProfile(p.str("id")!!) }
+                    }
                 }
             }
-            item {
+            run {
                 val i = rememberInteraction()
                 Column(horizontalAlignment = Alignment.CenterHorizontally, modifier = Modifier.clickable(interactionSource = i, indication = null) { editing = NEW }) {
                     Box(Modifier.size(big).focusRing(i, CircleShape).clip(CircleShape).background(K.surface2), contentAlignment = Alignment.Center) {

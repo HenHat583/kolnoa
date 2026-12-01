@@ -43,7 +43,7 @@ const P = {
 };
 
 export const Icon = ({ name, size = 22, ...rest }) => (
-  <svg width={size} height={size} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true" {...rest}>{P[name]}</svg>
+  <svg width={size} height={size} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true" {...rest}>{P[name]}</svg>
 );
 
 export const Spinner = ({ label }) => (
@@ -141,7 +141,7 @@ export function Poster({ item, progress, onDismiss, to }) {
       <div className="poster-img">
         {item.poster && !broken
           ? <img src={item.poster} alt="" loading="lazy" onError={() => setBroken(true)} />
-          : <div className="poster-fallback">{item.name}</div>}
+          : <div className="poster-fallback"><span>{item.name}</span></div>}
         {progress > 0 && <div className="progress"><i style={{ width: `${Math.min(100, progress * 100)}%` }} /></div>}
         {onDismiss && (
           <button className="dismiss" aria-label="Remove from continue watching" onClick={(e) => { e.preventDefault(); onDismiss(); }}><Icon name="x" size={16} /></button>
@@ -154,16 +154,28 @@ export function Poster({ item, progress, onDismiss, to }) {
   );
 }
 
-export function Row({ title, seeAll, items, loading, error, children }) {
+export function Row({ title, kind, seeAll, items, loading, error, children }) {
+  const ref = useRef();
+  const [edges, setEdges] = useState({ start: true, end: false });
+  const measure = () => { const el = ref.current; if (el) setEdges({ start: el.scrollLeft < 8, end: el.scrollLeft + el.clientWidth > el.scrollWidth - 8 }); };
+  useEffect(measure, [loading, items?.length, children]);
+  const page = (dir) => ref.current?.scrollBy({ left: dir * (ref.current.clientWidth - 120), behavior: 'smooth' });
   return (
     <section className="row">
       <div className="row-head">
-        <h2>{title}</h2>
+        <h2>{title}{kind && <span className="row-kind">{kind}</span>}</h2>
         {seeAll && <a href={seeAll} className="see-all">See all <Icon name="forward" size={16} /></a>}
       </div>
-      {error ? <p className="muted small">{error}</p>
-        : loading ? <div className="row-scroll">{Array.from({ length: 8 }, (_, i) => <div key={i} className="poster poster skeleton"><div className="poster-img" /></div>)}</div>
-          : <div className="row-scroll">{children || items.map((m) => <Poster key={m.id} item={m} />)}</div>}
+      {error ? <p className="muted small">{error}</p> : (
+        <div className="row-track">
+          {!edges.start && <button className="row-arrow prev" tabIndex={-1} aria-label="Scroll back" onClick={() => page(-1)}><Icon name="back" size={26} /></button>}
+          <div className="row-scroll" ref={ref} onScroll={measure}>
+            {loading ? Array.from({ length: 9 }, (_, i) => <div key={i} className="poster skeleton"><div className="poster-img" /><div className="poster-title">&nbsp;</div></div>)
+              : children || items.map((m) => <Poster key={m.id} item={m} />)}
+          </div>
+          {!edges.end && !loading && <button className="row-arrow next" tabIndex={-1} aria-label="Scroll forward" onClick={() => page(1)}><Icon name="forward" size={26} /></button>}
+        </div>
+      )}
     </section>
   );
 }
