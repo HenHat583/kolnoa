@@ -226,6 +226,14 @@ await r.step('movie: detail → Play → automatic source (404 skipped)', async 
   return `playing after ${((Date.now() - t0) / 1000).toFixed(1)} s (screenshot 08 should show Hebrew subtitles)`;
 });
 
+// Subtitle cues change every 5 s (test/fake-provider.mjs); a picture every ~2.5 s catches each of the six Hebrew lines.
+const subShots = async (name) => { for (let i = 1; i <= 13; i++) { shot(`08s-${name}-${String(i).padStart(2, '0')}`); await sleep(1800); } };
+
+await r.step('movie: Hebrew punctuation, file typed like most real Hebrew subtitles', async () => {
+  await subShots('reversed');
+  return 'pictures 08s-reversed-*: punctuation on the left end of each Hebrew line, dialogue dashes on the right';
+});
+
 await r.step('movie: Source picker lists the sources', async () => {
   if (TV) { await key('DPAD_DOWN'); await focus(/Source \d\/\d/, 'DPAD_RIGHT'); await key('DPAD_CENTER'); } // Down shows hidden controls and does nothing when they are up (Center would pause; Left/Right seek)
   else { await key('MEDIA_PAUSE'); await showControls(/Source \d\/\d/); await tap(/Source \d\/\d/); } // paused, the controls stay up and the screen can be read
@@ -252,9 +260,10 @@ if (!TV) await r.step('phone: swipe down on the right half → volume overlay, l
   const { w, h } = frame();
   const vol = () => +/volume is (\d+)/.exec(sh('cmd media_session volume --stream 3 --get'))[1];
   const out = [];
+  sh('cmd media_session volume --stream 3 --set 10'); // start mid-way: an earlier run can leave the emulator at 0
   for (const [kind, x] of [['volume', 0.8], ['brightness', 0.2]]) {
     const v0 = vol();
-    // Swipe down (quieter / darker): the emulator starts at full volume, so "up" could not be seen.
+    // Swipe down (quieter / darker).
     const sw = spawn(ADB, ['-s', SERIAL, 'shell', `input swipe ${Math.round(w * x)} ${Math.round(h * 0.25)} ${Math.round(w * x)} ${Math.round(h * 0.6)} 6000`], { stdio: 'ignore' });
     await sleep(1500);
     let seen = null;
@@ -277,6 +286,32 @@ await r.step('movie: progress saved', async () => {
   const s = st.profileData?.library?.ktm1?.state;
   assert(s?.timeOffset > 5, 'no saved position: ' + JSON.stringify(s));
   return `timeOffset ${Math.round(s.timeOffset)} s`;
+});
+
+await r.step('movie: Hebrew punctuation, file typed right to left (Subtitle check)', async () => {
+  if (TV) {
+    await key('DPAD_LEFT', 'DPAD_LEFT'); await focus(/^Home$/, 'DPAD_UP'); await key('DPAD_CENTER'); await waitText(/Test movies/, 15_000);
+    // Continue watching (one tile) sits above Test movies now: Right until a row ends, then Down a row, then Right again.
+    for (let i = 0, last = '', prev = ''; i < 10; i++) {
+      const l = focusedLabel() || '';
+      if (/Subtitle check/.test(l)) break;
+      prev = prev === 'DPAD_RIGHT' && l === last ? 'DPAD_DOWN' : 'DPAD_RIGHT';
+      await key(prev); last = l;
+    }
+    assert(/Subtitle check/.test(focusedLabel() || ''), 'could not reach the Subtitle check poster');
+    await key('DPAD_CENTER');
+  } else {
+    await tap(/^Home$/);
+    const { w, h } = frame();
+    sh(`input swipe ${w >> 1} ${Math.round(h * 0.8)} ${w >> 1} ${Math.round(h * 0.35)} 400`); await sleep(1200);
+    await tap(/Subtitle check/);
+  }
+  assert(await waitText(/^Play$|Play$/, 20_000), 'detail page has no Play');
+  if (TV) await key('DPAD_CENTER'); else await tap(/^Play$/);
+  assert(await playing(60_000), 'Subtitle check never played');
+  await subShots('typed-rtl');
+  await key('BACK'); await sleep(600); await key('BACK'); await sleep(1500);
+  return 'pictures 08s-typed-rtl-*: same layout as the reversed file';
 });
 
 await r.step('recording on the device (no ffmpeg)', async () => {

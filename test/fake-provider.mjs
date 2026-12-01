@@ -41,9 +41,15 @@ const xt = (ms) => { const d = new Date(ms + 3 * 3600e3); return `${d.getUTCFull
 // Hebrew subtitles in windows-1255, the legacy codepage real Israeli subtitle files still use.
 const cp1255 = (s) => Buffer.from([...s].map((c) => { const u = c.codePointAt(0); return u >= 0x5d0 && u <= 0x5ea ? u - 0x5d0 + 0xe0 : u < 128 ? u : 63; }));
 const srtTime = (s) => `00:${pad(Math.floor(s / 60))}:${pad(s % 60)},000`;
-const SRT = Array.from({ length: 24 }, (_, i) => `${i + 1}\n${srtTime(i * 5)} --> ${srtTime(i * 5 + 4)}\nKolnoa test subtitle ${i + 1}\nשלום עולם ${i + 1}\n`).join('\n');
+// Two ways Hebrew subtitle files are typed, both shown on screen as "שלום עולם." etc. with the punctuation on the left:
+//   REVERSED, like most real files (Qsubs, Ktuvit…): typed for left-to-right players, punctuation at the start of the
+//   line, dialogue dash at the end (Test Movie);  TYPED_RTL: plain logical order (Subtitle check movie).
+const REVERSED = ['.שלום עולם', '?שלום, מה שלומך', '!שלום עולם, זה עובד', '...שלום, רגע', '!?שלום, באמת', '?שלום, אתה בא -\n.כן, אני בא -'];
+const TYPED_RTL = ['שלום עולם.', 'שלום, מה שלומך?', 'שלום עולם, זה עובד!', 'שלום, רגע...', 'שלום, באמת?!', '- שלום, אתה בא?\n- כן, אני בא.'];
+const srt = (heb) => Array.from({ length: 24 }, (_, i) => `${i + 1}\n${srtTime(i * 5)} --> ${srtTime(i * 5 + 4)}\nKolnoa test subtitle ${i + 1}\n${heb[i % heb.length]}\n`).join('\n');
+const SRT = srt(REVERSED), SRT_RTL = srt(TYPED_RTL);
 
-const movie = (B) => ({ id: 'ktm1', type: 'movie', name: 'Test Movie', poster: `${B}/poster.png`, background: `${B}/bg.png`, description: 'A two-minute test pattern.', releaseInfo: '2026', runtime: '2 min', genres: ['Test'] });
+const movie = (B, id = 'ktm1', name = 'Test Movie') => ({ id, type: 'movie', name, poster: `${B}/poster.png`, background: `${B}/bg.png`, description: 'A two-minute test pattern.', releaseInfo: '2026', runtime: '2 min', genres: ['Test'] });
 const series = (B) => ({
   id: 'kts1', type: 'series', name: 'Test Series', poster: `${B}/poster.png`, background: `${B}/bg.png`, description: 'Three short test episodes.', releaseInfo: '2026', genres: ['Test'],
   videos: [1, 2, 3].map((e) => ({ id: `kts1:1:${e}`, title: `Episode ${e}`, season: 1, episode: e, released: '2026-01-0' + e + 'T00:00:00.000Z' })),
@@ -101,14 +107,14 @@ http.createServer((req, res) => {
     const slow = m[1] === 'slow';
     const [resource, type, id] = m[2].split('/').map(decodeURIComponent);
     if (resource === 'manifest') return json(res, manifest(slow));
-    if (resource === 'catalog') return json(res, { metas: type === 'movie' ? [movie(B)] : [series(B)] });
-    if (resource === 'meta') return json(res, { meta: id === 'ktm1' ? movie(B) : id === 'kts1' ? series(B) : null });
+    if (resource === 'catalog') return json(res, { metas: type === 'movie' ? [movie(B), movie(B, 'ktm2', 'Subtitle check')] : [series(B)] });
+    if (resource === 'meta') return json(res, { meta: id === 'ktm1' ? movie(B) : id === 'ktm2' ? movie(B, 'ktm2', 'Subtitle check') : id === 'kts1' ? series(B) : null });
     if (resource === 'stream') return json(res, { streams: streams(B, slow) });
-    if (resource === 'subtitles') return json(res, { subtitles: [{ id: 'kt-he', url: `${B}/subs/he.srt`, lang: 'heb' }] });
+    if (resource === 'subtitles') return json(res, { subtitles: [{ id: 'kt-he', url: `${B}/subs/${id === 'ktm2' ? 'he-rtl' : 'he'}.srt`, lang: 'heb' }] });
     res.statusCode = 404; res.end();
-  } else if (u.pathname === '/subs/he.srt') {
+  } else if (u.pathname === '/subs/he.srt' || u.pathname === '/subs/he-rtl.srt') {
     res.setHeader('Content-Type', 'application/x-subrip');
-    res.end(cp1255(SRT));
+    res.end(cp1255(u.pathname.endsWith('rtl.srt') ? SRT_RTL : SRT));
   } else if (u.pathname === '/hang.mp4') {
     console.log('hang requested'); // never answers
   } else if (u.pathname === '/good.mp4') {

@@ -32,7 +32,9 @@ const clean = (t) => t
   .replace(/<(?!\/?(i|b|u)>)[^>]+>/g, '') // keep only <i>/<b>/<u>
   .trim();
 
-export function parse(text) {
+export const parse = (text) => fixRtlPunctuation(parseCues(text));
+
+function parseCues(text) {
   text = text.replace(/^﻿/, '').replace(/\r\n?/g, '\n');
   if (/^\s*\[Script Info\]/i.test(text) || /^Dialogue:/m.test(text)) return parseAss(text);
   const cues = [];
@@ -80,3 +82,27 @@ const srtTime = (t) => {
   return `${p(Math.floor(ms / 3600000))}:${p(Math.floor(ms / 60000) % 60)}:${p(Math.floor(ms / 1000) % 60)},${p(ms % 1000, 3)}`;
 };
 export const toSrt = (cues) => cues.map((c, i) => `${i + 1}\n${srtTime(c.start)} --> ${srtTime(c.end)}\n${c.text}\n`).join('\n');
+
+// Hebrew (and Arabic) subtitle lines are laid out so their punctuation lands on the correct side in every player:
+// - Most files in circulation are typed for players that lay every line out left to right: the closing punctuation
+//   is typed at the start (".שלום") so that it lands on the left, the dialogue dash at the end. Such files are easy to
+//   spot (punctuation at line starts, almost never at line ends); their Hebrew lines get a left-to-right mark (LRM), so
+//   they come out the way they were typed for, also in renderers that would lay them out right to left (desktop).
+// - Files typed in plain order ("שלום."): each Hebrew line is wrapped in a right-to-left embedding (RLE … PDF).
+//   Android's ExoPlayer lays every subtitle line out left to right, which would put that period on the right; inside
+//   the embedding it lands on the left, and the desktop's dir="auto" is unaffected.
+const RTL = /[\u0590-\u05FF\u0600-\u06FF]/;
+const PUNCT = '.,!?:;\u2026';
+const LRM = '\u200E', RLE = '\u202B', PDF = '\u202C';
+export function fixRtlPunctuation(cues) {
+  let starts = 0, ends = 0;
+  for (const c of cues) for (const line of c.text.split('\n')) {
+    const l = line.replace(/<\/?[ibu]>/g, '').trim();
+    if (!RTL.test(l)) continue;
+    if (PUNCT.includes(l[0])) starts++;
+    if (PUNCT.includes(l[l.length - 1])) ends++;
+  }
+  const reversed = starts >= 3 && starts >= 2 * ends;
+  const fix = (l) => (!RTL.test(l) ? l : reversed ? LRM + l : RLE + l + PDF);
+  return cues.map((c) => ({ ...c, text: c.text.split('\n').map(fix).join('\n') }));
+}

@@ -25,3 +25,20 @@ test('opensubtitles hash', () => {
   const z = Buffer.alloc(65536);
   assert.equal(osHash(131072, z, z), '0000000000020000');
 });
+
+const srt = (lines) => lines.map((t, i) => `${i + 1}\n00:00:0${i},000 --> 00:00:0${i},900\n${t}\n`).join('\n');
+
+test('hebrew typed for left-to-right players gets a left-to-right mark on its Hebrew lines', () => {
+  const c = parse(srt(['.שלום עולם', '?מה שלומך', '...רגע\nEnglish line', '!<i>יופי</i>']));
+  assert.deepEqual(c.map((x) => x.text), ['\u200E.שלום עולם', '\u200E?מה שלומך', '\u200E...רגע\nEnglish line', '\u200E!<i>יופי</i>']);
+});
+
+test('hebrew typed right to left is wrapped in a right-to-left embedding (Android lays lines out left to right)', () => {
+  const lines = ['שלום עולם.', 'מה שלומך?', '...ואז הוא הלך', '- כן, אני בא.', 'English stays'];
+  assert.deepEqual(parse(srt(lines)).map((x) => x.text), [...lines.slice(0, 4).map((l) => '\u202B' + l + '\u202C'), 'English stays']);
+});
+
+test('latin subtitles are left alone', () => {
+  const lines = ['...and then', '...he left', '...again', 'ok'];
+  assert.deepEqual(parse(srt(lines)).map((x) => x.text), lines);
+});
