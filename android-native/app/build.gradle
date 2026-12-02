@@ -23,8 +23,8 @@ android {
         applicationId 'com.kolnoa.app'
         minSdk 24
         targetSdk 36
-        versionCode 8
-        versionName '0.6.2'
+        versionCode 9
+        versionName '0.6.3'
         externalNativeBuild {
             cmake { arguments '-DANDROID_STL=c++_shared', "-DLIBNODE=$libnode" }
         }
@@ -46,6 +46,8 @@ android {
     }
     // ./gradlew -PwithX86 … adds x86_64 for emulator builds.
     if (project.hasProperty('withX86')) productFlavors.each { it.ndk.abiFilters.add('x86_64') }
+    // ./gradlew -Pabi=armeabi-v7a … builds one ABI only: a smaller install for a nearly full 32-bit TV box.
+    if (project.hasProperty('abi')) productFlavors.each { it.ndk.abiFilters.clear(); it.ndk.abiFilters.add(project.property('abi')) }
 
     signingConfigs {
         release {

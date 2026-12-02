@@ -10,11 +10,25 @@ const LEGACY = {
   gre: 'windows-1253', ell: 'windows-1253', tur: 'windows-1254', vie: 'windows-1258', tha: 'windows-874',
 };
 
+// Strict UTF-8 check in plain JS: TextDecoder's { fatal: true } needs ICU, and Node on Android is built without it
+// (it throws there, which sent every UTF-8 subtitle file to the legacy codepage: Hebrew came out as "×'™'©'").
+export function isUtf8(b) {
+  for (let i = 0; i < b.length; i++) {
+    const c = b[i];
+    if (c < 0x80) continue;
+    const n = c >= 0xc2 && c <= 0xdf ? 1 : c >= 0xe0 && c <= 0xef ? 2 : c >= 0xf0 && c <= 0xf4 ? 3 : 0;
+    if (!n || i + n >= b.length) return false;
+    for (let k = 1; k <= n; k++) if ((b[i + k] & 0xc0) !== 0x80) return false;
+    i += n;
+  }
+  return true;
+}
+
 export function decode(buf, lang = '') {
   if (buf[0] === 0x1f && buf[1] === 0x8b) buf = gunzipSync(buf);
   if (buf[0] === 0xff && buf[1] === 0xfe) return new TextDecoder('utf-16le').decode(buf);
   if (buf[0] === 0xfe && buf[1] === 0xff) return new TextDecoder('utf-16le').decode(Buffer.from(buf.subarray(0, buf.length & ~1)).swap16());
-  try { return new TextDecoder('utf-8', { fatal: true }).decode(buf); } catch {}
+  if (isUtf8(buf)) return buf.toString('utf8');
   const hi = CODEPAGES[LEGACY[lang.toLowerCase().slice(0, 3)] || 'windows-1252'];
   let s = '';
   for (const b of buf) s += b < 0x80 ? String.fromCharCode(b) : hi[b - 0x80];

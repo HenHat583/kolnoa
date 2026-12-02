@@ -114,7 +114,8 @@ http.createServer((req, res) => {
     res.statusCode = 404; res.end();
   } else if (u.pathname === '/subs/he.srt' || u.pathname === '/subs/he-rtl.srt') {
     res.setHeader('Content-Type', 'application/x-subrip');
-    res.end(cp1255(u.pathname.endsWith('rtl.srt') ? SRT_RTL : SRT));
+    // Test Movie: windows-1255 (old Israeli files); Subtitle check: UTF-8, like OpenSubtitles serves them.
+    res.end(u.pathname.endsWith('rtl.srt') ? Buffer.from(SRT_RTL, 'utf8') : cp1255(SRT));
   } else if (u.pathname === '/hang.mp4') {
     console.log('hang requested'); // never answers
   } else if (u.pathname === '/good.mp4') {

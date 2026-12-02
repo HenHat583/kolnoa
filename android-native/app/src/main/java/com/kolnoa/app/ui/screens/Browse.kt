@@ -156,7 +156,8 @@ private fun Backdrop(m: J?, modifier: Modifier) {
         Crossfade(art, animationSpec = tween(900, easing = EaseOutStrong), label = "backdrop") { url ->
             if (url == null) return@Crossfade
             val drift = remember(url) { androidx.compose.animation.core.Animatable(1f) }
-            LaunchedEffect(url) { drift.animateTo(1.07f, tween(24_000, easing = androidx.compose.animation.core.LinearEasing)) }
+            val calm = calmMotion()
+            LaunchedEffect(url) { if (!calm) drift.animateTo(1.07f, tween(24_000, easing = androidx.compose.animation.core.LinearEasing)) }
             AsyncImage(url, null, Modifier.fillMaxSize().graphicsLayer { scaleX = drift.value; scaleY = drift.value; transformOrigin = TransformOrigin(0.7f, 0.3f) },
                 contentScale = ContentScale.Crop, alignment = Alignment.TopCenter)
         }

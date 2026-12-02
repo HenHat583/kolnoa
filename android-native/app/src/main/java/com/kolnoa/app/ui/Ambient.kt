@@ -63,7 +63,7 @@ fun AmbientLight(modifier: Modifier = Modifier) {
     LaunchedEffect(target) { delay(180); shown = target }
     val glow by animateColorAsState(Ambient.glow, tween(1200), label = "glow")
     // The beam and the dust move only on a TV: on a phone (battery) and with system animations off, the light stays still.
-    val still = !LocalTv.current || remember { Settings.Global.getFloat(ctx.contentResolver, Settings.Global.ANIMATOR_DURATION_SCALE, 1f) == 0f }
+    val still = !LocalTv.current || calmMotion()
     // The art as light: a tiny copy, blurred once on the CPU and stretched over the screen. No per-frame blur, so it's
     // as cheap on a TV stick as a plain image.
     var light by remember { mutableStateOf<ImageBitmap?>(null) }
@@ -90,6 +90,20 @@ fun AmbientLight(modifier: Modifier = Modifier) {
             Beam(glow) { 0.5f + 4.5f * sin(clock.floatValue * 2f * PI.toFloat() / 32f) }
             Motes(glow) { clock.floatValue }
         }
+    }
+}
+
+/**
+ * True where continuous motion should stop: system animations off, or a weak device (32-bit only or low on RAM, like
+ * many operator TV boxes), where the dust and the drifting backdrop redraw the screen faster than it can keep up.
+ */
+@Composable
+fun calmMotion(): Boolean {
+    val ctx = LocalContext.current
+    return remember {
+        val am = ctx.getSystemService(android.app.ActivityManager::class.java)
+        Settings.Global.getFloat(ctx.contentResolver, Settings.Global.ANIMATOR_DURATION_SCALE, 1f) == 0f ||
+            android.os.Build.SUPPORTED_64_BIT_ABIS.isEmpty() || am.isLowRamDevice || am.memoryClass <= 192
     }
 }
 

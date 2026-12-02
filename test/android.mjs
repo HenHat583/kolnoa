@@ -260,7 +260,8 @@ if (!TV) await r.step('phone: swipe down on the right half → volume overlay, l
   const { w, h } = frame();
   const vol = () => +/volume is (\d+)/.exec(sh('cmd media_session volume --stream 3 --get'))[1];
   const out = [];
-  sh('cmd media_session volume --stream 3 --set 10'); // start mid-way: an earlier run can leave the emulator at 0
+  for (let i = 0; i < 6; i++) sh('input keyevent KEYCODE_VOLUME_UP'); // start above 0: an earlier run can leave the emulator silent
+  await sleep(1500); // let the system volume panel close
   for (const [kind, x] of [['volume', 0.8], ['brightness', 0.2]]) {
     const v0 = vol();
     // Swipe down (quieter / darker).

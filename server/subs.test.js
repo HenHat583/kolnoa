@@ -42,3 +42,12 @@ test('latin subtitles are left alone', () => {
   const lines = ['...and then', '...he left', '...again', 'ok'];
   assert.deepEqual(parse(srt(lines)).map((x) => x.text), lines);
 });
+
+test('utf-8 hebrew is read as utf-8 even where TextDecoder has no ICU (Node on Android)', () => {
+  const Real = globalThis.TextDecoder;
+  globalThis.TextDecoder = class extends Real { constructor(enc, opt) { if (opt?.fatal) throw new Error('ERR_NO_ICU'); super(enc, opt); } };
+  try {
+    assert.equal(decode(Buffer.from('1\n00:00:01,000 --> 00:00:02,000\nשלום, עולם!\n'), 'heb').split('\n')[2], 'שלום, עולם!');
+    assert.equal(decode(Buffer.from([0xf9, 0xec, 0xe5, 0xed]), 'heb'), 'שלום'); // windows-1255 still detected
+  } finally { globalThis.TextDecoder = Real; }
+});
