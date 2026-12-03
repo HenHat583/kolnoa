@@ -2,6 +2,7 @@ package com.kolnoa.app.ui.screens
 
 import android.content.Intent
 import android.net.Uri
+import android.util.Log
 import android.view.KeyEvent as AKey
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedVisibility
@@ -135,23 +136,40 @@ fun PlayerScreen(nav: NavHostController, type: String, id: String, videoId: Stri
         }
     }
 
-    // ---- subtitles from addons (+ the stream's own); the profile's language is loaded automatically
+    // ---- subtitles from addons (+ the stream's own); the profile's language is chosen automatically.
+    // An addon file is drawn from the engine's cues (ExtSubtitles), so choosing one never reloads the media.
     var subs by remember { mutableStateOf<List<Sub>>(emptyList()) }
+    var subsDone by remember { mutableStateOf(false) }
     var subSel by remember { mutableStateOf<Sub?>(null) }
+    var cues by remember { mutableStateOf<List<SubCue>>(emptyList()) }
     LaunchedEffect(stream?.let(::streamKey)) {
         val s = stream ?: return@LaunchedEffect
+        subsDone = false
         val (url, _) = streamUrl(s)
         val own = s.objs("subtitles").mapNotNull { x -> x.str("url")?.let { Sub(it, x.str("lang") ?: "und", streamName(s)) } }
         subs = own
-        if (type == "tv") return@LaunchedEffect
-        val extra = mutableMapOf<String, String>()
-        s.obj("behaviorHints")?.str("filename")?.let { extra["filename"] = it }
-        Store.videoHash(url)?.let { h -> h.str("hash")?.let { extra["videoHash"] = it }; h.long("size")?.let { extra["videoSize"] = it.toString() } }
-        val found = own.toMutableList()
-        Addons.all(st.addons, "subtitles", type, videoId, extra) { a, res ->
-            res?.objs("subtitles")?.forEach { x -> x.str("url")?.let { found += Sub(it, x.str("lang") ?: "und", a.name) } }
-            subs = found.toList()
+        if (type != "tv") {
+            val extra = mutableMapOf<String, String>()
+            s.obj("behaviorHints")?.str("filename")?.let { extra["filename"] = it }
+            Store.videoHash(url)?.let { h -> h.str("hash")?.let { extra["videoHash"] = it }; h.long("size")?.let { extra["videoSize"] = it.toString() } }
+            val found = own.toMutableList()
+            Addons.all(st.addons, "subtitles", type, videoId, extra) { a, res ->
+                res?.objs("subtitles")?.forEach { x -> x.str("url")?.let { found += Sub(it, x.str("lang") ?: "und", a.name) } }
+                subs = found.toList()
+            }
         }
+        subsDone = true
+    }
+    LaunchedEffect(subSel) {
+        cues = emptyList()
+        val s = subSel ?: return@LaunchedEffect
+        disableText(player) // the file's own subtitles off while an addon's are drawn
+        Log.i(PlayerLog.TAG, "external subtitles lang=${s.lang} origin=${s.origin}")
+        cues = runCatching {
+            Store.subtitleCues(s.url, s.lang).map { it as J }.map { c ->
+                SubCue(((c.num("start") ?: 0.0) * 1000).toLong(), ((c.num("end") ?: 0.0) * 1000).toLong(), (c.str("text") ?: "").replace(Regex("</?[ibu]>"), ""))
+            }
+        }.getOrDefault(emptyList())
     }
 
     // ---- load the current source
@@ -164,10 +182,7 @@ fun PlayerScreen(nav: NavHostController, type: String, id: String, videoId: Stri
         }
         val (url, headers) = streamUrl(s)
         val pos = if (keepPosition) player.currentPosition else (startAt.doubleValue * 1000).toLong()
-        val sub = subSel?.let { listOf(Players.subtitle(Store.subtitleUrl(it.url, it.lang), it.lang, it.origin)) } ?: emptyList()
-        player.setMediaSource(Players.source(ctx, url, headers, sub), pos)
-        if (subSel != null) player.trackSelectionParameters = player.trackSelectionParameters.buildUpon().setTrackTypeDisabled(C.TRACK_TYPE_TEXT, false)
-            .clearOverridesOfType(C.TRACK_TYPE_TEXT).setPreferredTextLanguage(subSel!!.lang).build()
+        player.setMediaSource(Players.source(ctx, url, headers), pos)
         player.prepare()
         player.playWhenReady = true
         loadedKey = streamKey(s)
@@ -177,23 +192,21 @@ fun PlayerScreen(nav: NavHostController, type: String, id: String, videoId: Stri
         started = false
         load(false)
     }
-    // Auto subtitles: the profile's language when the file has none of its own in that language.
+    // Auto subtitles. The player itself starts the file's own track in the default language (Players.create); otherwise
+    // the first addon file in it, as soon as one arrives. The fallback language waits until every addon has answered.
     var autoSubDone by remember(idx) { mutableStateOf(false) }
-    LaunchedEffect(subs, started) {
-        if (autoSubDone || !started || subSel != null) return@LaunchedEffect
-        delay(1500)
-        val prefs = listOfNotNull(st.settings.str("subtitlesLanguage"), st.settings.str("subtitlesSecondary"))
-        if (prefs.isEmpty()) return@LaunchedEffect
-        val embedded = trackChoices(player, C.TRACK_TYPE_TEXT)
-        if (prefs.any { p -> embedded.any { sameLang(it.label, p) || it.label == langName(p) } }) {
-            player.trackSelectionParameters = player.trackSelectionParameters.buildUpon().setPreferredTextLanguages(*prefs.toTypedArray()).build()
-            autoSubDone = true; return@LaunchedEffect
-        }
-        val pick = prefs.firstNotNullOfOrNull { p -> subs.firstOrNull { sameLang(it.lang, p) } } ?: return@LaunchedEffect
+    LaunchedEffect(subs, subsDone, started) {
+        if (autoSubDone || !started) return@LaunchedEffect
+        val primary = st.settings.str("subtitlesLanguage")?.takeIf { it.isNotBlank() }
+        val secondary = st.settings.str("subtitlesSecondary")?.takeIf { it.isNotBlank() }
+        val embedded = player.currentTracks.groups.filter { it.type == C.TRACK_TYPE_TEXT }.flatMap { g -> (0 until g.length).map { g.getTrackFormat(it).language } }
+        if (primary == null || embedded.any { sameLang(it, primary) }) { autoSubDone = true; return@LaunchedEffect }
+        subs.firstOrNull { sameLang(it.lang, primary) }?.let { subSel = it; autoSubDone = true; return@LaunchedEffect }
+        if (!subsDone) return@LaunchedEffect
         autoSubDone = true
-        subSel = pick
-        startAt.doubleValue = player.currentPosition / 1000.0
-        load(true)
+        if (secondary == null) return@LaunchedEffect
+        if (embedded.any { sameLang(it, secondary) }) player.trackSelectionParameters = player.trackSelectionParameters.buildUpon().setPreferredTextLanguage(secondary).build()
+        else subs.firstOrNull { sameLang(it.lang, secondary) }?.let { subSel = it }
     }
 
     // ---- failures: errors and the 90-second start budget move to the next source
@@ -287,6 +300,7 @@ fun PlayerScreen(nav: NavHostController, type: String, id: String, videoId: Stri
             .swipeLevels(ctx, swipe, !tv),
     ) {
         VideoSurface(player, Modifier.fillMaxSize(), (st.settings.num("subtitlesSize") ?: 100.0).toFloat() / 100f, raised = controls)
+        ExtSubtitles(player, cues, (st.settings.num("subtitlesSize") ?: 100.0).toFloat() / 100f, raised = controls, Modifier.fillMaxSize())
         SwipeLevelBar(swipe)
 
         if ((buffering || !started) && !exhausted) CircularProgressIndicator(Modifier.align(Alignment.Center).size(56.dp), color = K.accent)
@@ -346,9 +360,9 @@ fun PlayerScreen(nav: NavHostController, type: String, id: String, videoId: Stri
         })) { menu = null }
         "subs" -> PickerDialog("Subtitles", buildList {
             add(null to listOf(TrackChoice("Off", "", false) { subSel = null; disableText(player) }))
-            add("In the video" to trackChoices(player, C.TRACK_TYPE_TEXT).filter { c -> subSel == null || !c.label.contains(subSel!!.origin) })
+            add("In the video" to trackChoices(player, C.TRACK_TYPE_TEXT).map { c -> c.copy(selected = c.selected && subSel == null) { subSel = null; c.apply() } })
             subs.groupBy { langName(it.lang) }.toSortedMap(compareBy({ l -> if (st.settings.str("subtitlesLanguage")?.let { langName(it) } == l) 0 else 1 }, { it })).forEach { (lang, l) ->
-                add(lang to l.map { s -> TrackChoice(s.origin, lang, s == subSel) { subSel = s; startAt.doubleValue = player.currentPosition / 1000.0; load(true) } })
+                add(lang to l.map { s -> TrackChoice(s.origin, lang, s == subSel) { subSel = s } })
             }
         }) { menu = null }
         "audio" -> PickerDialog("Audio", listOf(null to trackChoices(player, C.TRACK_TYPE_AUDIO))) { menu = null }

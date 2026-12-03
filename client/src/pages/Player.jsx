@@ -24,6 +24,8 @@ const videoOk = (v) => !v
   || v.codec === 'vp9' || v.codec === 'vp8'
   || (v.codec === 'av1' && CAPS.av1)
   || (v.codec === 'hevc' && (tenBit(v) ? CAPS.hevc10 : CAPS.hevc));
+// Chrome / Electron with AudioVideoTracks: a file's other audio languages play directly, switched in place.
+const AUDIO_TRACKS = 'audioTracks' in HTMLMediaElement.prototype;
 const audioOk = (a) => !a || ['aac', 'mp3', 'opus', 'vorbis', 'flac'].includes(a.codec) || (a.codec === 'ac3' && CAPS.ac3) || (a.codec === 'eac3' && CAPS.eac3);
 
 function choosePlan(probe, audioIndex) {
@@ -34,7 +36,7 @@ function choosePlan(probe, audioIndex) {
   const firstAudio = !a || a.index === probe.audio[0]?.index;
   const mp4 = /mp4|mov/.test(probe.format);
   const webm = /matroska|webm/.test(probe.format) && ['vp8', 'vp9', 'av1', undefined].includes(probe.video?.codec) && (!a || ['opus', 'vorbis'].includes(a.codec));
-  if (videoOk(probe.video) && audioOk(a) && firstAudio && (mp4 || webm)) return { mode: 'direct', audio: a?.index };
+  if (videoOk(probe.video) && audioOk(a) && (firstAudio || AUDIO_TRACKS) && (mp4 || webm)) return { mode: 'direct', audio: a?.index };
   return { mode: 'transcode', v: videoOk(probe.video) ? 'copy' : 'enc', a: audioOk(a) ? 'copy' : 'enc', audio: a?.index };
 }
 
@@ -186,6 +188,7 @@ function PlayerCore({ stream, start, announce, sources, pos, onFail, onStarted }
   const [subState, setSubState] = useState({});
   const [subDelay, setSubDelay] = useState(0);
   const [subSize, setSubSize] = useState(settings.subtitlesSize || 100);
+  const [, setAudioNow] = useState(null); // re-render after an in-place audio switch (plan.audio holds it)
   const [toast, setToast] = useState(null);
 
   // ---- resume point
@@ -230,8 +233,16 @@ function PlayerCore({ stream, start, announce, sources, pos, onFail, onStarted }
     setPlan(p);
   }, [probe]);
 
+  // Direct play: enable one of the file's audio tracks without touching the source. False when the browser can't.
+  const pickAudio = (index) => {
+    const at = videoRef.current?.audioTracks, k = L.current.probe?.audio.findIndex((x) => x.index === index);
+    if (!AUDIO_TRACKS || !at || k < 0 || at.length !== L.current.probe.audio.length) return false;
+    for (let i = 0; i < at.length; i++) at[i].enabled = i === k;
+    return true;
+  };
   const switchPlan = (p) => {
     const t = absTime();
+    holdFrame(videoRef.current); // a reload (transcoded streams) keeps the last picture until the new one arrives
     if (p.mode === 'direct') startRef.current = t; else setOffset(t);
     setBuffering(true);
     setPlan(p);
@@ -350,15 +361,16 @@ function PlayerCore({ stream, start, announce, sources, pos, onFail, onStarted }
     ...tracks,
   ].sort((a, b) => a.order - b.order), [probe, tracks, nativeTracks]);
 
+  // The profile's language as soon as any source has it; the fallback language only once every addon has answered.
   const userPicked = useRef(false);
   useEffect(() => {
-    if (userPicked.current || !addonSubsDone || probe === undefined || (NATIVE && !nativeTracks.ready)) return;
+    if (userPicked.current || probe === undefined || (NATIVE && !nativeTracks.ready)) return;
+    const usable = (lang) => lang && allTracks.find((x) => sameLang(x.lang, lang) && !/forced/.test(x.label || ''));
+    const t = usable(settings.subtitlesLanguage) || (addonSubsDone && usable(settings.subtitlesSecondary));
+    if (!t && !addonSubsDone) return;
     userPicked.current = true;
-    for (const lang of [settings.subtitlesLanguage, settings.subtitlesSecondary]) {
-      const t = allTracks.find((x) => sameLang(x.lang, lang) && !/forced/.test(x.label || ''));
-      if (t) { setSelSub(t.id); setSubLang(langName(t.lang)); return; }
-    }
-  }, [addonSubsDone, probe, nativeTracks.ready]);
+    if (t) { setSelSub(t.id); setSubLang(langName(t.lang)); }
+  }, [addonSubsDone, probe, nativeTracks.ready, allTracks]);
 
   const selTrack = allTracks.find((t) => t.id === selSub);
   useEffect(() => {
@@ -478,7 +490,8 @@ function PlayerCore({ stream, start, announce, sources, pos, onFail, onStarted }
         onPlay={() => { setPaused(false); bump(); }}
         onPause={() => { setPaused(true); saveNow(); setControls(true); }}
         onWaiting={() => setBuffering(true)}
-        onPlaying={() => { setBuffering(false); onStarted(); }}
+        onLoadedMetadata={() => { const p = L.current.plan; if (p?.mode === 'direct' && p.audio != null) pickAudio(p.audio); }}
+        onPlaying={(e) => { setBuffering(false); onStarted(); e.currentTarget.removeAttribute?.('poster'); }}
         onCanPlay={() => setBuffering(false)}
         onError={onError}
         onEnded={() => { saveNow(); if (L.current.next && settings.autoplayNext) playNext(); }}
@@ -594,7 +607,10 @@ function PlayerCore({ stream, start, announce, sources, pos, onFail, onStarted }
               </button>
             ))}
             {!NATIVE && probe.audio.map((a) => (
-              <button key={a.index} className={'item' + ((plan?.audio ?? probe.audio[0].index) === a.index ? ' on' : '')} onClick={() => { setMenu(null); switchPlan(choosePlan(probe, a.index)); }}>
+              <button key={a.index} className={'item' + ((plan?.audio ?? probe.audio[0].index) === a.index ? ' on' : '')} onClick={() => {
+                setMenu(null);
+                if (plan?.mode === 'direct' && audioOk(a) && pickAudio(a.index)) { plan.audio = a.index; setAudioNow(a.index); } else switchPlan(choosePlan(probe, a.index));
+              }}>
                 {langName(a.lang)} {a.title && `· ${a.title}`} <small>{a.codec} {a.channels}ch</small>
               </button>
             ))}
@@ -651,6 +667,17 @@ function InfoMenu({ stream, plan, probe, stats, src, title }) {
       </div>
     </div>
   );
+}
+
+// Paint the current frame as the poster: a reloading <video> shows it instead of black.
+function holdFrame(v) {
+  if (!v?.videoWidth) return;
+  try {
+    const c = document.createElement('canvas');
+    c.width = v.videoWidth; c.height = v.videoHeight;
+    c.getContext('2d').drawImage(v, 0, 0);
+    v.poster = c.toDataURL('image/jpeg', 0.85);
+  } catch {} // cross-origin frame: nothing to hold
 }
 
 const cueHtml = (text) => text.split('\n')

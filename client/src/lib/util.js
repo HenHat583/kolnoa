@@ -26,14 +26,19 @@ export const fmtBytes = (n) => {
 };
 
 // ISO 639-2/B codes that BCP47 doesn't know → their /T equivalents.
-const B2T = { ger: 'deu', fre: 'fra', chi: 'zho', cze: 'ces', dut: 'nld', gre: 'ell', per: 'fas', rum: 'ron', alb: 'sqi', arm: 'hye', baq: 'eus', bur: 'mya', geo: 'kat', ice: 'isl', mac: 'mkd', mao: 'mri', may: 'msa', slo: 'slk', tib: 'bod', wel: 'cym', pob: 'pt-BR', scc: 'srp', scr: 'hrv' };
+const B2T = { ger: 'deu', fre: 'fra', chi: 'zho', cze: 'ces', dut: 'nld', gre: 'ell', per: 'fas', rum: 'ron', alb: 'sqi', arm: 'hye', baq: 'eus', bur: 'mya', geo: 'kat', ice: 'isl', mac: 'mkd', mao: 'mri', may: 'msa', slo: 'slk', tib: 'bod', wel: 'cym', pob: 'pt-BR', scc: 'srp', scr: 'hrv', iw: 'he' };
 const names = new Intl.DisplayNames(['en'], { type: 'language' });
 export const langName = (code) => {
   if (!code) return 'Unknown';
   const c = String(code).toLowerCase();
   try { return names.of(B2T[c] || c) || code; } catch { return code; }
 };
-export const sameLang = (a, b) => !!a && !!b && langName(a) === langName(b);
+// One key per language for any spelling: 'he', 'heb', 'iw', 'he-IL', 'Hebrew' → 'hebrew' (a name isn't a code: it passes through).
+const langKey = (code) => {
+  const c = String(code || '').toLowerCase();
+  return c && c !== 'und' ? String(langName((B2T[c] || c).split(/[-_]/)[0])).toLowerCase() : null;
+};
+export const sameLang = (a, b) => !!langKey(a) && langKey(a) === langKey(b);
 
 export const LANGS = ['heb', 'eng', 'ara', 'rus', 'fre', 'ger', 'spa', 'ita', 'por', 'pob', 'jpn', 'kor', 'chi', 'tur', 'pol', 'dut', 'swe', 'nor', 'dan', 'fin', 'gre', 'hun', 'rum', 'cze', 'ukr', 'per', 'hin', 'tha', 'vie', 'ind'];
 

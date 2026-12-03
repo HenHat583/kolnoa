@@ -2,6 +2,8 @@
 //   /list.m3u             two live channels with M3U "shift" catch-up (?utc=&lutc=) and an XMLTV guide (/epg.xml)
 //   /addon/manifest.json  catalog + meta + streams + subtitles for a test movie (ktm1) and series (kts1)
 //                         streams: a broken link, then a good one (error fallback, fast)
+//                         ktm3 "Languages": two audio tracks (eng, heb) + an embedded English subtitle flagged default,
+//                         addon subtitles English first, then Hebrew tagged 'Hebrew' (the profile wants 'heb')
 //   /slow/manifest.json   same, but a source that never answers comes first (the 90 s start budget)
 // URLs inside answers use the request's Host, so an Android emulator reaching us as 10.0.2.2 gets working links.
 // Live segment k (2 s) of absolute time k*2s is file k % N of a pre-rendered 10 min loop with a burnt-in clock.
@@ -48,6 +50,15 @@ const REVERSED = ['.שלום עולם', '?שלום, מה שלומך', '!שלום
 const TYPED_RTL = ['שלום עולם.', 'שלום, מה שלומך?', 'שלום עולם, זה עובד!', 'שלום, רגע...', 'שלום, באמת?!', '- שלום, אתה בא?\n- כן, אני בא.'];
 const srt = (heb) => Array.from({ length: 24 }, (_, i) => `${i + 1}\n${srtTime(i * 5)} --> ${srtTime(i * 5 + 4)}\nKolnoa test subtitle ${i + 1}\n${heb[i % heb.length]}\n`).join('\n');
 const SRT = srt(REVERSED), SRT_RTL = srt(TYPED_RTL);
+const ENG_SRT = Array.from({ length: 24 }, (_, i) => `${i + 1}\n${srtTime(i * 5)} --> ${srtTime(i * 5 + 4)}\nEnglish test subtitle ${i + 1}\n`).join('\n');
+// Languages (ktm3): the test clip with a second audio track (880 Hz, Hebrew) and an embedded English subtitle flagged default.
+if (!fs.existsSync(path.join(DIR, 'multi.mp4'))) {
+  fs.writeFileSync(path.join(DIR, 'eng.srt'), ENG_SRT);
+  ff('-i', path.join(DIR, 'good.mp4'), '-f', 'lavfi', '-t', '120', '-i', 'sine=frequency=880', '-i', path.join(DIR, 'eng.srt'),
+    '-map', '0:v', '-map', '0:a', '-map', '1:a', '-map', '2:s', '-c:v', 'copy', '-c:a', 'aac', '-c:s', 'mov_text',
+    '-metadata:s:a:0', 'language=eng', '-metadata:s:a:1', 'language=heb', '-metadata:s:s:0', 'language=eng', '-disposition:s:0', 'default',
+    '-movflags', '+faststart', path.join(DIR, 'multi.mp4'));
+}
 
 const movie = (B, id = 'ktm1', name = 'Test Movie') => ({ id, type: 'movie', name, poster: `${B}/poster.png`, background: `${B}/bg.png`, description: 'A two-minute test pattern.', releaseInfo: '2026', runtime: '2 min', genres: ['Test'] });
 const series = (B) => ({
@@ -59,7 +70,7 @@ const manifest = (slow) => ({
   resources: ['catalog', 'meta', 'stream', 'subtitles'], types: ['movie', 'series'], idPrefixes: ['kt'],
   catalogs: [{ type: 'movie', id: 'kt-movies', name: 'Test movies' }, { type: 'series', id: 'kt-series', name: 'Test series' }],
 });
-const streams = (B, slow) => [
+const streams = (B, slow, id) => id === 'ktm3' ? [{ name: 'Test\nMulti', title: 'Multi.Lang.mp4', url: `${B}/multi.mp4`, behaviorHints: { filename: 'Multi.Lang.mp4' } }] : [
   ...(slow ? [{ name: 'Test\nHANG', title: 'never answers', url: `${B}/hang.mp4` }] : []),
   { name: 'Test\n404', title: 'broken link', url: `${B}/missing.mp4` },
   { name: 'Test\n360p', title: 'Good.Test.360p.mp4\n💾 4 MB', url: `${B}/good.mp4`, behaviorHints: { bingeGroup: 'kolnoa-test-good', filename: 'Good.Test.360p.mp4' } },
@@ -107,15 +118,21 @@ http.createServer((req, res) => {
     const slow = m[1] === 'slow';
     const [resource, type, id] = m[2].split('/').map(decodeURIComponent);
     if (resource === 'manifest') return json(res, manifest(slow));
-    if (resource === 'catalog') return json(res, { metas: type === 'movie' ? [movie(B), movie(B, 'ktm2', 'Subtitle check')] : [series(B)] });
-    if (resource === 'meta') return json(res, { meta: id === 'ktm1' ? movie(B) : id === 'ktm2' ? movie(B, 'ktm2', 'Subtitle check') : id === 'kts1' ? series(B) : null });
-    if (resource === 'stream') return json(res, { streams: streams(B, slow) });
+    if (resource === 'catalog') return json(res, { metas: type === 'movie' ? [movie(B), movie(B, 'ktm2', 'Subtitle check'), movie(B, 'ktm3', 'Languages')] : [series(B)] });
+    if (resource === 'meta') return json(res, { meta: id === 'ktm1' ? movie(B) : id === 'ktm2' ? movie(B, 'ktm2', 'Subtitle check') : id === 'ktm3' ? movie(B, 'ktm3', 'Languages') : id === 'kts1' ? series(B) : null });
+    if (resource === 'stream') return json(res, { streams: streams(B, slow, id) });
+    if (resource === 'subtitles' && id === 'ktm3') return json(res, { subtitles: [{ id: 'kt-en', url: `${B}/subs/en.srt`, lang: 'eng' }, { id: 'kt-he', url: `${B}/subs/he.srt`, lang: 'Hebrew' }] });
     if (resource === 'subtitles') return json(res, { subtitles: [{ id: 'kt-he', url: `${B}/subs/${id === 'ktm2' ? 'he-rtl' : 'he'}.srt`, lang: 'heb' }] });
     res.statusCode = 404; res.end();
   } else if (u.pathname === '/subs/he.srt' || u.pathname === '/subs/he-rtl.srt') {
     res.setHeader('Content-Type', 'application/x-subrip');
     // Test Movie: windows-1255 (old Israeli files); Subtitle check: UTF-8, like OpenSubtitles serves them.
     res.end(u.pathname.endsWith('rtl.srt') ? Buffer.from(SRT_RTL, 'utf8') : cp1255(SRT));
+  } else if (u.pathname === '/subs/en.srt') {
+    res.setHeader('Content-Type', 'application/x-subrip');
+    res.end(ENG_SRT);
+  } else if (u.pathname === '/multi.mp4') {
+    sendFile(req, res, path.join(DIR, 'multi.mp4'), 'video/mp4');
   } else if (u.pathname === '/hang.mp4') {
     console.log('hang requested'); // never answers
   } else if (u.pathname === '/good.mp4') {

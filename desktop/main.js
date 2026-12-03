@@ -12,6 +12,8 @@ const APP = path.join(HERE, '..');
 const ICON = path.join(HERE, 'icon.png');
 
 if (!app.requestSingleInstanceLock()) app.quit();
+// video.audioTracks: the player switches a file's audio language in place instead of reloading it.
+app.commandLine.appendSwitch('enable-blink-features', 'AudioVideoTracks');
 
 // Free = nothing answers on it (a dev server on 0.0.0.0 doesn't stop a 127.0.0.1 bind on Windows, so probe by connecting).
 const freePort = (p) => new Promise((res) => {

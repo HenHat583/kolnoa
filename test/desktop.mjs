@@ -31,7 +31,7 @@ if (electron) {
 } else {
   const e = await engine('desktop');
   base = e.base;
-  const browser = await chromium.launch({ executablePath: CHROME, headless: !args.has('--headed'), args: ['--autoplay-policy=no-user-gesture-required'] });
+  const browser = await chromium.launch({ executablePath: CHROME, headless: !args.has('--headed'), args: ['--autoplay-policy=no-user-gesture-required', '--enable-blink-features=AudioVideoTracks'] /* like the Electron app */ });
   page = await browser.newPage({ viewport: { width: 1400, height: 850 } });
   close = () => browser.close();
   console.log(`engine → ${base}`);
@@ -114,6 +114,64 @@ await r.step('movie: progress saved to continue watching', async () => {
   const it = st.profileData?.library?.ktm1;
   assert(it?.state?.timeOffset > 30, `library state: ${JSON.stringify(it?.state)}`);
   return `timeOffset ${Math.round(it.state.timeOffset)} s`;
+});
+
+// ---- Languages (ktm3): embedded English subtitle flagged default, addon English first, Hebrew tagged 'Hebrew'; two audio tracks.
+// A switch must happen in place: same source, no 'waiting' / reload events, the clock keeps running.
+const watch = () => page.evaluate(() => {
+  const v = document.querySelector('.player video');
+  const w = (window.__w = { ev: [], t: [], src: v.currentSrc });
+  for (const k of ['waiting', 'emptied', 'loadstart', 'seeking']) v.addEventListener(k, () => w.ev.push(k));
+  w.iv = setInterval(() => w.t.push([performance.now(), v.currentTime]), 200);
+});
+const watched = () => page.evaluate(() => {
+  const w = window.__w, v = document.querySelector('.player video');
+  clearInterval(w.iv);
+  let back = 0;
+  for (let i = 1; i < w.t.length; i++) back = Math.max(back, w.t[i - 1][1] - w.t[i][1]);
+  const wall = (w.t.at(-1)[0] - w.t[0][0]) / 1000, moved = w.t.at(-1)[1] - w.t[0][1];
+  return { ev: w.ev, sameSrc: v.currentSrc === w.src, back, wall: +wall.toFixed(1), moved: +moved.toFixed(1) };
+});
+const inPlace = (x, what) => {
+  assert(x.sameSrc, `${what} reloaded the media`);
+  assert(!x.ev.length, `${what} fired ${x.ev.join(', ')}`);
+  assert(x.back < 0.3 && x.moved > x.wall * 0.8, `${what}: clock ${x.moved} s in ${x.wall} s (jumped back ${x.back} s)`);
+  return `clock ${x.moved} s in ${x.wall} s, no reload / waiting`;
+};
+const menuPick = async (button, ...items) => {
+  await page.mouse.move(700, 400); await sleep(300);
+  await page.getByRole('button', { name: button }).click();
+  for (const it of items) { await page.locator('.menu .item', { hasText: it }).first().click(); await sleep(300); }
+};
+
+await r.step('languages: Hebrew (tagged "Hebrew") chosen over the default-flagged English', async () => {
+  await page.goto(base + '/#/player?type=movie&id=ktm3');
+  assert(await advancing('.player video', 40_000), 'Languages did not play');
+  const txt = await waitFor(async () => { const t = await page.locator('.subtitles').innerText().catch(() => ''); return t.trim() && t; }, 20_000);
+  await shot('05a-languages-hebrew');
+  assert(/שלום/.test(txt || '') && !/English/.test(txt), `subtitles on screen: ${JSON.stringify(txt)}`);
+  return txt.replace(/\n/g, ' / ');
+});
+
+await r.step('languages: switching subtitles keeps playing in place', async () => {
+  await watch();
+  await menuPick('Subtitles', /^English/, 'Kolnoa Test');
+  await page.keyboard.press('Escape');
+  const txt = await waitFor(async () => { const t = await page.locator('.subtitles').innerText().catch(() => ''); return /English test subtitle/.test(t) && t; }, 12_000);
+  await sleep(3000);
+  const x = await watched();
+  assert(txt, 'English subtitles never showed');
+  return inPlace(x, 'subtitle switch');
+});
+
+await r.step('languages: switching audio keeps playing in place', async () => {
+  await watch();
+  await menuPick('Audio track', 'Hebrew');
+  await sleep(4000);
+  const x = await watched();
+  const on = await page.evaluate(() => { const a = document.querySelector('.player video').audioTracks; return a ? [...a].map((t) => t.enabled) : null; });
+  assert(on?.[1] && !on[0], `audio tracks enabled: ${JSON.stringify(on)}`);
+  return inPlace(x, 'audio switch');
 });
 
 await r.step('series: episode ends → next episode starts', async () => {

@@ -315,6 +315,76 @@ await r.step('movie: Hebrew punctuation, file typed right to left (Subtitle chec
   return 'pictures 08s-typed-rtl-*: same layout as the reversed file';
 });
 
+// ---- Languages (ktm3): embedded English flagged default, addon Hebrew tagged "Hebrew", two audio tracks.
+// The player logs to logcat (tag KolnoaPlayer): state=2 is buffering, "discontinuity" a seek / reload.
+const plog = () => sh('logcat -d -s KolnoaPlayer:I').split('\n').filter((l) => l.includes('KolnoaPlayer'));
+async function pickIn(button, item) {
+  if (TV) { await key('DPAD_DOWN'); await focus(new RegExp(button), 'DPAD_RIGHT', 10); await key('DPAD_CENTER'); await sleep(800); await focus(item, 'DPAD_DOWN', 12); await key('DPAD_CENTER'); }
+  else { await key('MEDIA_PAUSE'); await showControls(new RegExp(button)); await tap(new RegExp(button)); await sleep(800); await tap(item); await key('MEDIA_PLAY'); } // paused, uiautomator can read the screen
+}
+// Logcat time "12-03 20:20:08.245" → ms of the day.
+const at = (l) => { const m = / (\d\d):(\d\d):(\d\d)\.(\d{3}) /.exec(l); return m ? ((+m[1] * 60 + +m[2]) * 60 + +m[3]) * 1000 + +m[4] : 0; };
+const switched = async (what, since, ok) => {
+  const got = await waitFor(async () => plog().slice(since).find(ok), 10_000, 700);
+  await sleep(4000);
+  const after = plog().slice(since);
+  assert(got, `${what}: the player never reported the new track (${after.join(' / ')})`);
+  const jumps = after.filter((l) => /discontinuity| state=1 /.test(l));
+  assert(!jumps.length, `${what} reloaded or jumped: ${jumps.join(' / ')}`);
+  // Media3 re-enables the renderer of a newly chosen track: a stall of a few frames shows as state=2. Same position, no reload.
+  let stall = 0;
+  after.forEach((l, i) => { if (/ state=2 /.test(l)) { const end = after.slice(i + 1).find((x) => / state=3 /.test(x)); stall = Math.max(stall, end ? at(end) - at(l) : 99_999); } });
+  assert(stall < 1000, `${what} buffered for ${stall} ms: ${after.join(' / ')}`);
+  return `${what}: no reload, no seek${stall ? `, renderer re-enabled in ${stall} ms` : ', no buffering'}`;
+};
+
+await r.step('languages: Hebrew addon subtitles start over the default-flagged English', async () => {
+  sh('logcat -c');
+  if (TV) {
+    await key('DPAD_LEFT', 'DPAD_LEFT'); await focus(/^Home$/, 'DPAD_UP'); await key('DPAD_CENTER'); await waitText(/Test movies/, 15_000);
+    for (let i = 0, last = '', prev = ''; i < 12; i++) {
+      const l = focusedLabel() || '';
+      if (/Languages/.test(l)) break;
+      prev = prev === 'DPAD_RIGHT' && l === last ? 'DPAD_DOWN' : 'DPAD_RIGHT';
+      await key(prev); last = l;
+    }
+    assert(/Languages/.test(focusedLabel() || ''), 'could not reach the Languages poster');
+    await key('DPAD_CENTER');
+  } else {
+    await tap(/^Home$/);
+    const { w, h } = frame();
+    sh(`input swipe ${w >> 1} ${Math.round(h * 0.8)} ${w >> 1} ${Math.round(h * 0.35)} 400`); await sleep(1200);
+    if (!find(/Languages/)) { sh(`input swipe ${Math.round(w * 0.8)} ${Math.round(h * 0.5)} ${Math.round(w * 0.2)} ${Math.round(h * 0.5)} 400`); await sleep(1000); }
+    await tap(/Languages/);
+  }
+  assert(await waitText(/^Play$|Play$/, 20_000), 'detail page has no Play');
+  if (TV) await key('DPAD_CENTER'); else await tap(/^Play$/);
+  assert(await playing(60_000), 'Languages never played');
+  const ext = await waitFor(async () => plog().find((l) => /external subtitles lang=Hebrew/.test(l)), 20_000, 1000);
+  await sleep(2500);
+  shot('10-languages-hebrew');
+  const english = plog().filter((l) => /tracks text=\[[^\]]*\ben/.test(l));
+  assert(ext, `Hebrew addon subtitles never chosen: ${plog().join(' / ')}`);
+  assert(!english.length, `English was on screen: ${english.join(' / ')}`);
+  return 'Hebrew chosen, the embedded English never selected (picture 10 should show Hebrew)';
+});
+
+await r.step('languages: switching subtitles to the embedded English keeps playing in place', async () => {
+  const n = plog().length;
+  await pickIn('Subtitles', /^English/);
+  const out = await switched('subtitle switch', n, (l) => /tracks text=\[en/.test(l));
+  shot('11-languages-english'); await sleep(2500); shot('11-languages-english-b'); // cues last 4 s of every 5: one of the two shows a line
+  return out;
+});
+
+await r.step('languages: switching audio keeps playing in place', async () => {
+  const n = plog().length;
+  try {
+    await pickIn('Audio', /^Hebrew/);
+    return await switched('audio switch', n, (l) => /audio=\[he/.test(l));
+  } finally { await key('BACK'); await sleep(600); await key('BACK'); await sleep(1500); }
+});
+
 await r.step('recording on the device (no ffmpeg)', async () => {
   const chs = await call('GET', '/api/iptv/channels');
   const now = Date.now();

@@ -5,7 +5,6 @@ import android.content.Context
 import android.content.pm.ActivityInfo
 import android.graphics.Color as AColor
 import android.graphics.Typeface
-import android.net.Uri
 import android.view.ViewGroup
 import androidx.annotation.OptIn
 import androidx.compose.foundation.background
@@ -41,7 +40,12 @@ import androidx.compose.ui.window.Dialog
 import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.WindowInsetsControllerCompat
+import android.util.Log
 import androidx.media3.common.C
+import androidx.media3.common.Player
+import androidx.media3.common.text.Cue
+import com.kolnoa.app.data.Store
+import com.kolnoa.app.data.str
 import androidx.media3.common.MediaItem
 import androidx.media3.common.MimeTypes
 import androidx.media3.common.TrackSelectionOverride
@@ -66,21 +70,30 @@ import java.util.Locale
 
 @OptIn(UnstableApi::class)
 object Players {
+    /** Every player starts with the profile's languages. Text: the default language only, and a track flagged "default"
+     *  in the file (often English) is not picked for that flag alone — the fallback language and addon files are the
+     *  screen's call once it knows what exists. Media3 matches 'heb' / 'he' / 'iw' alike (it normalises both sides).
+     *  Switching later is a track-selection override, never a reload. */
     fun create(ctx: Context): ExoPlayer = ExoPlayer.Builder(ctx)
         // Generous buffers: IPTV and debrid links stall less with more read-ahead.
         .setLoadControl(DefaultLoadControl.Builder().setBufferDurationsMs(20_000, 120_000, 2_500, 5_000).build())
-        .build()
+        .build().apply {
+            val st = Store.s.settings
+            trackSelectionParameters = trackSelectionParameters.buildUpon()
+                .setPreferredTextLanguages(*listOfNotNull(st.str("subtitlesLanguage")?.takeIf { it.isNotBlank() }).toTypedArray())
+                .setIgnoredTextSelectionFlags(C.SELECTION_FLAG_DEFAULT)
+                .apply { st.str("audioLanguage")?.takeIf { it.isNotBlank() }?.let { setPreferredAudioLanguage(it) } }
+                .build()
+            addListener(PlayerLog(this))
+        }
 
-    fun source(ctx: Context, url: String, headers: Map<String, String>, subs: List<MediaItem.SubtitleConfiguration> = emptyList()): MediaSource {
+    fun source(ctx: Context, url: String, headers: Map<String, String>): MediaSource {
         val http = OkHttpDataSource.Factory(Http.client).setDefaultRequestProperties(headers)
-        val item = MediaItem.Builder().setUri(url).setSubtitleConfigurations(subs)
+        val item = MediaItem.Builder().setUri(url)
             .apply { if (Regex("\\.m3u8($|\\?)").containsMatchIn(url)) setMimeType(MimeTypes.APPLICATION_M3U8) }
             .build()
         return DefaultMediaSourceFactory(DefaultDataSource.Factory(ctx, http)).createMediaSource(item)
     }
-
-    fun subtitle(url: String, lang: String?, label: String) = MediaItem.SubtitleConfiguration.Builder(Uri.parse(url))
-        .setMimeType(MimeTypes.APPLICATION_SUBRIP).setLanguage(lang).setLabel(label).setSelectionFlags(C.SELECTION_FLAG_DEFAULT).build()
 }
 
 /** ExoPlayer's surface + subtitle renderer; controls are drawn in Compose on top. */
@@ -97,8 +110,7 @@ fun VideoSurface(player: ExoPlayer, modifier: Modifier = Modifier, subtitleScale
                 setBackgroundColor(AColor.BLACK)
                 resizeMode = AspectRatioFrameLayout.RESIZE_MODE_FIT
                 keepScreenOn = true
-                subtitleView?.setStyle(CaptionStyleCompat(AColor.WHITE, AColor.TRANSPARENT, AColor.TRANSPARENT, CaptionStyleCompat.EDGE_TYPE_OUTLINE, AColor.BLACK, Typeface.DEFAULT_BOLD))
-                subtitleView?.setFractionalTextSize(0.0533f * subtitleScale)
+                subtitleView?.let { styleSubtitles(it, subtitleScale) }
                 this.player = player
             }
         },
@@ -106,6 +118,51 @@ fun VideoSurface(player: ExoPlayer, modifier: Modifier = Modifier, subtitleScale
         update = { it.player = player; it.resizeMode = resize; it.subtitleView?.setBottomPaddingFraction(if (raised) 0.24f else SubtitleView.DEFAULT_BOTTOM_PADDING_FRACTION) },
         modifier = modifier,
     )
+}
+
+@OptIn(UnstableApi::class)
+private fun styleSubtitles(v: SubtitleView, scale: Float) {
+    v.setStyle(CaptionStyleCompat(AColor.WHITE, AColor.TRANSPARENT, AColor.TRANSPARENT, CaptionStyleCompat.EDGE_TYPE_OUTLINE, AColor.BLACK, Typeface.DEFAULT_BOLD))
+    v.setFractionalTextSize(0.0533f * scale)
+}
+
+data class SubCue(val start: Long, val end: Long, val text: CharSequence)
+
+/** An addon's subtitle file, drawn over the video exactly like the player's own (same view, same style) but fed from
+ *  the engine's cues: choosing or changing it never touches the media, so there is no reload and no buffering. */
+@OptIn(UnstableApi::class)
+@Composable
+fun ExtSubtitles(player: ExoPlayer, cues: List<SubCue>, subtitleScale: Float, raised: Boolean, modifier: Modifier = Modifier) {
+    var shown by remember { mutableStateOf<SubCue?>(null) }
+    LaunchedEffect(cues) {
+        shown = null
+        if (cues.isEmpty()) return@LaunchedEffect
+        while (true) {
+            val t = player.currentPosition
+            if (shown?.let { t in it.start until it.end } != true) shown = cues.firstOrNull { t in it.start until it.end }
+            kotlinx.coroutines.delay(100)
+        }
+    }
+    AndroidView(
+        factory = { ctx -> SubtitleView(ctx).also { styleSubtitles(it, subtitleScale) } },
+        update = { v ->
+            v.setBottomPaddingFraction(if (raised) 0.24f else SubtitleView.DEFAULT_BOTTOM_PADDING_FRACTION)
+            v.setCues(shown?.let { listOf(Cue.Builder().setText(it.text).build()) } ?: emptyList())
+        },
+        modifier = modifier,
+    )
+}
+
+/** Player events in logcat (tag KolnoaPlayer): the E2E suite reads them to prove a track switch didn't reload or buffer. */
+@OptIn(UnstableApi::class)
+class PlayerLog(private val p: ExoPlayer) : Player.Listener {
+    override fun onPlaybackStateChanged(state: Int) { Log.i(TAG, "state=$state pos=${p.currentPosition}") }
+    override fun onPositionDiscontinuity(old: Player.PositionInfo, new: Player.PositionInfo, reason: Int) { Log.i(TAG, "discontinuity reason=$reason ${old.positionMs}->${new.positionMs}") }
+    override fun onTracksChanged(tracks: Tracks) {
+        fun sel(type: Int) = tracks.groups.filter { it.type == type }.flatMap { g -> (0 until g.length).filter { g.isTrackSelected(it) }.map { g.getTrackFormat(it).language ?: "und" } }
+        Log.i(TAG, "tracks text=${sel(C.TRACK_TYPE_TEXT)} audio=${sel(C.TRACK_TYPE_AUDIO)} pos=${p.currentPosition}")
+    }
+    companion object { const val TAG = "KolnoaPlayer" }
 }
 
 /** Full screen while a player is open: system bars hidden, phones turn to landscape. */
@@ -185,13 +242,16 @@ fun BoxScope.SwipeLevelBar(state: SwipeLevel) {
 private val B2T = mapOf("ger" to "deu", "fre" to "fra", "chi" to "zho", "cze" to "ces", "dut" to "nld", "gre" to "ell", "per" to "fas", "rum" to "ron",
     "alb" to "sqi", "arm" to "hye", "baq" to "eus", "bur" to "mya", "geo" to "kat", "ice" to "isl", "mac" to "mkd", "may" to "msa", "slo" to "slk",
     "wel" to "cym", "pob" to "pt", "scc" to "srp", "scr" to "hrv", "iw" to "he")
+/** One key per language for any spelling: 'he', 'heb', 'iw', 'he-IL', 'Hebrew' → "hebrew" (a full name isn't a code,
+ *  so Locale passes it through and it meets the code's own display name). */
+fun langKey(code: String?): String? = code?.takeIf { it.isNotBlank() && it != "und" }?.let { langName(it.split('-', '_')[0]).lowercase() }
 fun langName(code: String?): String {
     if (code.isNullOrBlank() || code == "und") return "Unknown"
     val c = code.lowercase()
     val n = Locale(B2T[c] ?: c).getDisplayLanguage(Locale.ENGLISH)
     return n.ifBlank { code }
 }
-fun sameLang(a: String?, b: String?) = !a.isNullOrBlank() && !b.isNullOrBlank() && langName(a) == langName(b)
+fun sameLang(a: String?, b: String?) = langKey(a)?.let { it == langKey(b) } ?: false
 
 data class TrackChoice(val label: String, val detail: String, val selected: Boolean, val apply: () -> Unit)
 
