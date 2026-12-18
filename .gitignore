@@ -7,3 +7,8 @@ build/
 test/.cache/
 test/.out/
 test/.run/
+# signing keys: never commit
+*.jks
+*.keystore
+keystore.properties
+.claude/settings.local.json

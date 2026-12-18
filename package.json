@@ -37,6 +37,8 @@
   },
   "main": "desktop/main.js",
   "description": "Kolnoa media center",
+  "license": "MIT",
+  "repository": "github:HenHat583/kolnoa",
   "author": "Hen",
   "build": {
     "appId": "com.kolnoa.app",

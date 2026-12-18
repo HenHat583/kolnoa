@@ -1,14 +1,51 @@
-# Kolnoa
+<h1 align="center">Kolnoa</h1>
 
-A Stremio-style media center with IPTV, recording and live-TV time-shift. It speaks the Stremio addon protocol, so any Stremio addon works.
+<p align="center">
+  A Stremio-style media center with IPTV, recording and live-TV time-shift — on Windows, Android TV and Android phones.
+</p>
 
-It ships as three apps that share one codebase:
+<p align="center">
+  <a href="https://github.com/HenHat583/kolnoa/releases/latest"><img alt="Latest release" src="https://img.shields.io/github/v/release/HenHat583/kolnoa?color=8b5cf6"></a>
+  <a href="https://github.com/HenHat583/kolnoa/actions/workflows/test.yml"><img alt="Tests" src="https://img.shields.io/github/actions/workflow/status/HenHat583/kolnoa/test.yml?branch=master&label=tests"></a>
+  <a href="LICENSE"><img alt="License: MIT" src="https://img.shields.io/badge/license-MIT-blue"></a>
+  <img alt="Platforms" src="https://img.shields.io/badge/platforms-Windows%20%7C%20Android%20TV%20%7C%20Android-lightgrey">
+</p>
 
-| App | Where | How it plays video |
+<p align="center">
+  <img src="docs/screenshots/tv-guide.png" width="49%" alt="Android TV: programme guide with catch-up and recording">
+  <img src="docs/screenshots/desktop-player.png" width="49%" alt="Windows: player with Hebrew subtitles">
+</p>
+<p align="center">
+  <img src="docs/screenshots/tv-profiles.png" width="49%" alt="Android TV: who's watching">
+  <img src="docs/screenshots/phone-home.png" width="22%" alt="Android phone: home">
+</p>
+<p align="center"><sub>Screenshots use the built-in test provider and test pattern video (see <a href="#testing">Testing</a>).</sub></p>
+
+Kolnoa speaks the Stremio addon protocol, so any Stremio addon works.
+
+## Download
+
+Get the latest build from **[Releases](https://github.com/HenHat583/kolnoa/releases/latest)**.
+
+| App | File | For |
 |---|---|---|
-| **Windows** (`release/Kolnoa-Setup-*.exe`, or the portable exe) | PC | Embedded engine + Chromium; ffmpeg remuxes or transcodes what the browser can't decode (NVENC when available) |
-| **Android TV** (`release/Kolnoa-TV-*.apk`) | TV boxes, Google TV | Native Kotlin / Jetpack Compose app, on-device engine, Media3 (ExoPlayer); remote-first UI |
-| **Android phone/tablet** (`release/Kolnoa-Mobile-*.apk`) | Touch devices | Same native app, touch-first layout (bottom bar, double-tap to skip) |
+| **Windows** | `Kolnoa-Setup-<version>.exe` (installer) or `Kolnoa-Portable-<version>.exe` | Windows 10 / 11, 64-bit |
+| **Android TV** | `Kolnoa-TV-<version>.apk` (`-armeabi-v7a` for older 32-bit boxes) | TV boxes, Google TV |
+| **Android phone/tablet** | `Kolnoa-Mobile-<version>.apk` | Touch devices |
+
+- **Windows**: the installers aren't code-signed, so SmartScreen may say *Windows protected your PC*. Choose *More info → Run anyway*.
+- **Android**: allow *Install unknown apps* for the app you open the APK from. On a TV, copy the APK with a file manager or *Downloader*, or `adb install Kolnoa-TV-<version>.apk`.
+- Updates install over the previous version, as long as it came from these releases (same signing key).
+
+## What it is
+
+One codebase, three apps:
+
+| App | How it plays video |
+|---|---|
+| **Windows** | Embedded engine + Chromium; ffmpeg remuxes or transcodes what the browser can't decode (NVENC when available) |
+| **Android TV** | Native Kotlin / Jetpack Compose app, on-device engine, Media3 (ExoPlayer); remote-first UI |
+| **Android phone/tablet** | Same native app, touch-first layout (bottom bar, double-tap to skip) |
 
 Each app keeps its own data: profiles, playlists and recordings live on the device. Signing in to the same Stremio account keeps addons in sync between them.
 
@@ -35,7 +72,7 @@ npm run dev               # engine + Vite HMR on http://localhost:8787
 npm run app               # Electron window on the current build
 ```
 
-Android builds need JDK 21, the Android SDK (platform 36, build-tools 36, NDK 28.2, CMake 3.22) and `android-native/local.properties` with `sdk.dir`; `tools/setup-android-sdk.ps1` installs the SDK. `node tools/build-engine.mjs` bundles the engine for Android (run it after changing `server/`). Release APKs are signed with `android-native/keystore/kolnoa.jks` (a copy of `android/keystore/kolnoa.jks`). Keep that key: updates only install over a build signed with the same key. `./gradlew -PwithX86 …` adds x86_64 for emulator test builds.
+Android builds need JDK 21, the Android SDK (platform 36, build-tools 36, NDK 28.2, CMake 3.22) and `android-native/local.properties` with `sdk.dir`; `tools/setup-android-sdk.ps1` installs the SDK. `node tools/build-engine.mjs` bundles the engine for Android (run it after changing `server/`). Release APKs are signed with `android-native/keystore/kolnoa.jks` + `keystore.properties` (a copy of `android/keystore/`). Those files are not in the repo; without them the build falls back to the debug key. Keep the key safe: updates only install over a build signed with the same key. `./gradlew -PwithX86 …` adds x86_64 for emulator test builds.
 
 ## Features
 
@@ -100,6 +137,12 @@ Android builds need JDK 21, the Android SDK (platform 36, build-tools 36, NDK 28
 - Results: `test/.out/<suite>.json` and screenshots in `test/.out/<suite>/`.
 
 The `kolnoa-tester` agent (`.claude/agents/kolnoa-tester.md`) runs all of it in Claude Code, reviews the screenshots for layout and focus problems, and reports failures with the likely cause.
+
+## Legal
+
+Kolnoa is a player. It ships with no channels, playlists, addons or media, and doesn't host or provide any: you bring your own IPTV subscription and the addons you choose to install. Use it only with content you have the right to watch. Kolnoa is an independent project, not affiliated with or endorsed by Stremio.
+
+Licensed under the [MIT License](LICENSE).
 
 ## Not included
 
