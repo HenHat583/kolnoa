@@ -1,7 +1,7 @@
 node_modules
-dist
-data
-release
+/dist
+/data
+/release
 build-out/
 build/
 test/.cache/
