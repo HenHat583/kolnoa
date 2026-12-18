@@ -15,11 +15,17 @@ if (!app.requestSingleInstanceLock()) app.quit();
 // video.audioTracks: the player switches a file's audio language in place instead of reloading it.
 app.commandLine.appendSwitch('enable-blink-features', 'AudioVideoTracks');
 
-// Free = nothing answers on it (a dev server on 0.0.0.0 doesn't stop a 127.0.0.1 bind on Windows, so probe by connecting).
+// Free = nothing answers on it (a dev server on 0.0.0.0 doesn't stop a 127.0.0.1 bind on Windows, so probe by connecting)
+// and we may bind it (Windows reserves whole port ranges for Hyper-V / WSL / Docker: nothing answers there, but listen fails with EACCES).
 const freePort = (p) => new Promise((res) => {
   const c = net.connect(p, '127.0.0.1');
-  c.once('connect', () => { c.destroy(); res(false); }).once('error', () => res(true));
+  c.once('connect', () => { c.destroy(); res(false); }).once('error', () => {
+    const s = net.createServer().once('error', () => res(false));
+    s.listen(p, '127.0.0.1', () => s.close(() => res(true)));
+  });
 });
+// The UI's saved state (chosen profile, caches) belongs to its origin, so a port we had to fall back to is reused next time.
+const PORT_FILE = () => path.join(app.getPath('userData'), 'port');
 
 async function startEngine() {
   const data = path.join(app.getPath('userData'), 'data');
@@ -42,9 +48,13 @@ async function startEngine() {
     process.env.KOLNOA_FFMPEG = unpacked(ffmpeg);
     process.env.KOLNOA_FFPROBE = unpacked(ffprobe.path);
   }
-  for (const p of [8787, 8788, 8789, 0]) if (p === 0 || (await freePort(p))) { process.env.PORT = String(p); break; }
+  let saved = 0;
+  try { saved = +fs.readFileSync(PORT_FILE(), 'utf8') || 0; } catch {}
+  for (const p of [8787, 8788, 8789, saved, 0]) if (p === 0 || (await freePort(p))) { process.env.PORT = String(p); break; }
   const engine = await import(pathToFileURL(path.join(APP, 'server', 'index.js')).href);
-  return engine.ready;
+  const port = await engine.ready;
+  try { fs.writeFileSync(PORT_FILE(), String(port)); } catch {}
+  return port;
 }
 
 let win, tray, port, quitting = false;

@@ -121,15 +121,17 @@ private fun UpdateSection() {
             is Updater.S.Installing -> Text("Installing… confirm in the system dialog if it asks.", color = K.muted, fontSize = 13.sp)
             else -> {}
         }
-        Row(horizontalArrangement = Arrangement.spacedBy(10.dp), verticalAlignment = Alignment.CenterVertically) {
-            when (s) {
-                is Updater.S.Available -> KButton("Download", { Updater.download() }, icon = Icons.Filled.Download, primary = true)
-                is Updater.S.Ready -> KButton("Install", { Updater.install(ctx) }, icon = Icons.Filled.SystemUpdate, primary = true)
-                else -> {}
-            }
-            if (s !is Updater.S.Downloading && s !is Updater.S.Ready && s !is Updater.S.Installing)
-                KButton(if (s is Updater.S.Checking) "Checking…" else "Check now", { Updater.check() }, icon = Icons.Filled.Refresh, enabled = s !is Updater.S.Checking)
+        // One button whose job follows the state (never removed or disabled): on TV a focused button that goes away
+        // throws focus to the side menu, and the next OK press would leave Settings.
+        val (label, icon, act) = when (s) {
+            is Updater.S.Available -> Triple("Download", Icons.Filled.Download, { Updater.download() })
+            is Updater.S.Downloading -> Triple("Downloading…", Icons.Filled.Download, {})
+            is Updater.S.Ready -> Triple("Install", Icons.Filled.SystemUpdate, { Updater.install(ctx) })
+            is Updater.S.Installing -> Triple("Installing…", Icons.Filled.SystemUpdate, {})
+            is Updater.S.Checking -> Triple("Checking…", Icons.Filled.Refresh, {})
+            else -> Triple("Check now", Icons.Filled.Refresh, { Updater.check() })
         }
+        KButton(label, act, icon = icon, primary = s is Updater.S.Available || s is Updater.S.Ready)
         Row(verticalAlignment = Alignment.CenterVertically) {
             Text("Check for updates automatically", color = K.text, modifier = Modifier.weight(1f))
             Switch(auto, { Updater.setAuto(it) })
