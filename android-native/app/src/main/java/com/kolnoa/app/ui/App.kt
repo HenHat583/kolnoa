@@ -57,7 +57,11 @@ import androidx.navigation.compose.NavHost
 import androidx.navigation.compose.composable
 import androidx.navigation.compose.currentBackStackEntryAsState
 import androidx.navigation.compose.rememberNavController
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.material3.Badge
+import androidx.compose.material3.BadgedBox
 import com.kolnoa.app.data.Store
+import com.kolnoa.app.data.Updater
 import com.kolnoa.app.data.str
 import com.kolnoa.app.ui.screens.DetailScreen
 import com.kolnoa.app.ui.screens.DiscoverScreen
@@ -113,13 +117,15 @@ private fun AppNav() {
     val entry by nav.currentBackStackEntryAsState()
     val route = entry?.destination?.route?.substringBefore('?')?.substringBefore('/') ?: "home"
     val shell = TABS.any { it.route == route }
+    val upd by Updater.state.collectAsStateWithLifecycle()
+    val hasUpdate = upd is Updater.S.Available || upd is Updater.S.Downloading || upd is Updater.S.Ready
     val host = @Composable { m: Modifier -> Host(nav, m) }
     if (!shell) return host(Modifier.fillMaxSize())
     if (tv) {
         Box(Modifier.fillMaxSize()) {
             AmbientLight()
             host(Modifier.fillMaxSize().padding(start = RAIL))
-            SideNav(route) { go(nav, it) }
+            SideNav(route, hasUpdate) { go(nav, it) }
         }
     } else {
         AmbientLight()
@@ -131,7 +137,7 @@ private fun AppNav() {
                     TABS.filter { it.route != "library" }.forEach { t ->
                         NavigationBarItem(
                             selected = route == t.route, onClick = { go(nav, t.route) },
-                            icon = { Icon(t.icon, t.label) }, label = { Text(t.label, fontSize = 10.sp, maxLines = 1) },
+                            icon = { if (t.route == "settings" && hasUpdate) BadgedBox(badge = { Badge() }) { Icon(t.icon, t.label) } else Icon(t.icon, t.label) }, label = { Text(t.label, fontSize = 10.sp, maxLines = 1) },
                             colors = NavigationBarItemDefaults.colors(indicatorColor = Color.White.copy(alpha = 0.1f), selectedIconColor = K.text, unselectedIconColor = K.muted, selectedTextColor = K.text, unselectedTextColor = K.muted),
                         )
                     }
@@ -149,7 +155,7 @@ private fun go(nav: NavHostController, route: String) = nav.navigate(route) {
 
 /** TV: a slim icon rail that widens to show labels while the remote is in it, drawn over the content. */
 @Composable
-private fun SideNav(current: String, onGo: (String) -> Unit) {
+private fun SideNav(current: String, hasUpdate: Boolean, onGo: (String) -> Unit) {
     val st by Store.state.collectAsStateWithLifecycle()
     var open by remember { mutableStateOf(false) }
     val w by animateDpAsState(if (open) 220.dp else RAIL, spring(dampingRatio = 0.9f, stiffness = 600f), label = "rail")
@@ -180,6 +186,7 @@ private fun SideNav(current: String, onGo: (String) -> Unit) {
                     Icon(t.icon, null, tint = if (focused) K.bg else if (on) K.text else K.muted, modifier = Modifier.size(24.dp))
                     Text(t.label, color = if (focused) K.bg else if (on) K.text else K.muted, fontSize = 16.sp, maxLines = 1, softWrap = false,
                         fontWeight = if (on || focused) FontWeight.SemiBold else FontWeight.Normal)
+                    if (t.route == "settings" && hasUpdate) Box(Modifier.size(8.dp).clip(CircleShape).background(K.accent2))
                 }
             }
             Spacer(Modifier.height(18.dp))

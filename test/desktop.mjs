@@ -251,6 +251,25 @@ await r.step('settings page', async () => {
   await shot('09-settings');
 });
 
+// The web engine runs with a fake GitHub release (v99) and KOLNOA_INSTALLER=1; the packaged app talks to the real GitHub, so skip it there.
+if (!electron) await r.step('updates: check, download, verified, ready (installer is not run)', async () => {
+  await page.goto(base + '/#/settings');
+  await page.waitForSelector('h2:has-text("Updates")', { timeout: 10_000 });
+  await page.click('button:has-text("Check for updates")');
+  await page.waitForSelector('text=Version 99.0.0 is available', { timeout: 15_000 });
+  await shot('10-update-available');
+  assert(await page.locator('.nav-item .dot').count(), 'no update dot on the Settings nav item');
+  await page.click('button:has-text("Download and install")');
+  await page.waitForSelector('button:has-text("Restart and update")', { timeout: 30_000 });
+  await shot('11-update-ready');
+  const u = await call('GET', '/api/update');
+  assert(u.status === 'ready' && u.current === '0.0.1' && u.latest === '99.0.0', JSON.stringify(u));
+  // Installing needs the X-Kolnoa header: a plain cross-origin-style POST is refused.
+  const plain = await fetch(base + '/api/update/install', { method: 'POST' });
+  assert(plain.status === 403, `install without header answered ${plain.status}`);
+  return `v${u.latest} ready`;
+});
+
 await r.step('no uncaught page errors', async () => { assert(!errors.length, errors.slice(0, 5).join(' | ')); });
 await close();
 r.done();

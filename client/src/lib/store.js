@@ -30,8 +30,8 @@ export const useStore = (select) => useSyncExternalStore(
   () => select(state),
 );
 
-export const req = async (method, url, body) => {
-  const r = await fetch(url, { method, headers: { 'Content-Type': 'application/json' }, body: body && JSON.stringify(body) });
+export const req = async (method, url, body, headers) => {
+  const r = await fetch(url, { method, headers: { 'Content-Type': 'application/json', ...headers }, body: body && JSON.stringify(body) });
   const data = await r.json();
   if (!r.ok) throw new Error(data.error || `HTTP ${r.status}`);
   return data;
@@ -119,6 +119,15 @@ export const setAddonEnabled = (transportUrl, on) => {
 // ---- settings (per profile) + server settings
 export const saveSettings = (patch) => { set({ settings: { ...state.settings, ...patch } }); return req('PUT', P('settings'), patch); };
 export const saveServer = async (patch) => set({ server: { ...state.server, ...(await req('PUT', '/api/server', patch)) } });
+
+// ---- app updates (desktop engine; the Android app updates itself natively)
+const setUpdate = (update) => { set({ server: { ...state.server, update } }); return update; };
+export const checkUpdate = async () => setUpdate(await req('POST', '/api/update/check'));
+export const downloadUpdate = async () => setUpdate(await req('POST', '/api/update/download'));
+export const pollUpdate = async () => setUpdate(await req('GET', '/api/update'));
+export const installUpdate = () => req('POST', '/api/update/install', undefined, { 'X-Kolnoa': '1' }); // the header keeps other web pages from triggering it
+// The engine looks for updates by itself; pick up what it found.
+setInterval(() => state.loaded && pollUpdate().catch(() => {}), 10 * 60e3);
 
 // ---- live TV customisation (per profile)
 export const saveTv = (patch) => { set({ tv: { ...state.tv, ...patch } }); return req('PUT', P('tv'), patch).catch((e) => console.warn('tv save', e)); };

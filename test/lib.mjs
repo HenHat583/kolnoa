@@ -8,7 +8,8 @@ import { createRequire } from 'node:module';
 export const ROOT = path.resolve(import.meta.dirname, '..');
 export const OUT = path.join(ROOT, 'test', '.out');
 export const RUN = path.join(ROOT, 'test', '.run');
-export const PROVIDER = 'http://127.0.0.1:8901';
+// FAKE_PORT: Windows reserves whole port ranges on some machines (8885-8984 here), which makes 8901 fail with EACCES.
+export const PROVIDER = `http://127.0.0.1:${process.env.FAKE_PORT || 8901}`;
 fs.mkdirSync(OUT, { recursive: true });
 export const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 export const args = new Set(process.argv.slice(2));
@@ -44,7 +45,9 @@ export async function engine(name, { port = '0', dev = false } = {}) {
   fs.mkdirSync(data, { recursive: true });
   const req = createRequire(import.meta.url);
   const c = spawn(process.execPath, [path.join(ROOT, 'server', 'index.js'), ...(dev ? ['--dev'] : [])], {
-    env: { ...process.env, KOLNOA_DATA: data, PORT: String(port), HOST: '127.0.0.1', KOLNOA_FFMPEG: req('ffmpeg-static'), KOLNOA_FFPROBE: req('ffprobe-static').path },
+    env: { ...process.env, KOLNOA_DATA: data, PORT: String(port), HOST: '127.0.0.1', KOLNOA_FFMPEG: req('ffmpeg-static'), KOLNOA_FFPROBE: req('ffprobe-static').path,
+      // The in-app updater sees a fake GitHub release (v99) and an older build of itself; KOLNOA_INSTALLER lets it offer to install.
+      KOLNOA_UPDATE_API: `${PROVIDER}/gh/latest`, KOLNOA_VERSION: '0.0.1', KOLNOA_INSTALLER: '1' },
     stdio: ['ignore', 'pipe', 'pipe'],
   });
   children.push(c);
@@ -68,7 +71,7 @@ export const api = (base) => async (method, p, body) => {
  * The standard test world: one profile, the fake playlist, the fake addon as the only addon.
  * `host` is how the engine reaches the provider (10.0.2.2 from an emulator).
  */
-export async function seed(base, { host = '127.0.0.1:8901', addon = 'addon', profile = 'Tester' } = {}) {
+export async function seed(base, { host = PROVIDER.replace('http://', ''), addon = 'addon', profile = 'Tester' } = {}) {
   const call = api(base);
   let st = await call('GET', '/api/state');
   if (!st.profiles.some((p) => p.name === profile)) st = await call('POST', '/api/profiles', { name: profile });

@@ -12,6 +12,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { execFileSync } from 'node:child_process';
 import { createRequire } from 'node:module';
+import { createHash } from 'node:crypto';
 
 const PORT = +(process.env.FAKE_PORT || 8901), SEG = 2;
 const DIR = path.join(import.meta.dirname, '.cache', 'fake');
@@ -60,6 +61,7 @@ if (!fs.existsSync(path.join(DIR, 'multi.mp4'))) {
     '-movflags', '+faststart', path.join(DIR, 'multi.mp4'));
 }
 
+const GH_SETUP = Buffer.alloc(2_000_000, 'kolnoa fake installer ');
 const movie = (B, id = 'ktm1', name = 'Test Movie') => ({ id, type: 'movie', name, poster: `${B}/poster.png`, background: `${B}/bg.png`, description: 'A two-minute test pattern.', releaseInfo: '2026', runtime: '2 min', genres: ['Test'] });
 const series = (B) => ({
   id: 'kts1', type: 'series', name: 'Test Series', poster: `${B}/poster.png`, background: `${B}/bg.png`, description: 'Three short test episodes.', releaseInfo: '2026', genres: ['Test'],
@@ -131,6 +133,16 @@ http.createServer((req, res) => {
   } else if (u.pathname === '/subs/en.srt') {
     res.setHeader('Content-Type', 'application/x-subrip');
     res.end(ENG_SRT);
+  } else if (u.pathname === '/gh/latest') {
+    // A fake GitHub "latest release" for the in-app updater (the engine is started with KOLNOA_UPDATE_API pointing here).
+    json(res, { tag_name: 'v99.0.0', body: 'Fake release for the update test.', html_url: `${B}/gh/page`, assets: [
+      { name: 'Kolnoa-Setup-99.0.0.exe', size: GH_SETUP.length, browser_download_url: `${B}/gh/setup.exe` },
+      { name: 'SHA256SUMS.txt', size: 100, browser_download_url: `${B}/gh/SHA256SUMS.txt` },
+    ] });
+  } else if (u.pathname === '/gh/setup.exe') {
+    res.end(GH_SETUP);
+  } else if (u.pathname === '/gh/SHA256SUMS.txt') {
+    res.end(`${createHash('sha256').update(GH_SETUP).digest('hex')} *Kolnoa-Setup-99.0.0.exe\n`);
   } else if (u.pathname === '/multi.mp4') {
     sendFile(req, res, path.join(DIR, 'multi.mp4'), 'video/mp4');
   } else if (u.pathname === '/hang.mp4') {

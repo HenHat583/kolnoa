@@ -7,6 +7,7 @@ import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.compose.runtime.CompositionLocalProvider
 import com.kolnoa.app.data.Store
+import com.kolnoa.app.data.Updater
 import com.kolnoa.app.engine.Engine
 import com.kolnoa.app.ui.KolnoaTheme
 import com.kolnoa.app.ui.LocalTv
@@ -18,6 +19,7 @@ class KolnoaApp : Application() {
         super.onCreate()
         Engine.start(this)
         Store.init(this)
+        Updater.init(this)
         RecordingService.watch(this)
     }
 }

@@ -31,6 +31,9 @@ async function startEngine() {
   process.env.KOLNOA_DATA = data;
   process.env.KOLNOA_DIST = path.join(APP, 'dist');
   process.env.HOST = '127.0.0.1';
+  // The installed (NSIS) app can replace itself from the engine's updater; the portable exe and dev runs only link to the release.
+  if (app.isPackaged && process.platform === 'win32' && !process.env.PORTABLE_EXECUTABLE_FILE) process.env.KOLNOA_INSTALLER = '1';
+  globalThis.KOLNOA_QUIT = () => { quitting = true; app.quit(); };
   // Prefer an installed (usually newer) ffmpeg; fall back to the bundled one.
   if (spawnSync('ffmpeg', ['-version'], { windowsHide: true }).status !== 0) {
     const unpacked = (p) => p.replace(`app.asar${path.sep}`, `app.asar.unpacked${path.sep}`);

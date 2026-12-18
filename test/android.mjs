@@ -7,7 +7,7 @@ import { spawn, execFileSync } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { ROOT, args, arg, sleep, waitFor, provider, providerLog, seed, api, testerId, report, assert } from './lib.mjs';
+import { ROOT, PROVIDER, args, arg, sleep, waitFor, provider, providerLog, seed, api, testerId, report, assert } from './lib.mjs';
 
 const TV = !args.has('--phone');
 const FLAVOR = TV ? 'tv' : 'mobile';
@@ -130,7 +130,7 @@ const call = api(`http://127.0.0.1:${FWD}`);
 await r.step('engine starts on the device and accepts the test world', async () => {
   const t0 = Date.now();
   await launch();
-  const st = await seed(`http://127.0.0.1:${FWD}`, { host: '10.0.2.2:8901' });
+  const st = await seed(`http://127.0.0.1:${FWD}`, { host: `10.0.2.2:${new URL(PROVIDER).port}` });
   await call('PUT', `/api/p/${await testerId(call)}/settings`, { subtitlesLanguage: 'heb' });
   const ch = await waitFor(async () => (await call('GET', '/api/iptv/channels')).length, 30_000);
   assert(ch === 2, `channels: ${ch}`);

@@ -67,6 +67,7 @@ fun SettingsScreen() {
                 }
             }
         }
+        item { UpdateSection() }
         item { Account() }
         item { Playlists() }
         item {
@@ -91,6 +92,48 @@ fun SettingsScreen() {
             }
         }
         item { AddonsSection() }
+    }
+}
+
+/** Updates come from the project's GitHub releases; the APK is checked against the release's checksums before Android installs it. */
+@Composable
+private fun UpdateSection() {
+    val s by Updater.state.collectAsStateWithLifecycle()
+    val auto by Updater.auto.collectAsStateWithLifecycle()
+    val ctx = LocalContext.current
+    Section("Updates") {
+        Text("Kolnoa ${Updater.current}", color = K.muted)
+        val info = when (val x = s) { is Updater.S.Available -> x.i; is Updater.S.Downloading -> x.i; is Updater.S.Ready -> x.i; else -> null }
+        if (info != null) {
+            Text("Version ${info.version} is available" + if (info.size > 0) " · ${info.size / 1_048_576} MB" else "", color = K.text, fontWeight = FontWeight.Bold)
+            if (info.notes.isNotBlank()) Text(info.notes, color = K.muted, fontSize = 13.sp, maxLines = 8, overflow = TextOverflow.Ellipsis)
+        }
+        when (val x = s) {
+            is Updater.S.UpToDate -> Text("✓ You're on the latest version.", color = K.accent2, fontSize = 13.sp)
+            is Updater.S.Failed -> Text(x.msg, color = K.live, fontSize = 13.sp)
+            is Updater.S.Downloading -> {
+                LinearProgressIndicator(progress = { if (x.i.size > 0) (x.done.toFloat() / x.i.size).coerceIn(0f, 1f) else 0f }, Modifier.fillMaxWidth(), color = K.accent, trackColor = K.surface2)
+                Text("Downloading… ${if (x.i.size > 0) x.done * 100 / x.i.size else 0}%", color = K.muted, fontSize = 13.sp)
+            }
+            is Updater.S.Ready -> Text(
+                if (x.needsPermission) "Allow Kolnoa to install apps in the screen that opened, come back and press Install again." else "Downloaded and verified. Kolnoa closes while it updates; open it again afterwards.",
+                color = K.muted, fontSize = 13.sp)
+            is Updater.S.Installing -> Text("Installing… confirm in the system dialog if it asks.", color = K.muted, fontSize = 13.sp)
+            else -> {}
+        }
+        Row(horizontalArrangement = Arrangement.spacedBy(10.dp), verticalAlignment = Alignment.CenterVertically) {
+            when (s) {
+                is Updater.S.Available -> KButton("Download", { Updater.download() }, icon = Icons.Filled.Download, primary = true)
+                is Updater.S.Ready -> KButton("Install", { Updater.install(ctx) }, icon = Icons.Filled.SystemUpdate, primary = true)
+                else -> {}
+            }
+            if (s !is Updater.S.Downloading && s !is Updater.S.Ready && s !is Updater.S.Installing)
+                KButton(if (s is Updater.S.Checking) "Checking…" else "Check for updates", { Updater.check() }, icon = Icons.Filled.Refresh, enabled = s !is Updater.S.Checking)
+        }
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Text("Check for updates automatically", color = K.text, modifier = Modifier.weight(1f))
+            Switch(auto, { Updater.setAuto(it) })
+        }
     }
 }
 

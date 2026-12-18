@@ -63,12 +63,14 @@ const NAV = [
 export function NavBar() {
   const { parts } = useRoute();
   const cur = parts[0] || '';
+  const update = useStore((s) => ['available', 'downloading', 'ready'].includes(s.server.update?.status));
   return (
     <nav className="nav">
       <a className="logo" href="#/" aria-label="Kolnoa home"><span>K</span></a>
       {NAV.map(([path, icon, label]) => (
         <a key={label} href={'#/' + path} className={'nav-item' + (cur === path ? ' active' : '')}>
           <Icon name={icon} /><span>{label}</span>
+          {update && label === 'Settings' && <i className="dot" title="Update available" />}
         </a>
       ))}
       <ProfileButton />

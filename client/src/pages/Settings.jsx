@@ -2,7 +2,7 @@ import { useEffect, useState } from 'react';
 import { Icon, Select, Spinner, useSettings } from '../components.jsx';
 import {
   saveSettings, saveServer, useStore, currentProfile, accountLinkCreate, accountLinkPoll, accountLogout, accountSync, importStremioLibrary,
-  addSource, updateSource, removeSource, refreshSource,
+  addSource, updateSource, removeSource, refreshSource, checkUpdate, downloadUpdate, pollUpdate, installUpdate,
 } from '../lib/store.js';
 import { LANGS, langName } from '../lib/util.js';
 import { Avatar } from './Profiles.jsx';
@@ -56,6 +56,7 @@ export default function Settings() {
           <div dir="auto">שלום, זו דוגמה לכתובית.</div><div>This is a subtitle preview.</div>
         </div>
       </section>
+      <Updates />
       <section>
         <h2>Streaming server <small className="muted">(all profiles)</small></h2>
         {server.ffmpeg && <Select label="Transcoding encoder" value={server.encoder || 'auto'} options={[{ value: 'auto', label: 'Auto (GPU if available)' }, { value: 'nvenc', label: 'NVIDIA NVENC' }, { value: 'libx264', label: 'CPU (x264)' }]} onChange={(v) => saveServer({ encoder: v })} />}
@@ -66,6 +67,47 @@ export default function Settings() {
         </p>
       </section>
     </div>
+  );
+}
+
+function Updates() {
+  const u = useStore((x) => x.server.update);
+  const auto = useStore((x) => x.server.autoUpdate !== false);
+  const [st, run] = useAction();
+  const status = u?.status;
+  useEffect(() => {
+    if (status !== 'downloading') return;
+    const t = setInterval(() => pollUpdate().catch(() => {}), 700);
+    return () => clearInterval(t);
+  }, [status]);
+  if (!u) return null; // the Android app has its own updater
+  const install = async () => {
+    const busy = await fetch('/api/recordings').then((r) => r.json()).then((l) => l.filter((x) => ['scheduled', 'recording'].includes(x.status)).length).catch(() => 0);
+    if (busy && !confirm(`${busy} recording${busy > 1 ? 's are' : ' is'} scheduled or running. Updating closes Kolnoa and cancels ${busy > 1 ? 'them' : 'it'}. Update anyway?`)) return;
+    run(async () => { await installUpdate(); return 'Updating… Kolnoa closes and opens again by itself.'; });
+  };
+  const pct = u.size ? Math.min(100, Math.round(((u.done || 0) / u.size) * 100)) : 0;
+  return (
+    <section>
+      <h2>Updates <small className="muted">Kolnoa {u.current}</small></h2>
+      {status === 'uptodate' && <p className="ok small">You're on the latest version.</p>}
+      {status === 'error' && <p className="error small">{u.error}</p>}
+      {['available', 'downloading', 'ready'].includes(status) && <>
+        <p><b>Version {u.latest}</b> is available{u.size ? <span className="muted small"> · {(u.size / 1048576).toFixed(0)} MB</span> : null}</p>
+        {u.notes && <pre className="notes">{u.notes}</pre>}
+      </>}
+      {status === 'downloading' && <><progress value={u.done || 0} max={u.size || 1} /><span className="muted small">Downloading… {pct}%</span></>}
+      <div className="actions">
+        {status === 'available' && (u.canInstall && u.size
+          ? <button className="btn primary" onClick={() => run(downloadUpdate)}>Download and install</button>
+          : <a className="btn primary" href={u.page} target="_blank" rel="noreferrer">Open the download page</a>)}
+        {status === 'ready' && <button className="btn primary" onClick={install}>Restart and update</button>}
+        {!['downloading', 'ready'].includes(status) && <button className="btn" disabled={status === 'checking'} onClick={() => run(checkUpdate)}>{status === 'checking' ? 'Checking…' : 'Check for updates'}</button>}
+      </div>
+      {status === 'available' && !u.canInstall && <p className="muted small">This copy (portable or development) can't replace itself: download the installer or the portable file from the release page.</p>}
+      <Toggle label="Check for updates automatically" checked={auto} onChange={(v) => saveServer({ autoUpdate: v })} />
+      <Status st={st} />
+    </section>
   );
 }
 

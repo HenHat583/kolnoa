@@ -100,6 +100,7 @@ Android builds need JDK 21, the Android SDK (platform 36, build-tools 36, NDK 28
 - **Player**: picks the source itself: the resumed stream, then the addons' streams in addon order (same binge group first for the next episode). A source that fails, or doesn't start within 90 seconds, is replaced by the next one; *Source* in the controls lists them all for switching by hand, keeping the position. Custom controls, speed, picture mode (fit / fill-crop / stretch, remembered), resume.
   - Subtitles: from addons (with the OpenSubtitles hash), the stream's own, and embedded tracks. Legacy encodings are detected (Hebrew windows-1255 etc.). RTL-aware.
 - **Torrents**: built-in WebTorrent engine (desktop; best-effort on Android).
+- **Updates**: *Settings → Updates* checks the latest [release](https://github.com/HenHat583/kolnoa/releases/latest) on start (at most every 6 hours; switch off there) and on demand. The Windows installer downloads, is checked against the release's `SHA256SUMS.txt`, and installs over the app silently, then Kolnoa reopens. On Android the matching APK (TV or phone) is downloaded and checked the same way, then handed to the system installer (allow *Install unknown apps* for Kolnoa once; Android only accepts an update signed with the same key). The portable exe only links to the release page. A dot on *Settings* shows when an update is waiting.
 
 ## Controls
 
@@ -137,6 +138,17 @@ Android builds need JDK 21, the Android SDK (platform 36, build-tools 36, NDK 28
 - Results: `test/.out/<suite>.json` and screenshots in `test/.out/<suite>/`.
 
 The `kolnoa-tester` agent (`.claude/agents/kolnoa-tester.md`) runs all of it in Claude Code, reviews the screenshots for layout and focus problems, and reports failures with the likely cause.
+
+## Releasing
+
+The in-app updater finds releases by this contract, so keep it:
+
+1. Bump the version in `package.json` and `android-native/app/build.gradle` (`versionName`, and raise `versionCode`).
+2. Build: `npm run dist:win`, `npm run android` (TV + phone). Copy the files into one folder under these exact names: `Kolnoa-Setup-X.Y.Z.exe`, `Kolnoa-Portable-X.Y.Z.exe`, `Kolnoa-TV-X.Y.Z.apk`, `Kolnoa-Mobile-X.Y.Z.apk`.
+3. In that folder: `sha256sum Kolnoa-* > SHA256SUMS.txt`.
+4. Tag the commit that was built and publish: `gh release create vX.Y.Z --target <full commit sha> --title "Kolnoa X.Y.Z" --notes-file notes.md Kolnoa-* SHA256SUMS.txt`. The release notes are what *Settings → Updates* shows.
+
+Tests use a fake release feed (`KOLNOA_UPDATE_API`, `KOLNOA_VERSION` — see `test/lib.mjs`); on Windows set `FAKE_PORT` (e.g. 9000) if 8901 is in a reserved port range.
 
 ## Legal
 

@@ -29,6 +29,9 @@ const withTorrent = async () => (await getTorrent()) || (() => { throw Object.as
 await iptv.init();
 recorder.init();
 stremio.pull().catch(() => {});
+// In-app updates are desktop-only; the Android app updates itself natively.
+const updater = PLATFORM === 'android' ? null : await import('./updater.js');
+if (updater && !DEV) updater.autoCheck(() => store.get().server.autoUpdate !== false);
 
 // The Android shell loads the UI from its own origin and calls this engine on 127.0.0.1, so everything is CORS-enabled.
 const CORS = { 'Access-Control-Allow-Origin': '*', 'Access-Control-Allow-Headers': 'Content-Type, Range', 'Access-Control-Allow-Methods': 'GET, POST, PUT, DELETE, OPTIONS', 'Access-Control-Expose-Headers': 'Content-Length, Content-Range' };
@@ -69,10 +72,21 @@ async function api(req, res, url) {
     return json(res, {
       ...store.publicState(),
       profileData: pid && store.profile(pid) ? store.data(pid) : null,
-      server: { ...s.server, lan: HOST === '127.0.0.1' ? [] : lanUrls(), torrents: torrent?.activeCount() ?? 0, torrentSupport: torrentP ? !!torrent : null, liveSessions: live.count() + dvr.count(), epg: iptv.epgStatus(), platform: PLATFORM, ffmpeg: hasFfmpeg() },
+      server: { ...s.server, lan: HOST === '127.0.0.1' ? [] : lanUrls(), torrents: torrent?.activeCount() ?? 0, torrentSupport: torrentP ? !!torrent : null, liveSessions: live.count() + dvr.count(), epg: iptv.epgStatus(), platform: PLATFORM, ffmpeg: hasFfmpeg(), update: updater?.state() },
     });
   }
   if (p === '/api/server' && M === 'PUT') { Object.assign(s.server, await body(req)); store.save(); return json(res, s.server); }
+
+  // ---- app updates (desktop)
+  if (updater && p === '/api/update' && M === 'GET') return json(res, updater.state());
+  if (updater && p === '/api/update/check' && M === 'POST') return json(res, await updater.check());
+  if (updater && p === '/api/update/download' && M === 'POST') return json(res, updater.download());
+  if (updater && p === '/api/update/install' && M === 'POST') {
+    // A custom header can't be sent cross-origin without a CORS preflight, which this server refuses: web pages can't trigger it.
+    if (req.headers['x-kolnoa'] !== '1') throw bad('Forbidden', 403);
+    updater.install();
+    return json(res, { ok: true });
+  }
 
   // ---- addons (written through to the Stremio account when signed in)
   if (p === '/api/addons' && M === 'PUT') {
