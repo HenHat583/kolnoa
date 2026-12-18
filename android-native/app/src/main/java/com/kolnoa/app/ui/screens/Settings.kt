@@ -128,7 +128,7 @@ private fun UpdateSection() {
                 else -> {}
             }
             if (s !is Updater.S.Downloading && s !is Updater.S.Ready && s !is Updater.S.Installing)
-                KButton(if (s is Updater.S.Checking) "Checking…" else "Check for updates", { Updater.check() }, icon = Icons.Filled.Refresh, enabled = s !is Updater.S.Checking)
+                KButton(if (s is Updater.S.Checking) "Checking…" else "Check now", { Updater.check() }, icon = Icons.Filled.Refresh, enabled = s !is Updater.S.Checking)
         }
         Row(verticalAlignment = Alignment.CenterVertically) {
             Text("Check for updates automatically", color = K.text, modifier = Modifier.weight(1f))
