@@ -234,6 +234,74 @@ await r.step('live: seek to programme start uses provider catch-up', async () =>
   return 'catch-up playing';
 });
 
+const chOf = () => page.evaluate(() => new URLSearchParams(location.hash.split('?')[1]).get('ch'));
+let ch2;
+await r.step('live: Enter opens the channel list over the video; picking switches', async () => {
+  await page.goto(base + '/#/tv/watch?g=__all&ch=' + encodeURIComponent(ch1));
+  await advancing('.live-player video', 30_000);
+  await page.evaluate(() => document.activeElement?.blur());
+  await page.keyboard.press('Enter');
+  await page.waitForSelector('.ch-picker', { timeout: 5000 });
+  const rows = await page.locator('.ch-picker-list button').count();
+  assert(await advancing('.live-player video', 10_000), 'the video stopped behind the list');
+  await shot('08b-channel-list');
+  await page.keyboard.press('ArrowDown'); await page.keyboard.press('Enter');
+  ch2 = await waitFor(async () => { const c = await chOf(); return c !== ch1 && c; }, 5000);
+  assert(ch2, 'channel did not change');
+  assert(!(await page.locator('.ch-picker').count()), 'the list stayed open');
+  return `${rows} channels listed, picked ${ch2}`;
+});
+
+await r.step('live: 0 = last channel', async () => {
+  await sleep(1000);
+  await page.keyboard.press('0');
+  const c = await waitFor(async () => (await chOf()) === ch1, 5000);
+  assert(c, `still on ${await chOf()}`);
+  return `${ch2} → ${ch1}`;
+});
+
+await r.step('live: mini-guide browses other channels without switching, Enter watches', async () => {
+  await page.keyboard.press('ArrowDown'); // zap: the mini-guide shows
+  await page.waitForSelector('.mini-guide', { timeout: 5000 });
+  await page.waitForFunction((id) => location.hash.includes(encodeURIComponent(id)), ch2, { timeout: 5000 });
+  await page.keyboard.press('ArrowRight');
+  await page.waitForSelector('.mini-guide.browsing', { timeout: 3000 });
+  const shown = await page.locator('.mini-guide b').first().innerText();
+  const still = await chOf();
+  await shot('08c-mini-guide');
+  assert(still === ch2, 'browsing switched the channel');
+  await page.keyboard.press('Enter');
+  const c = await waitFor(async () => (await chOf()) === ch1, 5000);
+  assert(c, `Enter did not switch to ${shown}`);
+  return `browsed to “${shown}” while ${ch2} played, Enter → ${ch1}`;
+});
+
+await r.step('live: own channel number (12) wins and the number keys reach it', async () => {
+  await page.goto(base + '/#/tv?g=__all&ch=' + encodeURIComponent(ch2));
+  const input = page.locator('.tv-preview .num-edit input');
+  await input.fill('12'); await input.press('Enter');
+  await page.waitForFunction(() => document.querySelector('.tv-preview .preview-title .ch-num')?.textContent === '12', null, { timeout: 5000 });
+  await shot('08d-number');
+  await page.goto(base + '/#/tv/watch?g=__all&ch=' + encodeURIComponent(ch1));
+  await page.waitForSelector('.live-player');
+  await page.keyboard.press('1'); await page.keyboard.press('2');
+  const c = await waitFor(async () => (await chOf()) === ch2, 6000);
+  const pid = await testerId(call);
+  const nums = (await call('GET', '/api/state?profile=' + pid)).profileData.tv.numbers;
+  assert(nums[ch2] === 12, 'saved numbers: ' + JSON.stringify(nums));
+  assert(c, `1 2 went to ${await chOf()}`);
+  return `${ch2} = 12`;
+});
+
+await r.step('live: the app starts on the last channel watched', async () => {
+  await sleep(4000); // recent is saved once zapping settles
+  await page.goto(base + '/');
+  const h = await waitFor(async () => { const x = await page.evaluate(() => location.hash); return x.includes('tv/watch') && x; }, 15_000);
+  assert(h, 'opened on ' + await page.evaluate(() => location.hash));
+  assert(decodeURIComponent(h).includes(ch2), 'not the last channel: ' + decodeURIComponent(h));
+  return decodeURIComponent(h);
+});
+
 await r.step('recording: record 20 s of a live channel, stop', async () => {
   const now = Date.now();
   const rec = await call('POST', '/api/recordings', { ch: ch1, title: 'Test recording', start: now, end: now + 600_000 });
@@ -248,6 +316,7 @@ await r.step('recording: record 20 s of a live channel, stop', async () => {
 await r.step('settings page', async () => {
   await page.goto(base + '/#/settings');
   await page.waitForSelector('text=Stremio', { timeout: 10_000 });
+  await page.waitForSelector('text=Start on the last TV channel watched', { timeout: 5000 });
   await shot('09-settings');
 });
 

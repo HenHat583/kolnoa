@@ -22,6 +22,7 @@ export const DEFAULT_SETTINGS = {
   subtitlesOutline: true,
   audioLanguage: '',
   autoplayNext: true,
+  startOnLive: true, // open on the last channel watched, like a TV box
   seekStep: 10,
   disabledAddons: [],
 };

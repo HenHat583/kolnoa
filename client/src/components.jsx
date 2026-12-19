@@ -41,6 +41,8 @@ const P = {
   tv: <><rect x="3" y="6" width="18" height="13" rx="2" /><path d="M8 2l4 4 4-4" /></>,
   rewind: <path d="M11 6l-7 6 7 6zM20 6l-7 6 7 6z" fill="currentColor" />,
   ffwd: <path d="M13 6l7 6-7 6zM4 6l7 6-7 6z" fill="currentColor" />,
+  list: <path d="M8 6h12M8 12h12M8 18h12M4 6h0M4 12h0M4 18h0" />,
+  swap: <path d="M4 8h14l-4-4M20 16H6l4 4" />,
 };
 
 export const Icon = ({ name, size = 22, ...rest }) => (

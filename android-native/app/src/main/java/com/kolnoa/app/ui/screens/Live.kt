@@ -6,6 +6,7 @@ import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.focusable
 import androidx.compose.foundation.gestures.detectTapGestures
@@ -13,6 +14,7 @@ import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
@@ -26,6 +28,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.input.key.*
@@ -34,6 +37,9 @@ import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
@@ -56,8 +62,20 @@ private val VIEWER = "app-" + UUID.randomUUID().toString().take(8)
 private val HM = SimpleDateFormat("HH:mm", Locale.getDefault())
 fun hm(ms: Long): String = HM.format(Date(ms))
 
-data class Prog(val s: Long, val e: Long, val t: String, val w: String?)
-private fun progs(o: J?, id: String) = o?.objs(id)?.map { Prog(it.long("s") ?: 0, it.long("e") ?: 0, it.str("t") ?: "", it.str("w")) } ?: emptyList()
+data class Prog(val s: Long, val e: Long, val t: String, val w: String?, val d: String? = null)
+internal fun progs(o: J?, id: String) = o?.objs(id)?.map { Prog(it.long("s") ?: 0, it.long("e") ?: 0, it.str("t") ?: "", it.str("w"), it.str("d")) } ?: emptyList()
+
+internal fun recFor(recs: List<J>, id: String, s: Long, e: Long) =
+    recs.firstOrNull { it.str("ch") == id && it.str("status") in setOf("scheduled", "recording") && (it.long("start") ?: 0) < e && s < (it.long("end") ?: 0) }
+
+/** Record a future programme, or cancel its recording; says which in a toast. */
+internal suspend fun toggleRecording(ctx: android.content.Context, id: String, p: Prog, rec: J?) {
+    val msg = runCatching {
+        if (rec != null) { Store.stopRecording(rec.str("id")!!); "Recording cancelled" }
+        else { Store.record(id, p.t, p.s, p.e); "Will record “${p.t}” at ${hm(p.s)}" }
+    }.getOrElse { it.message ?: "Couldn't set the recording" }
+    android.widget.Toast.makeText(ctx, msg, android.widget.Toast.LENGTH_LONG).show()
+}
 
 // Xtream timeshift URLs want the provider's wall clock ("YYYY-MM-DD:HH-MM"): shift the guide's own wall time when known.
 private fun wallOf(ms: Long, ref: Prog?): String {
@@ -68,7 +86,7 @@ private fun wallOf(ms: Long, ref: Prog?): String {
 }
 
 @Composable
-private fun ChannelLogo(c: J, size: androidx.compose.ui.unit.Dp) {
+internal fun ChannelLogo(c: J, size: androidx.compose.ui.unit.Dp) {
     var bad by remember(c.str("logo")) { mutableStateOf(false) }
     Box(Modifier.size(size).clip(RoundedCornerShape(8.dp)).background(K.surface2), contentAlignment = Alignment.Center) {
         val logo = c.str("logo")
@@ -115,6 +133,8 @@ fun LiveScreen(nav: NavHostController) {
     }
 
     var guideFor by remember { mutableStateOf<J?>(null) }
+    var numberFor by remember { mutableStateOf<J?>(null) }
+    numberFor?.let { c -> NumberDialog(c, org.numberOf(c.str("id")!!), st.tv) { numberFor = null } }
     guideFor?.let { c ->
         ProgrammeDialog(c, onWatch = { from -> guideFor = null; nav.navigate(Routes.watch(c.str("id")!!, group, from)) }) { guideFor = null }
     }
@@ -122,7 +142,7 @@ fun LiveScreen(nav: NavHostController) {
         val state = rememberLazyListState()
         LaunchedEffect(group) { state.scrollToItem(0) }
         LazyColumn(m, state = state, verticalArrangement = Arrangement.spacedBy(4.dp), contentPadding = PaddingValues(vertical = 8.dp)) {
-            items(list, key = { it.str("id")!! }) { c -> ChannelRow(c, org.numberOf(c.str("id")!!), progs(epg, c.str("id")!!), c.str("id") in favs, { open(c) }, { toggleFav(c) }, { guideFor = c }) }
+            items(list, key = { it.str("id")!! }) { c -> ChannelRow(c, org.numberOf(c.str("id")!!), progs(epg, c.str("id")!!), c.str("id") in favs, { open(c) }, { toggleFav(c) }, { guideFor = c }, { numberFor = c }) }
             if (list.isEmpty()) item { Empty("No channels here") }
         }
     }
@@ -130,6 +150,7 @@ fun LiveScreen(nav: NavHostController) {
         Row(Modifier.fillMaxSize().padding(start = 24.dp, top = 24.dp, end = 24.dp)) {
             LazyColumn(Modifier.width(280.dp).fillMaxHeight(), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                 item { SectionTitle("Live TV") }
+                item { KButton("TV guide", { nav.navigate(Routes.guide(group)) }, Modifier.padding(bottom = 8.dp), icon = Icons.Filled.CalendarMonth) }
                 items(groups) { g ->
                     val i = rememberInteraction()
                     Text(
@@ -146,8 +167,11 @@ fun LiveScreen(nav: NavHostController) {
     } else {
         Column(Modifier.fillMaxSize().padding(horizontal = 12.dp)) {
             Spacer(Modifier.windowInsetsTopHeight(WindowInsets.statusBars))
-            LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp), contentPadding = PaddingValues(vertical = 10.dp)) {
-                items(groups) { g -> Chip(groupLabel(g), g == group, { group = g }) }
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                LazyRow(Modifier.weight(1f), horizontalArrangement = Arrangement.spacedBy(8.dp), contentPadding = PaddingValues(vertical = 10.dp)) {
+                    items(groups) { g -> Chip(groupLabel(g), g == group, { group = g }) }
+                }
+                IconBtn(Icons.Filled.CalendarMonth, "TV guide", { nav.navigate(Routes.guide(group)) })
             }
             channelList(Modifier.weight(1f))
         }
@@ -158,8 +182,9 @@ fun LiveScreen(nav: NavHostController) {
 private fun rememberSaveableString(initial: String) = androidx.compose.runtime.saveable.rememberSaveable { mutableStateOf(initial) }
 
 @Composable
-private fun ChannelRow(c: J, num: Int?, guide: List<Prog>, fav: Boolean, onOpen: () -> Unit, onFav: () -> Unit, onGuide: () -> Unit) {
+private fun ChannelRow(c: J, num: Int?, guide: List<Prog>, fav: Boolean, onOpen: () -> Unit, onFav: () -> Unit, onGuide: () -> Unit, onNumber: () -> Unit) {
     val i = rememberInteraction()
+    val tv = LocalTv.current
     val now = System.currentTimeMillis()
     val cur = guide.firstOrNull { it.s <= now && now < it.e }
     // The channel itself and its buttons are siblings, so the remote's Right moves from the channel to Guide and Favourite.
@@ -167,12 +192,19 @@ private fun ChannelRow(c: J, num: Int?, guide: List<Prog>, fav: Boolean, onOpen:
         Modifier.fillMaxWidth().clip(RoundedCornerShape(12.dp)).background(K.surface).padding(end = 8.dp),
         verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp),
     ) {
+        // Phone: the number is a chip you tap to change it (no room for a fourth button); TV: the # button, reachable with Right.
+        if (!tv) Text(
+            num?.toString() ?: "#",
+            Modifier.padding(start = 8.dp).width(40.dp).clip(RoundedCornerShape(8.dp)).background(K.surface2)
+                .clickable(onClick = onNumber).semantics { contentDescription = "Channel number" }.padding(vertical = 8.dp),
+            color = K.muted, fontSize = 14.sp, textAlign = TextAlign.Center,
+        )
         Row(
             Modifier.weight(1f).focusRing(i, RoundedCornerShape(12.dp), 1.02f).clip(RoundedCornerShape(12.dp))
                 .clickable(interactionSource = i, indication = null, onClick = onOpen).padding(horizontal = 12.dp, vertical = 8.dp),
             verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp),
         ) {
-            Text(num?.toString() ?: "", Modifier.width(40.dp), color = K.muted, fontSize = 14.sp)
+            if (tv) Text(num?.toString() ?: "", Modifier.width(40.dp), color = K.muted, fontSize = 14.sp)
             ChannelLogo(c, 48.dp)
             Column(Modifier.weight(1f)) {
                 Text(c.str("name") ?: "", color = K.text, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
@@ -184,8 +216,35 @@ private fun ChannelRow(c: J, num: Int?, guide: List<Prog>, fav: Boolean, onOpen:
             if ((c.int("archive") ?: 0) > 0) Icon(Icons.Filled.History, "Catch-up", tint = K.muted, modifier = Modifier.size(18.dp))
         }
         IconBtn(Icons.AutoMirrored.Filled.List, "Guide", onGuide, size = 38.dp)
+        if (tv) IconBtn(Icons.Filled.Tag, "Channel number", onNumber, size = 38.dp)
         IconBtn(if (fav) Icons.Filled.Star else Icons.Filled.StarBorder, "Favourite", onFav, size = 38.dp)
     }
+}
+
+/** Your own number for a channel (the number keys jump to it); empty = automatic. A channel that had it moves to the next free one. */
+@Composable
+fun NumberDialog(c: J, current: Int?, tvState: J, onDismiss: () -> Unit) {
+    val id = c.str("id")!!
+    val custom = tvState.obj("numbers")?.int(id)
+    var text by remember { mutableStateOf(custom?.toString() ?: "") }
+    val field = remember { FocusRequester() }
+    val save = { setChannelNumber(tvState, id, text.toIntOrNull()?.takeIf { it > 0 }); onDismiss() }
+    AlertDialog(
+        onDismissRequest = onDismiss, containerColor = K.surface,
+        title = { Text("Number for ${c.str("name")}", color = K.text) },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                Text("Type a number: the remote's number keys will jump to this channel. Leave it empty for the automatic number${current?.let { " (now $it)" } ?: ""}.", color = K.muted, fontSize = 13.sp)
+                OutlinedTextField(text, { v -> text = v.filter(Char::isDigit).take(5) }, Modifier.focusRequester(field), singleLine = true,
+                    placeholder = { Text(current?.toString() ?: "") },
+                    keyboardOptions = androidx.compose.foundation.text.KeyboardOptions(keyboardType = androidx.compose.ui.text.input.KeyboardType.Number, imeAction = androidx.compose.ui.text.input.ImeAction.Done),
+                    keyboardActions = androidx.compose.foundation.text.KeyboardActions(onDone = { save() }))
+            }
+        },
+        confirmButton = { KButton("Save", save, primary = true) },
+        dismissButton = { KButton("Cancel", onDismiss) },
+    )
+    LaunchedEffect(Unit) { delay(80); runCatching { field.requestFocus() } }
 }
 
 /**
@@ -212,18 +271,12 @@ fun ProgrammeDialog(c: J, onWatch: (from: Long?) -> Unit, onDismiss: () -> Unit)
     val day = SimpleDateFormat("EEEE d MMM", Locale.getDefault())
     val sections = g.filter { it.e > now || it.s >= archiveFrom }.groupBy { day.format(Date(it.s)) }.map { (d, ps) ->
         d to ps.map { p ->
-            val rec = recs.firstOrNull { it.str("ch") == id && it.str("status") in setOf("scheduled", "recording") && (it.long("start") ?: 0) < p.e && p.s < (it.long("end") ?: 0) }
+            val rec = recFor(recs, id, p.s, p.e)
             when {
                 p.e <= now -> TrackChoice("⏪  ${hm(p.s)}  ${p.t}", "Watch from the start", false) { onWatch(p.s) }
                 p.s <= now -> TrackChoice("▶  ${hm(p.s)}  ${p.t}", "On now · watch live", true) { onWatch(null) }
                 else -> TrackChoice("${hm(p.s)}  ${p.t}", if (rec != null) "● Recording set · pick to cancel" else "Pick to record", false) {
-                    scope.launch {
-                        val msg = runCatching {
-                            if (rec != null) { Store.stopRecording(rec.str("id")!!); "Recording cancelled" }
-                            else { Store.record(id, p.t, p.s, p.e); "Will record “${p.t}” at ${hm(p.s)}" }
-                        }.getOrElse { it.message ?: "Couldn't set the recording" }
-                        android.widget.Toast.makeText(ctx, msg, android.widget.Toast.LENGTH_LONG).show()
-                    }
+                    scope.launch { toggleRecording(ctx, id, p, rec) }
                 }
             }
         }
@@ -244,14 +297,38 @@ fun LivePlayerScreen(nav: NavHostController, startCh: String, group: String, sta
     var all by remember { mutableStateOf<List<J>>(emptyList()) }
     LaunchedEffect(Unit) { all = runCatching { ChannelCache.get() }.getOrDefault(emptyList()) }
     val org = remember(all, st.tv) { organize(all, st.tv, st.profile?.bool("kids") == true) }
-    val zapList = org.lists[group]?.takeIf { it.isNotEmpty() } ?: org.lists[ALL] ?: emptyList()
+    var zapGroup by remember { mutableStateOf(group) }
+    val zapList = org.lists[zapGroup]?.takeIf { it.isNotEmpty() } ?: org.lists[ALL] ?: emptyList()
     var chId by remember { mutableStateOf(startCh) }
+    var lastCh by remember { mutableStateOf<String?>(null) }
+    /** Switch channel; ↑↓ keep zapping in [g] (else the current group if the channel is in it, else All). The one left is the "last channel". */
+    fun tune(id: String, g: String? = null) {
+        zapGroup = g ?: zapGroup.takeIf { z -> org.lists[z]?.any { it.str("id") == id } == true } ?: ALL
+        if (id != chId) { lastCh = chId; chId = id }
+    }
+    fun last() { lastCh?.let { tune(it) } }
+    fun openGuide() = nav.navigate(Routes.guide(zapGroup))
     val ch = all.firstOrNull { it.str("id") == chId }
     val archive = (ch?.int("archive") ?: 0) > 0
     var from by remember(chId) { mutableStateOf(if (chId == startCh) startFrom else null) } // wall-clock ms when playing from the archive
     var error by remember { mutableStateOf<String?>(null) }
+    // Bottom mini-guide after every zap; meanwhile ◀ ▶ browse what's on the other channels without switching (browse = channels away).
     var banner by remember { mutableStateOf(true) }
-    LaunchedEffect(chId) { banner = true; delay(5000); banner = false }
+    var browse by remember { mutableIntStateOf(0) }
+    LaunchedEffect(chId) { banner = true; browse = 0 }
+    LaunchedEffect(banner, browse, chId) { if (banner) { delay(if (browse != 0) 8000 else 5000); banner = false; browse = 0 } }
+    val zi = zapList.indexOfFirst { it.str("id") == chId }.coerceAtLeast(0)
+    val shown = if (browse != 0 && zapList.isNotEmpty()) zapList[((zi + browse) % zapList.size + zapList.size) % zapList.size] else ch
+    val shownId = shown?.str("id")
+    var shownGuide by remember { mutableStateOf<List<Prog>>(emptyList()) }
+    LaunchedEffect(shownId, browse != 0) {
+        if (browse == 0 || shownId == null) return@LaunchedEffect
+        shownGuide = emptyList()
+        val t = System.currentTimeMillis()
+        shownGuide = runCatching { progs(Store.epg(listOf(shownId), t - 60_000, t + 6 * 3600_000), shownId) }.getOrDefault(emptyList())
+    }
+    // What's watched is what the app opens on next time (and Recently watched): saved once the zapping settles.
+    LaunchedEffect(chId) { delay(3000); Store.saveTv(mapOf("recent" to (listOf(chId) + Store.s.tv.strs("recent").filter { it != chId }).take(30))) }
 
     // ---- guide for the bar (a day back for catch-up)
     var guide by remember(chId) { mutableStateOf<List<Prog>>(emptyList()) }
@@ -351,13 +428,13 @@ fun LivePlayerScreen(nav: NavHostController, startCh: String, group: String, sta
     fun zap(d: Int) {
         if (zapList.isEmpty()) return
         val i = zapList.indexOfFirst { it.str("id") == chId }
-        chId = zapList[((if (i < 0) 0 else i) + d + zapList.size) % zapList.size].str("id")!!
+        tune(zapList[((if (i < 0) 0 else i) + d + zapList.size) % zapList.size].str("id")!!)
     }
     var digits by remember { mutableStateOf("") }
     LaunchedEffect(digits) {
         if (digits.isEmpty()) return@LaunchedEffect
         delay(1500)
-        org.byNumber(digits.toInt())?.str("id")?.let { chId = it }
+        if (digits == "0") last() else org.byNumber(digits.toInt())?.str("id")?.let { tune(it) }
         digits = ""
     }
     var controls by remember { mutableStateOf(false) }
@@ -367,18 +444,29 @@ fun LivePlayerScreen(nav: NavHostController, startCh: String, group: String, sta
     LaunchedEffect(lastInput, playing, menu) { if (playing && menu == null) { delay(4500); controls = false } }
     val root = remember { FocusRequester() }
     val playBtn = remember { FocusRequester() }
-    LaunchedEffect(controls) { runCatching { if (controls && tv) playBtn.requestFocus() else root.requestFocus() } }
+    LaunchedEffect(controls, menu) { if (menu == null) runCatching { if (controls && tv) playBtn.requestFocus() else root.requestFocus() } }
+    // Focus lost (the app opened straight into the player before its window had focus, or a focused button went away):
+    // take it back, or the remote does nothing.
+    var hasFocus by remember { mutableStateOf(false) }
+    LaunchedEffect(hasFocus, menu) { repeat(25) { if (hasFocus || menu != null) return@LaunchedEffect; delay(200); runCatching { if (controls && tv) playBtn.requestFocus() else root.requestFocus() } } }
     val toggle = { if (player.isPlaying) player.pause() else player.play(); bump() }
     BackHandler {
-        when { menu != null -> menu = null; controls && tv -> controls = false; else -> nav.popBackStack() }
+        when { menu != null -> menu = null; browse != 0 -> { browse = 0; banner = false }; controls && tv -> controls = false; else -> nav.popBackStack() }
     }
     val swipe = remember { SwipeLevel() }
 
     Box(
-        Modifier.fillMaxSize().background(Color.Black).focusRequester(root).focusable()
+        Modifier.fillMaxSize().background(Color.Black).onFocusChanged { hasFocus = it.hasFocus }.focusRequester(root).focusable()
             .onPreviewKeyEvent { e ->
-                if (e.type != KeyEventType.KeyDown) return@onPreviewKeyEvent false
+                if (menu != null) return@onPreviewKeyEvent false // the channel list over the video has the keys
                 val k = e.nativeKeyEvent.keyCode
+                // OK = the channel list over the video (or, while browsing the mini-guide, watch the channel shown). On the release:
+                // opened on the press, the list would get the release and "click" its focused row, closing at once.
+                if ((k == AKey.KEYCODE_DPAD_CENTER || k == AKey.KEYCODE_ENTER) && !controls) {
+                    if (e.type == KeyEventType.KeyUp) { if (browse != 0) shownId?.let { tune(it) } else menu = "channels" }
+                    return@onPreviewKeyEvent true
+                }
+                if (e.type != KeyEventType.KeyDown) return@onPreviewKeyEvent false
                 if (k in AKey.KEYCODE_0..AKey.KEYCODE_9) { digits = (digits + (k - AKey.KEYCODE_0)).takeLast(4); return@onPreviewKeyEvent true }
                 when (k) {
                     AKey.KEYCODE_CHANNEL_UP, AKey.KEYCODE_PAGE_UP -> { zap(-1); true }
@@ -387,12 +475,15 @@ fun LivePlayerScreen(nav: NavHostController, startCh: String, group: String, sta
                     AKey.KEYCODE_MEDIA_REWIND -> { seekWall(wall - 30_000); bump(); true }
                     AKey.KEYCODE_MEDIA_FAST_FORWARD -> { if (!atLive) seekWall(wall + 30_000); bump(); true }
                     AKey.KEYCODE_MEDIA_RECORD -> { toggleRec(); true }
-                    AKey.KEYCODE_GUIDE, AKey.KEYCODE_INFO, AKey.KEYCODE_MENU -> { menu = "guide"; true }
+                    AKey.KEYCODE_GUIDE -> { openGuide(); true }
+                    AKey.KEYCODE_INFO -> { banner = !banner; browse = 0; true }
+                    AKey.KEYCODE_MENU -> { menu = "guide"; true }
+                    AKey.KEYCODE_LAST_CHANNEL -> { last(); true }
                     AKey.KEYCODE_DPAD_UP -> if (!controls) { zap(-1); true } else { bump(); false }
                     AKey.KEYCODE_DPAD_DOWN -> if (!controls) { zap(1); true } else { bump(); false }
-                    AKey.KEYCODE_DPAD_LEFT -> if (!controls) { seekWall(wall - 10_000); bump(); true } else { bump(); false }
-                    AKey.KEYCODE_DPAD_RIGHT -> if (!controls) { if (!atLive) seekWall(wall + 10_000); bump(); true } else { bump(); false }
-                    AKey.KEYCODE_DPAD_CENTER, AKey.KEYCODE_ENTER -> if (!controls) { bump(); true } else { bump(); false }
+                    AKey.KEYCODE_DPAD_LEFT -> when { controls -> { bump(); false }; banner -> { browse--; true }; else -> { seekWall(wall - 10_000); bump(); true } }
+                    AKey.KEYCODE_DPAD_RIGHT -> when { controls -> { bump(); false }; banner -> { browse++; true }; else -> { if (!atLive) seekWall(wall + 10_000); bump(); true } }
+                    AKey.KEYCODE_DPAD_CENTER, AKey.KEYCODE_ENTER -> { bump(); false } // controls up: the focused button has it
                     AKey.KEYCODE_BACK, AKey.KEYCODE_ESCAPE -> false // Back must not re-show the controls it is about to hide
                     else -> { bump(); false }
                 }
@@ -418,17 +509,10 @@ fun LivePlayerScreen(nav: NavHostController, startCh: String, group: String, sta
             .clip(RoundedCornerShape(50)).background(K.surface.copy(alpha = 0.9f)).padding(horizontal = 14.dp, vertical = 6.dp), color = K.text)
         if (digits.isNotEmpty()) Text(digits, Modifier.align(Alignment.TopEnd).padding(32.dp), color = Color.White, fontSize = 48.sp, fontWeight = FontWeight.Bold)
 
-        AnimatedVisibility(banner && !controls && ch != null, Modifier.align(Alignment.TopStart), enter = fadeIn(), exit = fadeOut()) {
-            Row(Modifier.padding(24.dp).clip(RoundedCornerShape(14.dp)).background(K.surface.copy(alpha = 0.92f)).padding(14.dp), horizontalArrangement = Arrangement.spacedBy(14.dp), verticalAlignment = Alignment.CenterVertically) {
-                ChannelLogo(ch!!, 64.dp)
-                Column {
-                    Text("${org.numberOf(chId) ?: ""}  ${ch.str("name")}", color = K.text, fontWeight = FontWeight.Bold, fontSize = 18.sp)
-                    val cur = guide.firstOrNull { it.s <= now && now < it.e }
-                    val nxt = guide.firstOrNull { it.s > now }
-                    if (cur != null) Text("${hm(cur.s)}–${hm(cur.e)}  ${cur.t}", color = K.text)
-                    if (nxt != null) Text("Next ${hm(nxt.s)} · ${nxt.t}", color = K.muted, fontSize = 13.sp)
-                }
-            }
+        AnimatedVisibility(banner && !controls && menu == null && shown != null, Modifier.align(Alignment.BottomCenter), enter = fadeIn(), exit = fadeOut()) {
+            val sc = shown ?: return@AnimatedVisibility
+            MiniGuide(sc, org.numberOf(sc.str("id")!!), if (browse != 0) shownGuide else guide, browse != 0, zapGroup,
+                onPrev = { browse-- }, onNext = { browse++ }, onWatch = { tune(sc.str("id")!!) })
         }
 
         AnimatedVisibility(controls, Modifier.fillMaxSize(), enter = fadeIn(), exit = fadeOut()) {
@@ -459,6 +543,8 @@ fun LivePlayerScreen(nav: NavHostController, startCh: String, group: String, sta
                     Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                         IconBtn(Icons.Filled.KeyboardArrowUp, "Previous channel", { zap(-1); bump() })
                         IconBtn(Icons.Filled.KeyboardArrowDown, "Next channel", { zap(1); bump() })
+                        IconBtn(Icons.Filled.FormatListNumbered, "Channel list", { menu = "channels" })
+                        if (lastCh != null) IconBtn(Icons.Filled.SwapHoriz, "Last channel", { last(); bump() })
                         IconBtn(if (playing) Icons.Filled.Pause else Icons.Filled.PlayArrow, if (playing) "Pause" else "Play", toggle, Modifier.focusRequester(playBtn))
                         IconBtn(Icons.Filled.Replay10, "Back 10 seconds", { seekWall(wall - 10_000); bump() })
                         if (!atLive) IconBtn(Icons.Filled.Forward10, "Forward 10 seconds", { seekWall(wall + 10_000); bump() })
@@ -468,7 +554,8 @@ fun LivePlayerScreen(nav: NavHostController, startCh: String, group: String, sta
                         if (!atLive) Text("−${fmtTime(behind / 1000.0)}", color = K.muted, fontSize = 13.sp)
                         Spacer(Modifier.weight(1f))
                         if (archive && prog != null) KButton("Start over", { seekWall(prog.s); bump() }, icon = Icons.Filled.Replay)
-                        IconBtn(Icons.AutoMirrored.Filled.List, "Guide", { menu = "guide" })
+                        IconBtn(Icons.AutoMirrored.Filled.List, "Programmes", { menu = "guide" })
+                        IconBtn(Icons.Filled.CalendarMonth, "TV guide", { openGuide() })
                         IconBtn(Icons.Filled.FiberManualRecord, if (recNow != null) "Stop recording" else "Record", { toggleRec(); bump() }, on = recNow != null)
                         IconBtn(Icons.Filled.Subtitles, "Subtitles", { menu = "subs" })
                         IconBtn(Icons.Filled.Audiotrack, "Audio", { menu = "audio" })
@@ -477,12 +564,120 @@ fun LivePlayerScreen(nav: NavHostController, startCh: String, group: String, sta
                 }
             }
         }
+        if (menu == "channels") ChannelOverlay(org, chId, zapGroup, onClose = { menu = null }) { id, g -> menu = null; tune(id, g) }
     }
     when (menu) {
         "subs" -> PickerDialog("Subtitles", listOf(null to (listOf(TrackChoice("Off", "", false) { disableText(player) }) + trackChoices(player, C.TRACK_TYPE_TEXT)))) { menu = null }
         "audio" -> PickerDialog("Audio", listOf(null to trackChoices(player, C.TRACK_TYPE_AUDIO))) { menu = null }
         "picture" -> PickerDialog("Picture", listOf(null to pictureChoices())) { menu = null }
         "guide" -> ch?.let { c -> ProgrammeDialog(c, onWatch = { f -> menu = null; if (f == null) goLive() else seekWall(f) }) { menu = null } }
+    }
+}
+
+/** YES+-style bar at the bottom: the channel's now / next; while browsing, another channel's, until OK switches to it. */
+@Composable
+private fun MiniGuide(c: J, num: Int?, guide: List<Prog>, browsing: Boolean, group: String, onPrev: () -> Unit, onNext: () -> Unit, onWatch: () -> Unit) {
+    val tv = LocalTv.current
+    val now = System.currentTimeMillis()
+    val cur = guide.firstOrNull { it.s <= now && now < it.e }
+    val nxt = guide.firstOrNull { it.s > now }
+    val shape = RoundedCornerShape(16.dp)
+    Row(
+        Modifier.padding(horizontal = 24.dp, vertical = 20.dp).widthIn(max = 920.dp).fillMaxWidth().clip(shape)
+            .background(K.surface.copy(alpha = 0.94f)).border(2.dp, if (browsing) K.accent else Color.Transparent, shape).padding(14.dp),
+        verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(14.dp),
+    ) {
+        if (!tv) IconBtn(Icons.Filled.ChevronLeft, "What's on the previous channel", onPrev)
+        ChannelLogo(c, 64.dp)
+        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+            Row(verticalAlignment = Alignment.Bottom, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                Text(num?.toString() ?: "", color = K.accent2, fontSize = 22.sp, fontWeight = FontWeight.Bold)
+                Text(c.str("name") ?: "", Modifier.weight(1f, fill = false), color = K.text, fontWeight = FontWeight.Bold, fontSize = 18.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                Text(groupLabel(group), color = K.muted, fontSize = 13.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            }
+            if (cur != null) {
+                Text("${hm(cur.s)}–${hm(cur.e)}  ${cur.t}", color = K.text, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                LinearProgressIndicator({ ((now - cur.s).toFloat() / (cur.e - cur.s)).coerceIn(0f, 1f) }, Modifier.fillMaxWidth(0.6f).padding(vertical = 3.dp).height(3.dp), color = K.accent, trackColor = K.surface2, drawStopIndicator = {})
+            } else Text("No guide for this channel", color = K.muted, fontSize = 13.sp)
+            if (nxt != null) Text("Next ${hm(nxt.s)} · ${nxt.t}", color = K.muted, fontSize = 13.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            Text(
+                when { browsing && tv -> "OK: watch this channel · Back: stay"; browsing -> "Tap Watch to switch"; tv -> "◀ ▶ what's on other channels · OK: channel list · 0: last channel"; else -> "‹ › what's on other channels" },
+                color = K.muted.copy(alpha = 0.8f), fontSize = 12.sp, maxLines = 1,
+            )
+        }
+        if (browsing) KButton("Watch", onWatch, primary = true)
+        if (!tv) IconBtn(Icons.Filled.ChevronRight, "What's on the next channel", onNext)
+    }
+}
+
+/** Sparkle-style channel list over the playing video: groups | channels with what's on. OK picks, Back closes; the video keeps playing. */
+@Composable
+private fun ChannelOverlay(org: Organized, chId: String, startGroup: String, onClose: () -> Unit, onPick: (id: String, group: String) -> Unit) {
+    val tv = LocalTv.current
+    val groups = remember(org) { listOf(ALL) + listOfNotNull(FAV.takeIf { org.lists[FAV]!!.isNotEmpty() }, RECENT.takeIf { org.lists[RECENT]!!.isNotEmpty() }) + org.groups }
+    var g by remember { mutableStateOf(startGroup.takeIf { it in groups } ?: ALL) }
+    val list = org.lists[g] ?: emptyList()
+    var epg by remember { mutableStateOf<J?>(null) }
+    LaunchedEffect(g) {
+        val ids = list.take(300).mapNotNull { it.str("id") }
+        val t = System.currentTimeMillis()
+        epg = if (ids.isEmpty()) null else runCatching { Store.epg(ids, t - 60_000, t + 3 * 3600_000) }.getOrNull()
+    }
+    val at = list.indexOfFirst { it.str("id") == chId }.coerceAtLeast(0)
+    val chState = rememberLazyListState((at - 3).coerceAtLeast(0))
+    val gState = rememberLazyListState((groups.indexOf(g) - 3).coerceAtLeast(0))
+    val target = remember { FocusRequester() }
+    var focusList by remember { mutableIntStateOf(0) } // bumped to put the remote on the channel (playing one, else the first)
+    LaunchedEffect(g) { chState.scrollToItem((at - 3).coerceAtLeast(0)) }
+    LaunchedEffect(focusList) { if (tv) { delay(80); runCatching { target.requestFocus() } } }
+    val swallow = Modifier.pointerInput(Unit) { detectTapGestures { } }
+    Box(Modifier.fillMaxSize().pointerInput(Unit) { detectTapGestures { onClose() } }) {
+        Row(
+            swallow.fillMaxHeight().fillMaxWidth(if (tv) 0.62f else 0.9f).widthIn(max = 820.dp)
+                .background(Brush.horizontalGradient(listOf(K.bg.copy(alpha = 0.96f), K.bg.copy(alpha = 0.88f)))).padding(vertical = 16.dp),
+        ) {
+            LazyColumn(Modifier.weight(0.36f).fillMaxHeight(), state = gState, contentPadding = PaddingValues(horizontal = 10.dp), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                items(groups) { x ->
+                    val i = rememberInteraction()
+                    Row(
+                        Modifier.fillMaxWidth().onFocusChanged { if (it.isFocused) g = x }.focusRing(i, RoundedCornerShape(10.dp), 1.02f).clip(RoundedCornerShape(10.dp))
+                            .background(if (x == g) K.surface2 else Color.Transparent)
+                            .clickable(interactionSource = i, indication = null) { g = x; focusList++ }.padding(horizontal = 12.dp, vertical = 10.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Text(groupLabel(x), Modifier.weight(1f), color = if (x == g) K.text else K.muted, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        Text("${org.lists[x]?.size ?: 0}", color = K.muted, fontSize = 12.sp)
+                    }
+                }
+            }
+            LazyColumn(Modifier.weight(0.64f).fillMaxHeight(), state = chState, contentPadding = PaddingValues(horizontal = 10.dp), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                itemsIndexed(list, key = { _, c -> c.str("id")!! }) { idx, c ->
+                    val id = c.str("id")!!
+                    val i = rememberInteraction()
+                    val now = System.currentTimeMillis()
+                    val cur = progs(epg, id).firstOrNull { it.s <= now && now < it.e }
+                    Row(
+                        Modifier.fillMaxWidth().then(if (idx == at) Modifier.focusRequester(target) else Modifier)
+                            .focusRing(i, RoundedCornerShape(10.dp), 1.02f).clip(RoundedCornerShape(10.dp))
+                            .background(if (id == chId) K.accent.copy(alpha = 0.22f) else Color.Transparent)
+                            .clickable(interactionSource = i, indication = null) { onPick(id, g) }.padding(horizontal = 10.dp, vertical = 7.dp),
+                        verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    ) {
+                        Text(org.numberOf(id)?.toString() ?: "", Modifier.width(36.dp), color = K.muted, fontSize = 14.sp)
+                        ChannelLogo(c, 40.dp)
+                        Column(Modifier.weight(1f)) {
+                            Text(c.str("name") ?: "", color = K.text, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                            if (cur != null) {
+                                Text("${hm(cur.s)} ${cur.t}", color = K.muted, fontSize = 12.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                LinearProgressIndicator({ ((now - cur.s).toFloat() / (cur.e - cur.s)).coerceIn(0f, 1f) }, Modifier.fillMaxWidth().padding(top = 3.dp).height(2.dp), color = K.accent, trackColor = K.surface2, drawStopIndicator = {})
+                            }
+                        }
+                        if (id == chId) Icon(Icons.Filled.PlayArrow, "Playing now", tint = K.accent2, modifier = Modifier.size(18.dp))
+                    }
+                }
+                if (list.isEmpty()) item { Text("No channels here", Modifier.padding(16.dp), color = K.muted) }
+            }
+        }
     }
 }
 

@@ -89,6 +89,10 @@ fun SettingsScreen() {
                     Text("Play the next episode automatically", color = K.text, modifier = Modifier.weight(1f))
                     Switch(auto, { scope.launch { Store.saveSettings(mapOf("autoplayNext" to it)) } })
                 }
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Text("Start on the last TV channel watched", color = K.text, modifier = Modifier.weight(1f))
+                    Switch(st.settings.bool("startOnLive"), { scope.launch { Store.saveSettings(mapOf("startOnLive" to it)) } })
+                }
             }
         }
         item { AddonsSection() }

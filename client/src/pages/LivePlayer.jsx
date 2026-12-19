@@ -34,7 +34,7 @@ export const toggleFullscreen = () => (document.fullscreenElement ? document.exi
 const cueLines = (texts) => texts.flatMap((t) => t.split('\n'))
   .map((line) => `<div dir="auto">${escapeHtml(line.replace(/<(?!\/?[ibu]>)[^>]*>/g, '')).replace(/&lt;(\/?[ibu])&gt;/g, '<$1>')}</div>`).join('');
 
-export default function LivePlayer({ ch, full, title, subtitle, onBack, onExpand, onZap, onGuide, onRecord, recording, epg = [], archive }) {
+export default function LivePlayer({ ch, full, title, subtitle, onBack, onExpand, onZap, onGuide, onChannels, onLast, onRecord, recording, epg = [], archive }) {
   const settings = useSettings();
   const videoRef = useRef();
   const [sel, setSel] = useState({});
@@ -320,6 +320,8 @@ export default function LivePlayer({ ch, full, title, subtitle, onBack, onExpand
         <div className="buttons">
           {full && onZap && <button className="icon-btn" onClick={() => onZap(-1)} aria-label="Previous channel"><Icon name="up" /></button>}
           {full && onZap && <button className="icon-btn" onClick={() => onZap(1)} aria-label="Next channel"><Icon name="down" /></button>}
+          {full && onChannels && <button className="icon-btn" onClick={onChannels} aria-label="Channel list" title="Channel list (Enter)"><Icon name="list" /></button>}
+          {full && onLast && <button className="icon-btn" onClick={onLast} aria-label="Last channel" title="Last channel (0)"><Icon name="swap" /></button>}
           <button className="icon-btn" onClick={togglePlay} aria-label={paused ? 'Play' : 'Pause'}><Icon name={paused ? 'play' : 'pause'} /></button>
           {full && canBack && <button className="icon-btn" onClick={() => skip(-STEP)} aria-label="Back 10 seconds"><Icon name="rewind" size={18} /></button>}
           {full && !atLive && <button className="icon-btn" onClick={() => skip(STEP)} aria-label="Forward 10 seconds"><Icon name="ffwd" size={18} /></button>}

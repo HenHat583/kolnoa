@@ -1,7 +1,18 @@
+<p align="center">
+  <img src="client/public/icon.svg" width="96" alt="Kolnoa">
+</p>
+
 <h1 align="center">Kolnoa</h1>
 
 <p align="center">
-  A Stremio-style media center with IPTV, recording and live-TV time-shift — on Windows, Android TV and Android phones.
+  <b>Movies, series and live TV in one app — on your PC, your TV and your phone.</b><br>
+  IPTV with a real TV guide, pause and rewind live TV, recording, profiles, and every Stremio addon.
+</p>
+
+<p align="center">
+  <a href="https://github.com/HenHat583/kolnoa/releases/latest"><img alt="Download for Windows" src="https://img.shields.io/badge/Download-Windows-8b5cf6?style=for-the-badge"></a>
+  <a href="https://github.com/HenHat583/kolnoa/releases/latest"><img alt="Download for Android TV" src="https://img.shields.io/badge/Download-Android%20TV-8b5cf6?style=for-the-badge"></a>
+  <a href="https://github.com/HenHat583/kolnoa/releases/latest"><img alt="Download for Android phones" src="https://img.shields.io/badge/Download-Android%20phone-8b5cf6?style=for-the-badge"></a>
 </p>
 
 <p align="center">
@@ -11,33 +22,182 @@
   <img alt="Platforms" src="https://img.shields.io/badge/platforms-Windows%20%7C%20Android%20TV%20%7C%20Android-lightgrey">
 </p>
 
-<p align="center">
-  <img src="docs/screenshots/tv-guide.png" width="49%" alt="Android TV: programme guide with catch-up and recording">
-  <img src="docs/screenshots/desktop-player.png" width="49%" alt="Windows: player with Hebrew subtitles">
-</p>
-<p align="center">
-  <img src="docs/screenshots/tv-profiles.png" width="49%" alt="Android TV: who's watching">
-  <img src="docs/screenshots/phone-home.png" width="22%" alt="Android phone: home">
-</p>
-<p align="center"><sub>Screenshots use the built-in test provider and test pattern video (see <a href="#testing">Testing</a>).</sub></p>
+<p align="center"><sub>Free and open source · no ads · no account needed · Hebrew subtitles done right</sub></p>
 
-Kolnoa speaks the Stremio addon protocol, so any Stremio addon works.
+<p align="center">
+  <img src="docs/screenshots/desktop-home.png" width="100%" alt="Kolnoa on Windows: home with the featured title and catalog rows">
+</p>
+
+## Why Kolnoa
+
+<table>
+<tr>
+<td width="50%" valign="top">
+
+**📺 Live TV that feels like a TV box**<br>
+Zap with ↑ ↓ or the number keys, **0** for the last channel, **OK** for the channel list over the picture, and a mini-guide after every zap. Starts on the channel you watched last.
+
+</td>
+<td width="50%" valign="top">
+
+**🗓️ A real TV guide**<br>
+A full programme grid on every device. Past shows replay from your provider's archive, the current one plays live, future ones record with one press.
+
+</td>
+</tr>
+<tr>
+<td valign="top">
+
+**⏪ Pause and rewind live TV**<br>
+A 90-minute buffer, then the provider's catch-up archive. *Start over* jumps to the beginning of the programme.
+
+</td>
+<td valign="top">
+
+**🔢 Your own channel numbers**<br>
+Make channel 12 answer to 12. Reorder, hide and favourite channels — per profile.
+
+</td>
+</tr>
+<tr>
+<td valign="top">
+
+**🎬 Movies and series from your addons**<br>
+Speaks the Stremio addon protocol, so any Stremio addon works. Picks a working source on its own, finds subtitles (Hebrew included), remembers where you stopped.
+
+</td>
+<td valign="top">
+
+**👨‍👩‍👧 Profiles for the whole family**<br>
+"Who's watching?", an optional PIN, and a kids mode that hides adult groups and addons.
+
+</td>
+</tr>
+<tr>
+<td valign="top">
+
+**⏺️ Recording**<br>
+From a channel, the player or the guide. Starts a minute early, ends three minutes late.
+
+</td>
+<td valign="top">
+
+**🔄 Updates itself**<br>
+Checks for new versions and installs them from inside the app, after checking the download against the release checksums.
+
+</td>
+</tr>
+</table>
+
+## Screenshots
+
+<p align="center">
+  <img src="docs/screenshots/tv-guide.png" width="49%" alt="Android TV: the TV guide grid">
+  <img src="docs/screenshots/tv-channel-list.png" width="49%" alt="Android TV: the channel list over the video">
+</p>
+<p align="center"><sub><b>Android TV</b> — the TV guide grid, and the channel list that OK opens over the picture</sub></p>
+<p align="center">
+  <img src="docs/screenshots/tv-home.png" width="49%" alt="Android TV: home">
+  <img src="docs/screenshots/tv-mini-guide.png" width="49%" alt="Android TV: the mini-guide shows what's on another channel">
+</p>
+<p align="center"><sub>Home, and the mini-guide: ◀ ▶ shows what's on other channels without leaving this one</sub></p>
+<p align="center">
+  <img src="docs/screenshots/desktop-live.png" width="49%" alt="Windows: Live TV with groups, channels, preview and schedule">
+  <img src="docs/screenshots/desktop-guide.png" width="49%" alt="Windows: the TV guide grid">
+</p>
+<p align="center"><sub><b>Windows</b> — Live TV with preview, schedule and your own channel numbers, and the TV guide</sub></p>
+<p align="center">
+  <img src="docs/screenshots/phone-home.png" width="24%" alt="Android phone: home">
+  <img src="docs/screenshots/phone-live.png" width="24%" alt="Android phone: Live TV">
+  <img src="docs/screenshots/phone-guide.png" width="24%" alt="Android phone: TV guide">
+</p>
+<p align="center"><sub><b>Android phone</b> — home, Live TV and the TV guide</sub></p>
+<p align="center"><sub>Channels, titles and artwork in the screenshots are invented by the built-in demo provider (<code>tools/demo-provider.mjs</code>). Kolnoa ships with no content.</sub></p>
 
 ## Download
 
-Get the latest build from **[Releases](https://github.com/HenHat583/kolnoa/releases/latest)**.
-
-| App | File | For |
+| | Download | Works on |
 |---|---|---|
-| **Windows** | `Kolnoa-Setup-<version>.exe` (installer) or `Kolnoa-Portable-<version>.exe` | Windows 10 / 11, 64-bit |
-| **Android TV** | `Kolnoa-TV-<version>.apk` (`-armeabi-v7a` for older 32-bit boxes) | TV boxes, Google TV |
-| **Android phone/tablet** | `Kolnoa-Mobile-<version>.apk` | Touch devices |
+| 🖥️ **Windows** | [`Kolnoa-Setup-<version>.exe`](https://github.com/HenHat583/kolnoa/releases/latest) (installer) or `Kolnoa-Portable-<version>.exe` | Windows 10 / 11, 64-bit |
+| 📺 **Android TV** | [`Kolnoa-TV-<version>.apk`](https://github.com/HenHat583/kolnoa/releases/latest) (64-bit and older 32-bit boxes) | TV boxes, Google TV, Android TV |
+| 📱 **Android phone / tablet** | [`Kolnoa-Mobile-<version>.apk`](https://github.com/HenHat583/kolnoa/releases/latest) | Android 7 and later, touch devices |
 
-- **Windows**: the installers aren't code-signed, so SmartScreen may say *Windows protected your PC*. Choose *More info → Run anyway*.
+- **Windows**: the installer isn't code-signed yet, so SmartScreen may say *Windows protected your PC*. Choose *More info → Run anyway*.
 - **Android**: allow *Install unknown apps* for the app you open the APK from. On a TV, copy the APK with a file manager or *Downloader*, or `adb install Kolnoa-TV-<version>.apk`.
-- Updates install over the previous version, as long as it came from these releases (same signing key).
+- New versions install over the old one and keep your profiles, playlists and recordings. The app tells you when one is out.
 
-## What it is
+## Get started in a minute
+
+1. **Install** Kolnoa for your device (above) and pick a profile.
+2. **Add your IPTV**: *Settings → IPTV playlists* — paste the M3U link from your provider, or sign in with Xtream Codes details. Channels, guide and catch-up are read from it.
+3. **Add addons** for movies and series: *Settings → Sign in with Stremio* brings your account's addons, or install any addon by URL.
+
+Kolnoa is a player: it has no channels or media of its own. Use it with your own subscription and with content you have the right to watch.
+
+<details>
+<summary><b>🇮🇱 בעברית</b></summary>
+<div dir="rtl">
+
+**קולנוע** — סרטים, סדרות ושידורים חיים באפליקציה אחת, במחשב, בטלוויזיה ובטלפון.
+
+- **IPTV כמו בממיר**: מעבר ערוצים בחצים או במספרים, ‎0‎ לערוץ הקודם, ‏OK פותח את רשימת הערוצים מעל השידור, ומיני־מדריך אחרי כל מעבר.
+- **מדריך שידורים מלא**: תוכנית שעברה — צפייה מהארכיון, עכשיו — בשידור חי, בעתיד — הקלטה בלחיצה.
+- **עצירה והחזרה של שידור חי**, הקלטות, ופרופילים עם קוד ומצב ילדים.
+- **מספרי ערוצים משלכם**: ערוץ 12 יכול להיות מספר 12.
+- **סרטים וסדרות** מכל תוסף של Stremio, עם כתוביות בעברית.
+- כתוביות וטקסט בעברית מוצגים נכון (מימין לשמאל). חינם ובקוד פתוח.
+
+**הורדה:** [מהעמוד Releases](https://github.com/HenHat583/kolnoa/releases/latest) — ‏Windows‏ (Setup), ‏Android TV‏ (TV.apk) או טלפון (Mobile.apk).
+הקולנוע לא כולל ערוצים או תוכן: מחברים מנוי IPTV ותוספים משלכם.
+
+</div>
+</details>
+
+## All features
+
+<details>
+<summary>The full list, by area</summary>
+
+- **Look and feel**: dark, artwork-first screens in the Rubik typeface (Latin and Hebrew) on every app. Home opens on a featured title — its backdrop, logo, rating, year and synopsis — with Play and More info; on Android TV the top of Home follows whichever poster the remote is on, and the side menu is a slim icon rail that widens when you move into it. The main action is always the white button. The PC window has its own dark title bar and remembers its size and position.
+- **Room light** (0.6): the screen is lit by whatever you're on. The focused poster or featured title is blurred into a soft light behind the whole UI, in its own colours; a slow projector beam in that colour sways from the top, with dust drifting up through it. The selected tile rises with a white rim, blooms underneath in the colour of its art, and a single sweep of light crosses it. New featured titles arrive in one staggered movement (logo, facts, story), backdrops drift slowly closer, and on Android TV the row you're on slides to the top and the tile you're on to the start of its row, so focus stays in one place. On "Who's watching?" the light takes the colour of the profile you're on. Turning animations off in the system (Windows *Show animations*, Android *Remove animations*) stops the beam and the dust.
+
+- **Profiles** (Netflix-style): "Who's watching?", avatar + colour, optional PIN, kids mode (hides adult channel groups and adult addons). Each profile has its own library, progress, settings, channel order and favourites, and can switch individual addons off.
+- **Stremio account sync**: Settings → *Sign in with Stremio* opens stremio.com to approve the device (on a TV, scan the QR code with a phone); no password is typed into Kolnoa. The account's addons, with their configurations, sync both ways. You can also import the Stremio library into a profile.
+- **IPTV**: Xtream Codes accounts, M3U links, or uploaded M3U files.
+  - Live TV page: groups, channel list with now-playing, preview player, schedule.
+  - Full-screen watching, TV-box style: channel up/down, number keys to jump, **0 = last channel**; **OK / Enter opens the channel list over the video** (groups | channels with what's on, the picture keeps playing); after every zap a **mini-guide** at the bottom shows now / next, and ◀ ▶ browse what's on the other channels without switching (OK watches the one shown).
+  - Opens on the last channel watched (Settings → "Start on the last TV channel watched", on by default).
+  - TV guide grid on desktop, Android TV and phones (XMLTV, only the playlist's channels are kept in memory): now = watch, past = catch-up, future = record.
+  - Catch-up: Xtream archive, plus M3U `catchup` types (`shift`, `append`, `default`, `flussonic`, `xc`).
+  - Simultaneous-connection limits are respected (zapping closes the previous stream first).
+  - IPTV movies and series appear in Board, Discover and Search through a built-in addon.
+  - Live subtitles: text/teletext tracks and CEA-608 captions, drawn with the profile's subtitle style; bitmap subtitles are burned in on the PC.
+  - Channel customization per profile: reorder (drag or arrows), hide, favourites, A–Z, reset; manual guide matching (🗓).
+  - **Your own channel numbers** (e.g. make channel 12 answer to 12): the Number field under the preview (desktop), # on a channel row (Android TV) or a tap on the channel's number (phone). Your number always wins: a channel that had it moves to the next free one.
+  - Android: *Guide* on every channel and in the player lists the channel's programmes by day — earlier ones replay from the provider's archive (⏪), the current one plays live, future ones are recorded with one press.
+- **Pause / rewind live TV**: the seek bar spans the current programme from the TV guide. Inside the local 90-minute buffer it seeks directly (desktop: ffmpeg HLS session; Android: the engine mirrors HLS channels into a local buffer). Earlier than the buffer, on channels with catch-up, playback re-opens from the provider's archive at that moment; LIVE returns to the live edge, "⟲ Start over" jumps to the programme start.
+- **Recording**: ● on a channel, in the full-screen player, or on any programme in the schedule / guide. Guide recordings start 1 minute early and end 3 minutes late. Recording is pure JS, no ffmpeg: HLS segments (AES-128 supported) or the raw TS stream go straight to disk. The Recordings page plays, stops and deletes.
+  - Desktop: closing the window keeps Kolnoa in the tray while recordings are pending.
+  - Android: a foreground notification keeps the app alive.
+- **Addons**: install by URL or `stremio://` link, official + community catalogs (Android: Settings → *Browse addons*), configure, reorder (order = priority), uninstall.
+- **Board / Discover / Search**, **Detail** (seasons, episodes, streams, trailers, mark watched), **Library**, **Calendar + notifications** (Android: *New & upcoming episodes* at the top of the Library).
+- **Player**: picks the source itself: the resumed stream, then the addons' streams in addon order (same binge group first for the next episode). A source that fails, or doesn't start within 90 seconds, is replaced by the next one; *Source* in the controls lists them all for switching by hand, keeping the position. Custom controls, speed, picture mode (fit / fill-crop / stretch, remembered), resume.
+  - Subtitles: from addons (with the OpenSubtitles hash), the stream's own, and embedded tracks. Legacy encodings are detected (Hebrew windows-1255 etc.). RTL-aware.
+- **Torrents**: built-in WebTorrent engine (desktop; best-effort on Android).
+- **Updates**: *Settings → Updates* checks the latest [release](https://github.com/HenHat583/kolnoa/releases/latest) on start (at most every 6 hours; switch off there) and on demand. The Windows installer downloads, is checked against the release's `SHA256SUMS.txt`, and installs over the app silently, then Kolnoa reopens. On Android the matching APK (TV or phone) is downloaded and checked the same way, then handed to the system installer (allow *Install unknown apps* for Kolnoa once; Android only accepts an update signed with the same key). The portable exe only links to the release page. A dot on *Settings* shows when an update is waiting.
+
+</details>
+
+## Controls
+
+- **Keyboard (PC)**: space play/pause, ←/→ seek, ↑/↓ volume (VOD) or channel (live), f fullscreen, m mute, z picture mode, n next episode, g/h subtitle delay, r record (live).
+- **TV remote**: arrows move focus, OK selects, Back goes back.
+  - In a player, OK opens the controls; Back closes them, then leaves.
+  - Live: ↑/↓ change channel, OK opens the channel list, ←/→ browse the mini-guide right after a zap (else rewind / skip and show the controls), digits jump to a channel number, 0 = last channel, Guide opens the TV guide grid, Info the mini-guide, Menu the channel's programmes, Record records.
+  - Open the PC app with `?tv` to use a remote or keyboard there too.
+- **Touch**: tap shows the controls; double-tap the left or right third to skip; on Android, swipe up/down on the left half for brightness, on the right half for volume.
+
+## For developers
 
 One codebase, three apps:
 
@@ -49,7 +209,7 @@ One codebase, three apps:
 
 Each app keeps its own data: profiles, playlists and recordings live on the device. Signing in to the same Stremio account keeps addons in sync between them.
 
-## Build
+### Build
 
 ```
 npm install
@@ -74,44 +234,7 @@ npm run app               # Electron window on the current build
 
 Android builds need JDK 21, the Android SDK (platform 36, build-tools 36, NDK 28.2, CMake 3.22) and `android-native/local.properties` with `sdk.dir`; `tools/setup-android-sdk.ps1` installs the SDK. `node tools/build-engine.mjs` bundles the engine for Android (run it after changing `server/`). Release APKs are signed with `android-native/keystore/kolnoa.jks` + `keystore.properties` (a copy of `android/keystore/`). Those files are not in the repo; without them the build falls back to the debug key. Keep the key safe: updates only install over a build signed with the same key. `./gradlew -PwithX86 …` adds x86_64 for emulator test builds.
 
-## Features
-
-- **Look and feel**: dark, artwork-first screens in the Rubik typeface (Latin and Hebrew) on every app. Home opens on a featured title — its backdrop, logo, rating, year and synopsis — with Play and More info; on Android TV the top of Home follows whichever poster the remote is on, and the side menu is a slim icon rail that widens when you move into it. The main action is always the white button. The PC window has its own dark title bar and remembers its size and position.
-- **Room light** (0.6): the screen is lit by whatever you're on. The focused poster or featured title is blurred into a soft light behind the whole UI, in its own colours; a slow projector beam in that colour sways from the top, with dust drifting up through it. The selected tile rises with a white rim, blooms underneath in the colour of its art, and a single sweep of light crosses it. New featured titles arrive in one staggered movement (logo, facts, story), backdrops drift slowly closer, and on Android TV the row you're on slides to the top and the tile you're on to the start of its row, so focus stays in one place. On "Who's watching?" the light takes the colour of the profile you're on. Turning animations off in the system (Windows *Show animations*, Android *Remove animations*) stops the beam and the dust.
-
-- **Profiles** (Netflix-style): "Who's watching?", avatar + colour, optional PIN, kids mode (hides adult channel groups and adult addons). Each profile has its own library, progress, settings, channel order and favourites, and can switch individual addons off.
-- **Stremio account sync**: Settings → *Sign in with Stremio* opens stremio.com to approve the device (on a TV, scan the QR code with a phone); no password is typed into Kolnoa. The account's addons, with their configurations, sync both ways. You can also import the Stremio library into a profile.
-- **IPTV**: Xtream Codes accounts, M3U links, or uploaded M3U files.
-  - Live TV page: groups, channel list with now-playing, preview player, schedule.
-  - Full-screen watching: channel up/down, number keys to jump, info banner.
-  - TV guide grid (XMLTV, only the playlist's channels are kept in memory).
-  - Catch-up: Xtream archive, plus M3U `catchup` types (`shift`, `append`, `default`, `flussonic`, `xc`).
-  - Simultaneous-connection limits are respected (zapping closes the previous stream first).
-  - IPTV movies and series appear in Board, Discover and Search through a built-in addon.
-  - Live subtitles: text/teletext tracks and CEA-608 captions, drawn with the profile's subtitle style; bitmap subtitles are burned in on the PC.
-  - Channel customization per profile: reorder (drag or arrows), hide, favourites, custom numbers, A–Z, reset; manual guide matching (🗓).
-  - Android: *Guide* on every channel and in the player lists the channel's programmes by day — earlier ones replay from the provider's archive (⏪), the current one plays live, future ones are recorded with one press.
-- **Pause / rewind live TV**: the seek bar spans the current programme from the TV guide. Inside the local 90-minute buffer it seeks directly (desktop: ffmpeg HLS session; Android: the engine mirrors HLS channels into a local buffer). Earlier than the buffer, on channels with catch-up, playback re-opens from the provider's archive at that moment; LIVE returns to the live edge, "⟲ Start over" jumps to the programme start.
-- **Recording**: ● on a channel, in the full-screen player, or on any programme in the schedule / guide. Guide recordings start 1 minute early and end 3 minutes late. Recording is pure JS, no ffmpeg: HLS segments (AES-128 supported) or the raw TS stream go straight to disk. The Recordings page plays, stops and deletes.
-  - Desktop: closing the window keeps Kolnoa in the tray while recordings are pending.
-  - Android: a foreground notification keeps the app alive.
-- **Addons**: install by URL or `stremio://` link, official + community catalogs (Android: Settings → *Browse addons*), configure, reorder (order = priority), uninstall.
-- **Board / Discover / Search**, **Detail** (seasons, episodes, streams, trailers, mark watched), **Library**, **Calendar + notifications** (Android: *New & upcoming episodes* at the top of the Library).
-- **Player**: picks the source itself: the resumed stream, then the addons' streams in addon order (same binge group first for the next episode). A source that fails, or doesn't start within 90 seconds, is replaced by the next one; *Source* in the controls lists them all for switching by hand, keeping the position. Custom controls, speed, picture mode (fit / fill-crop / stretch, remembered), resume.
-  - Subtitles: from addons (with the OpenSubtitles hash), the stream's own, and embedded tracks. Legacy encodings are detected (Hebrew windows-1255 etc.). RTL-aware.
-- **Torrents**: built-in WebTorrent engine (desktop; best-effort on Android).
-- **Updates**: *Settings → Updates* checks the latest [release](https://github.com/HenHat583/kolnoa/releases/latest) on start (at most every 6 hours; switch off there) and on demand. The Windows installer downloads, is checked against the release's `SHA256SUMS.txt`, and installs over the app silently, then Kolnoa reopens. On Android the matching APK (TV or phone) is downloaded and checked the same way, then handed to the system installer (allow *Install unknown apps* for Kolnoa once; Android only accepts an update signed with the same key). The portable exe only links to the release page. A dot on *Settings* shows when an update is waiting.
-
-## Controls
-
-- **Keyboard (PC)**: space play/pause, ←/→ seek, ↑/↓ volume (VOD) or channel (live), f fullscreen, m mute, z picture mode, n next episode, g/h subtitle delay, r record (live).
-- **TV remote**: arrows move focus, OK selects, Back goes back.
-  - In a player, OK opens the controls; Back closes them, then leaves.
-  - Live: ↑/↓ change channel, ←/→ rewind or skip inside the time-shift window, digits jump to a channel number, Guide / Info / Menu opens the channel's programme guide, Record records.
-  - Open the PC app with `?tv` to use a remote or keyboard there too.
-- **Touch**: tap shows the controls; double-tap the left or right third to skip; on Android, swipe up/down on the left half for brightness, on the right half for volume.
-
-## Layout
+### Layout
 
 - `server/`: the engine.
   - Same code on PC (in-process in Electron) and Android (bundled by `tools/build-engine.mjs`, run in-process on nodejs-mobile / Node 18 through JNI).
@@ -129,17 +252,18 @@ Android builds need JDK 21, the Android SDK (platform 36, build-tools 36, NDK 28
 - `android/`: the former Capacitor (WebView) app, kept for reference; its keystore is the release key.
 - `test/`: end-to-end suites and the fake provider.
 
-## Testing
+### Testing
 
 `test/fake-provider.mjs` (port 8901) serves two live HLS channels with `shift` catch-up and an XMLTV guide, plus a Stremio addon with a test movie and series whose streams fail on purpose (a broken link, and with `/slow/` one that never answers) before a good one, and Hebrew windows-1255 subtitles. Every suite starts it when needed and uses its own data folder under `test/.run/`; your real profiles and playlists are never touched.
 
 - `test/desktop.mjs`: the web UI in Chrome against a fresh engine, or the packaged app with `--electron` (`npx electron-builder --win --dir --config.directories.output=build-out` first). Profiles, automatic source fallback, subtitles, picture mode, progress, next episode, live first frame, pause / behind live / back to live, catch-up seeking, recording.
 - `test/android.mjs`: installs the debug APK on the `kolnoa_tv` or `kolnoa_phone` emulator, seeds the on-device engine over `adb forward`, then drives the real UI — remote keys on TV, taps on the phone — and checks that video moves by comparing screen frames. Refuses to run on a physical device (it wipes app data).
 - Results: `test/.out/<suite>.json` and screenshots in `test/.out/<suite>/`.
+- `tools/demo-provider.mjs`: the same URLs with ten invented channels, a day of guide, movies, series and generated artwork, for README screenshots (`FAKE_PORT=9001 node tools/demo-provider.mjs`, then `seed()` from `test/lib.mjs`).
 
 The `kolnoa-tester` agent (`.claude/agents/kolnoa-tester.md`) runs all of it in Claude Code, reviews the screenshots for layout and focus problems, and reports failures with the likely cause.
 
-## Releasing
+### Releasing
 
 The in-app updater finds releases by this contract, so keep it:
 

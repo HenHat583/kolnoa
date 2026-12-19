@@ -26,9 +26,13 @@ export function organize(channels, tv = {}, { kids = false, edit = false } = {})
   for (const g of groups) lists[g] = applyOrder(byGroup.get(g), tv.channelOrder?.[g], (c) => c.id).filter((c) => edit || !hidden.has(c.id));
   const all = groups.flatMap((g) => lists[g]).filter((c) => !hiddenGroups.has(c.group) && !hidden.has(c.id));
 
-  // Numbers: custom → provider → position in "All".
-  const numbers = new Map();
-  all.forEach((c, i) => numbers.set(c.id, +tv.numbers?.[c.id] || c.num || i + 1));
+  // Numbers: custom → provider → position in "All". A custom number wins: whatever else had it moves to the next free one,
+  // so every number reaches exactly one channel.
+  const numbers = new Map(), taken = new Set();
+  const give = (c, n) => { numbers.set(c.id, n); taken.add(n); };
+  for (const c of all) { const n = +tv.numbers?.[c.id]; if (n > 0 && !taken.has(n)) give(c, n); }
+  for (const c of all) if (!numbers.has(c.id) && c.num > 0 && !taken.has(c.num)) give(c, c.num);
+  all.forEach((c, i) => { if (numbers.has(c.id)) return; let n = i + 1; while (taken.has(n)) n++; give(c, n); });
   const visible = new Map(all.map((c) => [c.id, c]));
   const pick = (ids = []) => ids.map((id) => visible.get(id)).filter(Boolean);
 
@@ -37,6 +41,13 @@ export function organize(channels, tv = {}, { kids = false, edit = false } = {})
   lists[RECENT] = pick(tv.recent);
   return { groups, lists, numberOf: (id) => numbers.get(id), byNumber: (n) => all.find((c) => numbers.get(c.id) === n) };
 }
+
+// A channel's own number (empty = automatic); another channel holding that number gives it up.
+export const withNumber = (numbers = {}, id, n) => {
+  const out = Object.fromEntries(Object.entries(numbers).filter(([k, v]) => k !== id && +v !== +n));
+  if (+n > 0) out[id] = +n;
+  return out;
+};
 
 export const move = (list, from, to) => {
   const out = [...list];

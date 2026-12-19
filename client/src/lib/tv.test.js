@@ -27,4 +27,14 @@ test('edit mode shows hidden; kids drops adult groups', () => {
   assert.ok(!organize(channels, {}, { kids: true }).groups.includes('Adult'));
 });
 
+test('a custom number wins over provider and position numbers', () => {
+  const list = [ch('x', 'A', 12), ch('y', 'A'), ch('z', 'A'), ch('w', 'A', 3)];
+  const o = organize(list, { numbers: { z: 12 } });
+  assert.equal(o.byNumber(12).id, 'z');
+  assert.equal(o.numberOf('x'), 1); // lost 12, takes the next free from its position
+  assert.equal(o.numberOf('y'), 2);
+  assert.equal(o.numberOf('w'), 3);
+  assert.equal(new Set(list.map((c) => o.numberOf(c.id))).size, list.length);
+});
+
 test('move', () => assert.deepEqual(move(['a', 'b', 'c'], 2, 0), ['c', 'a', 'b']));

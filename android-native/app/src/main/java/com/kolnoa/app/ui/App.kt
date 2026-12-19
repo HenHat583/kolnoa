@@ -62,7 +62,12 @@ import androidx.compose.material3.Badge
 import androidx.compose.material3.BadgedBox
 import com.kolnoa.app.data.Store
 import com.kolnoa.app.data.Updater
+import com.kolnoa.app.data.ALL
+import com.kolnoa.app.data.ChannelCache
+import com.kolnoa.app.data.bool
 import com.kolnoa.app.data.str
+import com.kolnoa.app.data.strs
+import com.kolnoa.app.ui.screens.GuideScreen
 import com.kolnoa.app.ui.screens.DetailScreen
 import com.kolnoa.app.ui.screens.DiscoverScreen
 import com.kolnoa.app.ui.screens.HomeScreen
@@ -93,6 +98,7 @@ object Routes {
     fun player(type: String, id: String, video: String, t: Double? = null, stream: String? = null) =
         "player?type=${e(type)}&id=${e(id)}&video=${e(video)}&t=${t ?: -1.0}&s=${e(stream)}"
     fun watch(ch: String, group: String, from: Long? = null) = "watch/${e(ch)}?g=${e(group)}&from=${from ?: -1}"
+    fun guide(group: String) = "guide?g=${e(group)}"
 }
 
 @Composable
@@ -110,6 +116,8 @@ fun Root() {
     }
 }
 
+private var resumed = false
+
 @Composable
 private fun AppNav() {
     val nav = rememberNavController()
@@ -120,6 +128,15 @@ private fun AppNav() {
     val upd by Updater.state.collectAsStateWithLifecycle()
     val hasUpdate = upd is Updater.S.Available || upd is Updater.S.Downloading || upd is Updater.S.Ready
     val host = @Composable { m: Modifier -> Host(nav, m) }
+    // Like a TV box: open on the last channel watched (once per app start, not on every profile switch or rotation).
+    LaunchedEffect(Unit) {
+        if (resumed) return@LaunchedEffect
+        resumed = true
+        val s = Store.s
+        val id = s.tv.strs("recent").firstOrNull() ?: return@LaunchedEffect
+        if (!s.settings.bool("startOnLive") || s.sources.isEmpty()) return@LaunchedEffect
+        if (runCatching { ChannelCache.get() }.getOrNull()?.any { it.str("id") == id } == true) nav.navigate(Routes.watch(id, ALL))
+    }
     if (!shell) return host(Modifier.fillMaxSize())
     if (tv) {
         Box(Modifier.fillMaxSize()) {
@@ -225,6 +242,7 @@ private fun Host(nav: NavHostController, modifier: Modifier) {
             PlayerScreen(nav, a.getString("type")!!, a.getString("id")!!, a.getString("video")!!,
                 a.getString("t")?.toDoubleOrNull()?.takeIf { it >= 0 }, a.getString("s")?.ifEmpty { null })
         }
+        composable("guide?g={g}") { b -> GuideScreen(nav, b.arguments?.getString("g")?.ifEmpty { null } ?: ALL) }
         composable("watch/{ch}?g={g}&from={from}") { b ->
             val a = b.arguments!!
             LivePlayerScreen(nav, a.getString("ch")!!, a.getString("g") ?: "", a.getString("from")?.toLongOrNull()?.takeIf { it > 0 })

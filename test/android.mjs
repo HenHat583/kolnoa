@@ -14,7 +14,7 @@ const FLAVOR = TV ? 'tv' : 'mobile';
 const SDK = process.env.ANDROID_HOME || path.join(os.homedir(), 'AppData', 'Local', 'Android', 'Sdk');
 const ADB = path.join(SDK, 'platform-tools', 'adb.exe');
 const AVD = TV ? 'kolnoa_tv' : 'kolnoa_phone';
-const PORT = TV ? 6400 : 6402;
+const PORT = +arg('port', TV ? 5570 : 5572); // not 64xx: Windows reserves 6360-7270 on some machines (netsh int ipv4 show excludedportrange protocol=tcp)
 const SERIAL = arg('serial', `emulator-${PORT}`);
 const PKG = TV ? 'com.kolnoa.app.tv' : 'com.kolnoa.app';
 const FWD = TV ? 18787 : 18788;
@@ -160,7 +160,8 @@ await r.step('live TV: open a channel', async () => {
 });
 
 await r.step('live TV: pause → behind live → resume', async () => {
-  if (TV) { await key('DPAD_CENTER'); await sleep(500); await key('DPAD_CENTER'); } // show controls (focus on Pause), press it
+  // OK opens the channel list now: Right shows the controls (focus on Pause) once the mini-guide that follows a zap is gone.
+  if (TV) { await waitFor(async () => !find(/other channels/), 10_000); await key('DPAD_RIGHT'); await sleep(500); await key('DPAD_CENTER'); }
   else { sh('input tap 500 300'); await sleep(500); await tap(/^Pause$/); }
   await sleep(7000);
   const paused = await waitText(/Paused · .* behind live/, 8000);
@@ -172,12 +173,48 @@ await r.step('live TV: pause → behind live → resume', async () => {
 });
 
 await r.step('live TV: zap to the next channel', async () => {
-  if (TV) { await key('BACK'); await sleep(800); } // hide the controls (on the phone Back would leave the player)
+  if (TV) await sleep(6000); // the controls hide by themselves while playing (Back would leave the player once they have)
   await key('CHANNEL_DOWN');
   const on2 = await waitText(/Kolnoa Test 2/, 10_000);
   assert(await playing(30_000), 'channel 2 did not play');
   shot('06-zap');
   assert(on2, 'channel name never changed to Kolnoa Test 2');
+});
+
+await r.step('live TV: the mini-guide shows another channel without switching; OK / Watch switches to it', async () => {
+  // The mini-guide after the zap is gone by now: Info brings it back for 5 s, Right browses at once (the phone's › does the same;
+  // a UI dump to find › can take longer than 5 s on the emulator). One dump checks both, browsing lasts 8 s.
+  await sleep(6000); await key('INFO', 'DPAD_RIGHT');
+  const browsing = await waitFor(async () => { const d = dump() || []; return d.some((x) => /OK: watch this channel|Tap Watch to switch/.test(x.text)) && d.some((x) => x.text === 'Kolnoa Test 1'); }, 6000);
+  assert(browsing, 'not browsing channel 1 in the mini-guide');
+  shot('06a-mini-guide'); // (no playing() check here: it takes seconds, and browsing ends by itself after 8 s)
+  if (TV) await key('DPAD_CENTER'); else await tap(/^Watch$/);
+  assert(await waitFor(async () => find(/^Kolnoa Test 1$/) && !find(/OK: watch|Tap Watch/), 8000), 'did not switch to channel 1');
+  assert(await playing(30_000), 'channel 1 did not play');
+});
+
+await r.step('live TV: 0 = last channel', async () => {
+  await key('0');
+  assert(await waitText(/^Kolnoa Test 2$/, 8000), 'did not go back to channel 2');
+  assert(await playing(30_000), 'channel 2 did not play');
+});
+
+await r.step('live TV: the channel list over the video; picking switches', async () => {
+  if (TV) sh('input keyevent --duration 150 KEYCODE_DPAD_CENTER'); // held like a real remote: the release must not pick a channel
+  else { await waitFor(async () => !find(/other channels/), 10_000); sh('input tap 600 300'); await tap(/^Channel list$/); }
+  await sleep(1200); shot('06c0-after-ok');
+  const open = await waitText(/^All channels$/, 15_000); // the UI dump can stall while video plays
+  shot('06c-channel-list');
+  assert(open, `no channel list (focus: ${focusedLabel()})`);
+  if (TV) assert(/Kolnoa Test 2/.test(focusedLabel() || ''), `the remote is on ${focusedLabel()}, not the playing channel`);
+  assert(await playing(15_000), 'the video stopped behind the list');
+  if (TV) { await key('DPAD_UP'); await sleep(300); assert(/Kolnoa Test 1/.test(focusedLabel() || ''), `focus on ${focusedLabel()}`); await key('DPAD_CENTER'); }
+  else await tap(/^Kolnoa Test 1$/);
+  assert(await waitFor(async () => { const d = dump(); return d && !d.some((x) => x.desc === 'Playing now'); }, 5000), 'the list stayed open'); // (not "All channels": the mini-guide shows the group too)
+  assert(await playing(30_000), 'channel 1 did not play');
+  // What plays is saved as watched after 3 s (the mini-guide with the name is gone too fast for slow UI dumps)
+  const ch1 = (await call('GET', '/api/iptv/channels')).find((c) => c.name === 'Kolnoa Test 1').id;
+  assert(await waitFor(async () => (await call('GET', '/api/state?profile=' + await testerId(call))).profileData.tv.recent?.[0] === ch1, 10_000), 'not on channel 1');
 });
 
 await r.step('live TV: Back leaves the player', async () => {
@@ -210,6 +247,68 @@ await r.step('live TV: guide → an earlier programme plays from the archive', a
   assert(c, 'the archive did not play');
   for (let i = 0; i < 3 && !find(/Kolnoa Test 1/); i++) await key('BACK');
   return 'catch-up playing';
+});
+
+let ch2Id;
+await r.step('live TV: own channel number 12; the number keys reach it', async () => {
+  for (let i = 0; i < 3 && !find(/Kolnoa Test 1/); i++) await key('BACK');
+  const n = await waitText(/^Kolnoa Test 2$/, 10_000);
+  if (TV) { // the remote only: a tap would put the TV in touch mode for the steps after
+    if (!/Kolnoa Test/.test(focusedLabel() || '')) { await focus(/^Live TV/, 'DPAD_UP', 8); await key('DPAD_RIGHT', 'DPAD_RIGHT'); }
+    await focus(/Kolnoa Test 2/, 'DPAD_DOWN', 4);
+    await focus(/^Channel number$/, 'DPAD_RIGHT', 3);
+    await key('DPAD_CENTER');
+  } else {
+    const b = dump().filter((x) => x.desc === 'Channel number').sort((a, c) => Math.abs(a.y - n.y) - Math.abs(c.y - n.y))[0];
+    assert(b, 'no Channel number button on the row');
+    sh(`input tap ${b.x} ${b.y}`);
+  }
+  assert(await waitText(/Number for Kolnoa Test 2/, 6000), 'no number dialog');
+  await sleep(500); sh('input text 12'); await sleep(500);
+  shot('07c-number');
+  await key('ENTER'); // single-line field: Enter = Done = Save
+  if (await waitText(/Number for Kolnoa Test 2/, 1500)) await tap(/^Save$/);
+  const chs = await call('GET', '/api/iptv/channels');
+  ch2Id = chs.find((c) => c.name === 'Kolnoa Test 2').id;
+  const nums = await waitFor(async () => { const x = (await call('GET', '/api/state?profile=' + await testerId(call))).profileData.tv.numbers; return x[ch2Id] === 12 && x; }, 6000);
+  assert(nums, 'number not saved');
+  assert(await waitText(/^12$/, 5000), 'the row does not show 12');
+  if (TV) { await key('DPAD_LEFT', 'DPAD_LEFT'); await focus(/Kolnoa Test 1/, 'DPAD_UP', 4); await key('DPAD_CENTER'); } else await tap(/^Kolnoa Test 1$/);
+  assert(await playing(30_000), 'channel 1 did not play');
+  await key('1', '2');
+  assert(await waitText(/^Kolnoa Test 2$/, 8000), '1 2 did not reach channel 2');
+  assert(await playing(30_000), 'channel 2 did not play');
+  await sleep(3000); // watched long enough to count: the app reopens on it
+  for (let i = 0; i < 3 && !find(/Kolnoa Test 1/); i++) await key('BACK');
+  return 'Kolnoa Test 2 = 12';
+});
+
+await r.step('live TV: TV guide grid — pages in time; a future programme is set to record', async () => {
+  if (TV) { // Back from the player can leave focus in the side menu: from there Right goes to the groups, Up from them to the button
+    if (!/Kolnoa Test|channels|watched|Kolnoa test/.test(focusedLabel() || '')) { await focus(/^Live TV/, 'DPAD_UP', 8); await key('DPAD_RIGHT'); }
+    else await key('DPAD_LEFT');
+    await focus(/^TV guide$/, 'DPAD_UP', 10); await key('DPAD_CENTER');
+  } else await tap(/^TV guide$/);
+  assert(await waitText(/^Show 1-/, 15_000), 'the guide shows no programmes');
+  const titles = () => new Set((dump() || []).map((x) => x.text).filter((t) => /^(● )?Show 1-/.test(t)));
+  const first = titles();
+  shot('07d-guide');
+  if (TV) { assert(/Show 1-/.test(focusedLabel() || ''), `focus on ${focusedLabel()}`); for (let i = 0; i < 8; i++) await key('DPAD_RIGHT'); }
+  else { await tap(/^Later$/); await tap(/^Later$/); }
+  await sleep(800);
+  const later = [...titles()].filter((t) => !first.has(t));
+  assert(later.length, 'the window did not move');
+  shot('07e-guide-later');
+  const before = (await call('GET', '/api/recordings')).length;
+  const title = TV ? (focusedLabel() || '').match(/Show 1-\d\d:\d\d/)?.[0] : later.at(-1);
+  if (TV) await key('DPAD_CENTER'); else await tap(new RegExp('^' + title + '$'));
+  const rec = await waitFor(async () => { const l = await call('GET', '/api/recordings'); return l.length > before && l.at(-1); }, 8000);
+  assert(rec, 'no recording set from the guide');
+  await call('POST', `/api/recordings/${rec.id}/stop`).catch(() => {});
+  await call('DELETE', `/api/recordings/${rec.id}`).catch(() => {});
+  await key('BACK');
+  if (TV) await key('DPAD_LEFT'); // the remote back on the side menu, where the next step starts
+  return `${later.length} later programmes; set “${rec.title}”`;
 });
 
 await r.step('movie: detail → Play → automatic source (404 skipped)', async () => {
@@ -432,6 +531,17 @@ await r.step('settings: Browse addons dialog opens', async () => {
   shot('13-addon-browser');
   await key('BACK');
   return list ? (/Couldn't/.test(label(list)) ? 'dialog opens; list failed to load (no internet?)' : 'dialog opens, Official list loaded') : 'dialog opens; list still loading after 20 s';
+});
+
+await r.step('the app starts on the last channel watched', async () => {
+  await launch();
+  const on = await waitFor(async () => { const d = dump() || []; return d.some((x) => /other channels/.test(x.text)) && (d.find((x) => /^Kolnoa Test \d$/.test(x.text))?.text || '?'); }, 30_000);
+  assert(on, 'did not open in the player');
+  assert(on === 'Kolnoa Test 2', `opened on ${on}, not the last channel watched (Kolnoa Test 2)`);
+  assert(await playing(30_000), 'the channel did not play');
+  shot('14-resumed');
+  await key('BACK');
+  assert(await waitText(/Test movies|Kolnoa Test 1/, 10_000), 'Back did not leave the player');
 });
 
 await r.step('app still alive (no crash)', async () => {

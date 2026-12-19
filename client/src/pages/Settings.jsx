@@ -41,6 +41,7 @@ export default function Settings() {
       <section>
         <h2>Player</h2>
         <Toggle label="Autoplay next episode" checked={s.autoplayNext} onChange={(v) => saveSettings({ autoplayNext: v })} />
+        <Toggle label="Start on the last TV channel watched" checked={s.startOnLive} onChange={(v) => saveSettings({ startOnLive: v })} />
         <Select label="Seek step" value={String(s.seekStep)} options={['5', '10', '15', '30'].map((v) => ({ value: v, label: `${v} seconds` }))} onChange={(v) => saveSettings({ seekStep: +v })} />
         <Select label="Preferred audio language" value={s.audioLanguage} options={[{ value: '', label: 'File default' }, ...langOptions.slice(1)]} onChange={(v) => saveSettings({ audioLanguage: v })} />
       </section>

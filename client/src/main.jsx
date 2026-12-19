@@ -5,7 +5,8 @@ import '@fontsource-variable/rubik'; // Latin + Hebrew, bundled: the desktop app
 import './styles.css';
 import './live.css';
 import { NavBar, TopBar, Spinner, Empty, Ambient } from './components.jsx';
-import { useRoute } from './lib/router.js';
+import { useRoute, href } from './lib/router.js';
+import { ALL } from './lib/tv.js';
 import { load, useStore } from './lib/store.js';
 import { initPlatform, waitForEngine } from './lib/platform.js';
 import Board from './pages/Board.jsx';
@@ -23,6 +24,7 @@ import Recordings from './pages/Recordings.jsx';
 
 const PAGES = { '': Board, discover: Discover, library: Library, search: Search, detail: Detail, addons: Addons, calendar: Calendar, settings: Settings, tv: LiveTV, recordings: Recordings };
 
+let resumed = false;
 function App() {
   const loaded = useStore((s) => s.loaded);
   const profileId = useStore((s) => s.profileId);
@@ -30,6 +32,13 @@ function App() {
   const { parts, hash } = useRoute();
   useEffect(() => { initPlatform(); waitForEngine(load).catch(setError); }, []);
   useEffect(() => { if (parts[0] !== 'player') window.scrollTo(0, 0); }, [parts[0], parts[1], parts[2], parts[3]]);
+  // Like a TV box: open on the last channel watched (once per start, and only from the home screen).
+  const resume = useStore((s) => (s.settings?.startOnLive && s.iptvSources?.length && s.tv?.recent?.[0]) || null);
+  useEffect(() => {
+    if (resumed || !profileId) return;
+    resumed = true;
+    if (resume && !parts[0]) location.replace(href(['tv', 'watch'], { g: ALL, ch: resume }));
+  }, [profileId, resume]);
 
   if (error) return <Empty title="Can't reach the Kolnoa server">{error.message}</Empty>;
   if (!loaded) return <div className="boot"><Spinner label="Starting Kolnoa…" /></div>;

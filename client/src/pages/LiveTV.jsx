@@ -3,7 +3,7 @@ import { Icon, Spinner, Empty } from '../components.jsx';
 import LivePlayer from './LivePlayer.jsx';
 import { useStore, saveTv, req, currentProfile } from '../lib/store.js';
 import { useRoute, go, href } from '../lib/router.js';
-import { organize, move, ALL, FAV, RECENT } from '../lib/tv.js';
+import { organize, move, withNumber, ALL, FAV, RECENT } from '../lib/tv.js';
 import { playStream } from './Detail.jsx';
 import { AddSourceForm } from './Settings.jsx';
 import { useRecordings, record, stopRecording, recFor } from '../lib/recordings.js';
@@ -105,7 +105,7 @@ function Browse({ org, list, g, tv, edit, setEdit, selId }) {
   const canReorder = g !== ALL && g !== RECENT && !q;
   const moveCh = (from, to) => canReorder && saveList(move(list.map((c) => c.id), from, to));
   const toggleHidden = (c) => saveTv({ hidden: hidden.has(c.id) ? tv.hidden.filter((x) => x !== c.id) : [...(tv.hidden || []), c.id] });
-  const setNumber = (c, n) => { const numbers = { ...tv.numbers }; n ? (numbers[c.id] = +n) : delete numbers[c.id]; saveTv({ numbers }); };
+  const setNumber = (c, n) => saveTv({ numbers: withNumber(tv.numbers, c.id, n) });
   const moveGroup = (from, to) => saveTv({ groupOrder: move(org.groups, from, to) });
   const toggleGroup = (name) => saveTv({ hiddenGroups: hiddenGroups.has(name) ? tv.hiddenGroups.filter((x) => x !== name) : [...(tv.hiddenGroups || []), name] });
   const drag = useRef(null);
@@ -191,7 +191,7 @@ function Browse({ org, list, g, tv, edit, setEdit, selId }) {
                       <button className="icon-btn" disabled={i === 0} onClick={() => moveCh(i, i - 1)} aria-label="Move up"><Icon name="up" size={16} /></button>
                       <button className="icon-btn" disabled={i === shown.length - 1} onClick={() => moveCh(i, i + 1)} aria-label="Move down"><Icon name="down" size={16} /></button>
                     </>}
-                    <input className="num-input" type="number" min="1" placeholder="#" defaultValue={tv.numbers?.[c.id] || ''} onBlur={(e) => setNumber(c, e.target.value)} aria-label={`Channel number for ${c.name}`} />
+                    <input key={tv.numbers?.[c.id] || ''} className="num-input" type="number" min="1" placeholder="#" defaultValue={tv.numbers?.[c.id] || ''} onBlur={(e) => setNumber(c, e.target.value)} aria-label={`Channel number for ${c.name}`} />
                     <button className="icon-btn" onClick={() => setEpgFor(c)} aria-label="Match guide channel" title={c.epgMapped ? 'Guide matched manually' : 'Match guide channel'}>{c.epgMapped ? '🗓✓' : '🗓'}</button>
                     <button className="icon-btn" onClick={() => toggleHidden(c)} aria-label={hidden.has(c.id) ? 'Show channel' : 'Hide channel'}>{hidden.has(c.id) ? '🙈' : '👁'}</button>
                   </span>
@@ -204,7 +204,7 @@ function Browse({ org, list, g, tv, edit, setEdit, selId }) {
       </section>
 
       <section className="tv-preview">
-        {sel ? <Preview ch={sel} number={org.numberOf(sel.id)} onWatch={() => watch(sel)} /> : <Empty title="Pick a channel" />}
+        {sel ? <Preview ch={sel} number={org.numberOf(sel.id)} custom={tv.numbers?.[sel.id]} onNumber={(n) => setNumber(sel, n)} onWatch={() => watch(sel)} /> : <Empty title="Pick a channel" />}
       </section>
 
       {epgFor && <EpgMatcher ch={epgFor} onClose={() => setEpgFor(null)} />}
@@ -212,7 +212,7 @@ function Browse({ org, list, g, tv, edit, setEdit, selId }) {
   );
 }
 
-function Preview({ ch, number, onWatch }) {
+function Preview({ ch, number, custom, onNumber, onWatch }) {
   const epg = useEpg([ch.id], () => Date.now() - Math.max(1, ch.archive || 0) * 864e5, () => Date.now() + 24 * 3600e3, 120000);
   const list = epg[ch.id] || [];
   const now = nowOf(list), next = nextOf(list);
@@ -240,6 +240,11 @@ function Preview({ ch, number, onWatch }) {
           {recNow
             ? <button className="btn active" onClick={() => stopRecording(recNow.id)}>■ Stop recording</button>
             : <button className="btn" onClick={() => record(ch, now)}><span className="rec-ico">●</span>Record{now ? ' this programme' : ' 1 hour'}</button>}
+          <label className="num-edit" title="Your own number for this channel: the number keys jump to it. Empty = automatic.">
+            Number
+            <input key={ch.id + ':' + (custom || '')} className="num-input" type="number" min="1" placeholder={String(number ?? '#')} defaultValue={custom || ''}
+              onKeyDown={(e) => e.key === 'Enter' && e.currentTarget.blur()} onBlur={(e) => +e.target.value !== +(custom || 0) && onNumber(e.target.value)} aria-label={`Channel number for ${ch.name}`} />
+          </label>
         </div>
       </div>
       {list.length > 0 && (
@@ -294,54 +299,150 @@ function EpgMatcher({ ch, onClose }) {
 }
 
 // ---------- full-screen watching with zapping
-function Watch({ org, list, chId, g }) {
+// Remote / keyboard: ↑↓ zap · digits jump to a number (0 alone = last channel) · Enter = channel list over the video ·
+// after a zap the mini-guide shows at the bottom: ◀ ▶ browse what's on the other channels, Enter watches the one shown.
+const pct = (p) => `${((Date.now() - p.s) / (p.e - p.s)) * 100}%`;
+function Watch({ org, list, chId, g, tv }) {
   const idx = Math.max(0, list.findIndex((c) => c.id === chId));
   const ch = list[idx] || org.lists[ALL].find((c) => c.id === chId);
   const epg = useEpg(ch ? [ch.id] : [], () => Date.now() - 24 * 3600e3, () => Date.now() + 6 * 3600e3);
   const [digits, setDigits] = useState('');
   const [banner, setBanner] = useState(true);
-  const zapTo = (c) => c && location.replace(href(['tv', 'watch'], { g, ch: c.id }));
-  const zap = (d) => list.length && zapTo(list[(idx + d + list.length) % list.length]);
-  useEffect(() => { setBanner(true); const t = setTimeout(() => setBanner(false), 5000); return () => clearTimeout(t); }, [ch?.id]);
+  const [browse, setBrowse] = useState(0); // mini-guide: how many channels away from the one playing
+  const [picker, setPicker] = useState(false);
+  const pickerKey = useRef();
+  const n = list.length;
+  const shown = browse && n ? list[(((idx + browse) % n) + n) % n] : ch;
+  const shownEpg = useEpg(browse && shown ? [shown.id] : [], () => Date.now() - 60000, () => Date.now() + 6 * 3600e3);
+  const zapTo = (c, grp = g) => c && location.replace(href(['tv', 'watch'], { g: grp, ch: c.id }));
+  const zap = (d) => n && zapTo(list[(idx + d + n) % n]);
+  // Last channel: the one before this.
+  const hist = useRef({ cur: null, last: null });
+  if (ch && hist.current.cur !== ch.id) hist.current = { cur: ch.id, last: hist.current.cur };
+  const last = () => {
+    const c = org.lists[ALL].find((x) => x.id === hist.current.last);
+    c && zapTo(c, list.includes(c) ? g : ALL);
+  };
+  useEffect(() => { setBanner(true); setBrowse(0); }, [ch?.id]);
+  useEffect(() => {
+    if (!banner) return;
+    const t = setTimeout(() => { setBanner(false); setBrowse(0); }, browse ? 8000 : 5000);
+    return () => clearTimeout(t);
+  }, [banner, browse, ch?.id]);
+  // What's watched is what the app reopens on (and Recently watched): saved once the zapping settles.
+  useEffect(() => {
+    if (!ch) return;
+    const t = setTimeout(() => saveTv({ recent: [ch.id, ...(tv.recent || []).filter((x) => x !== ch.id)].slice(0, 30) }), 3000);
+    return () => clearTimeout(t);
+  }, [ch?.id]);
   useEffect(() => {
     if (!digits) return;
-    const t = setTimeout(() => { zapTo(org.byNumber(+digits)); setDigits(''); }, 1500);
+    const t = setTimeout(() => { digits === '0' ? last() : zapTo(org.byNumber(+digits)); setDigits(''); }, 1500);
     return () => clearTimeout(t);
   }, [digits]);
   const keyRef = useRef();
   keyRef.current = (e) => {
     if (e.defaultPrevented || e.target.tagName === 'INPUT') return;
-    if (/^\d$/.test(e.key)) { setDigits((d) => (d + e.key).slice(-4)); return; }
+    if (picker) return pickerKey.current?.(e);
+    if (/^\d$/.test(e.key)) { e.preventDefault(); setDigits((d) => (d + e.key).slice(-4)); return; }
+    const inControls = document.activeElement?.closest('.live-controls');
     const fn = {
       ArrowUp: () => zap(-1), PageUp: () => zap(-1), ArrowDown: () => zap(1), PageDown: () => zap(1), ChannelUp: () => zap(-1), ChannelDown: () => zap(1),
-      Enter: () => setBanner((b) => !b), i: () => setBanner((b) => !b), g: () => go(['tv', 'guide'], { g }),
-      Escape: () => (document.activeElement?.closest('.live-controls') ? document.activeElement.blur() : !document.fullscreenElement && back()), Backspace: () => back(),
+      ArrowLeft: banner && !inControls && (() => setBrowse((b) => b - 1)), ArrowRight: banner && !inControls && (() => setBrowse((b) => b + 1)),
+      Enter: !inControls && (() => (browse ? zapTo(shown) : setPicker(true))),
+      i: () => setBanner((b) => !b), g: () => go(['tv', 'guide'], { g }), l: last, LastChannel: last,
+      Escape: () => (inControls ? document.activeElement.blur() : banner ? (setBanner(false), setBrowse(0)) : !document.fullscreenElement && back()), Backspace: () => back(),
     }[e.key];
     if (fn) { e.preventDefault(); fn(); }
   };
-  useEffect(() => { const on = (e) => keyRef.current(e); addEventListener('keydown', on); return () => removeEventListener('keydown', on); }, []);
+  // Capture phase: runs before the player's own keys, which skip whatever this handled.
+  useEffect(() => { const on = (e) => keyRef.current(e); addEventListener('keydown', on, true); return () => removeEventListener('keydown', on, true); }, []);
   const recs = useRecordings();
   const back = () => go(['tv'], { g, ch: ch?.id });
   if (!ch) return <Empty title="Channel not found"><a href="#/tv">Back to Live TV</a></Empty>;
-  const now = nowOf(epg[ch.id]), next = nextOf(epg[ch.id]);
+  const now = nowOf(epg[ch.id]);
   const recNow = recFor(recs, ch.id);
+  const info = browse ? shownEpg[shown.id] : epg[ch.id];
+  const sNow = nowOf(info), sNext = nextOf(info);
 
   return (
     <div className="watch">
       <LivePlayer key={ch.id} ch={ch} full title={`${org.numberOf(ch.id) ?? ''} ${ch.name}`} subtitle={now?.t} onBack={back} onZap={zap} onGuide={() => go(['tv', 'guide'], { g })}
+        onChannels={() => setPicker(true)} onLast={hist.current.last ? last : null}
         recording={!!recNow} onRecord={() => (recNow ? stopRecording(recNow.id) : record(ch, now))}
         epg={epg[ch.id]} archive={ch.archive > 0} />
       {digits && <div className="digits">{digits}</div>}
-      {banner && (
-        <div className="channel-banner">
-          <Logo ch={ch} size={64} />
-          <div>
-            <div><span className="ch-num">{org.numberOf(ch.id)}</span> <b>{ch.name}</b> <small className="muted">{groupLabel(g)}</small></div>
-            {now && <div><time>{hm(now.s)}–{hm(now.e)}</time> {now.t}<span className="ch-prog wide"><i style={{ width: `${((Date.now() - now.s) / (now.e - now.s)) * 100}%` }} /></span></div>}
-            {next && <div className="muted small">Next {hm(next.s)} · {next.t}</div>}
+      {banner && !picker && shown && (
+        <div className={'mini-guide' + (browse ? ' browsing' : '')}>
+          <button className="icon-btn" onClick={() => setBrowse((b) => b - 1)} aria-label="What's on the previous channel">‹</button>
+          <Logo ch={shown} size={64} />
+          <div className="mg-text">
+            <div><span className="ch-num">{org.numberOf(shown.id)}</span> <b>{shown.name}</b> <small className="muted">{groupLabel(g)}</small></div>
+            {sNow ? <div><time>{hm(sNow.s)}–{hm(sNow.e)}</time> {sNow.t}<span className="ch-prog wide"><i style={{ width: pct(sNow) }} /></span></div> : <div className="muted small">No guide for this channel</div>}
+            {sNext && <div className="muted small">Next {hm(sNext.s)} · {sNext.t}</div>}
+            <div className="muted small hint">{browse ? 'Enter: watch this channel · Esc: back' : '◀ ▶ what’s on other channels · Enter: channel list · 0: last channel'}</div>
           </div>
+          {browse !== 0 && <button className="btn primary" onClick={() => zapTo(shown)}>Watch</button>}
+          <button className="icon-btn" onClick={() => setBrowse((b) => b + 1)} aria-label="What's on the next channel">›</button>
         </div>
       )}
+      {picker && <ChannelPicker org={org} g={list.includes(ch) ? g : ALL} chId={ch.id} keyRef={pickerKey} onClose={() => setPicker(false)} onPick={(c, grp) => { setPicker(false); zapTo(c, grp); }} />}
+    </div>
+  );
+}
+
+// Channel list over the playing video: groups | channels with what's on. ↑↓ move, ←→ between the columns, Enter picks, Esc closes.
+function ChannelPicker({ org, g, chId, keyRef, onPick, onClose }) {
+  const groups = [ALL, FAV, RECENT, ...org.groups].filter((x) => x === ALL || org.lists[x]?.length);
+  const at = (x) => Math.max(0, (org.lists[x] || []).findIndex((c) => c.id === chId));
+  const [grp, setGrp] = useState(g);
+  const [sel, setSel] = useState(() => at(g));
+  const [col, setCol] = useState('ch');
+  const list = org.lists[grp] || [];
+  const gi = Math.max(0, groups.indexOf(grp));
+  const epg = useEpg(list.slice(0, 1000).map((c) => c.id), () => Date.now() - 60000, () => Date.now() + 3 * 3600e3);
+  const pickGroup = (x) => { setGrp(x); setSel(at(x)); };
+  const gRef = useRef(), lRef = useRef();
+  useEffect(() => { lRef.current?.querySelector('.on')?.scrollIntoView({ block: 'center' }); }, [grp]);
+  useEffect(() => { lRef.current?.querySelector('.on')?.scrollIntoView({ block: 'nearest' }); gRef.current?.querySelector('.on')?.scrollIntoView({ block: 'nearest' }); }, [sel, gi]);
+  const step = (d) => (col === 'ch' ? setSel((i) => Math.max(0, Math.min(list.length - 1, i + d))) : pickGroup(groups[Math.max(0, Math.min(groups.length - 1, gi + Math.sign(d)))]));
+  keyRef.current = (e) => {
+    const fn = {
+      ArrowUp: () => step(-1), ArrowDown: () => step(1), PageUp: () => step(-10), PageDown: () => step(10),
+      ArrowLeft: () => setCol('groups'), ArrowRight: () => setCol('ch'),
+      Enter: () => (col === 'groups' ? setCol('ch') : list[sel] && onPick(list[sel], grp)),
+      Escape: onClose, Backspace: onClose,
+    }[e.key];
+    if (fn) { e.preventDefault(); fn(); }
+  };
+  return (
+    <div className="ch-picker" onClick={onClose}>
+      <div className="ch-picker-panel" onClick={(e) => e.stopPropagation()}>
+        <ul className={'ch-picker-groups' + (col === 'groups' ? ' active' : '')} ref={gRef}>
+          {groups.map((x) => (
+            <li key={x}><button className={x === grp ? 'on' : ''} onClick={() => { pickGroup(x); setCol('ch'); }}><span>{groupLabel(x)}</span><small>{org.lists[x].length}</small></button></li>
+          ))}
+        </ul>
+        <ul className={'ch-picker-list' + (col === 'ch' ? ' active' : '')} ref={lRef}>
+          {list.map((c, i) => {
+            const now = nowOf(epg[c.id]);
+            return (
+              <li key={c.id}>
+                <button className={(i === sel ? 'on' : '') + (c.id === chId ? ' playing' : '')} onClick={() => onPick(c, grp)}>
+                  <span className="ch-num">{org.numberOf(c.id)}</span>
+                  <Logo ch={c} size={36} />
+                  <span className="ch-text">
+                    <b>{c.name}</b>
+                    {now ? <small>{hm(now.s)} {now.t}</small> : <small className="muted">{c.group}</small>}
+                    {now && <span className="ch-prog"><i style={{ width: pct(now) }} /></span>}
+                  </span>
+                </button>
+              </li>
+            );
+          })}
+          {!list.length && <li className="muted">No channels here</li>}
+        </ul>
+      </div>
     </div>
   );
 }

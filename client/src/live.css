@@ -122,9 +122,30 @@
 .live-badge { background: #e11d48; color: #fff; font-size: 10px; font-weight: 800; padding: 2px 6px; border-radius: 4px; margin-left: 6px; letter-spacing: .05em; }
 .live-controls .menu { bottom: 52px; right: 8px; }
 .watch { position: fixed; inset: 0; background: #000; z-index: 30; }
-.channel-banner { position: fixed; left: 50%; top: 76px; transform: translateX(-50%); z-index: 40; display: flex; gap: 14px; align-items: center; background: rgba(20,18,31,.92); border: 1px solid var(--line); border-radius: 14px; padding: 14px 18px; min-width: min(560px, 92vw); color: var(--text); pointer-events: none; }
-.channel-banner > div { display: flex; flex-direction: column; gap: 4px; }
-.channel-banner .ch-num { font-size: 22px; color: var(--accent-2); text-align: left; min-width: 0; }
+/* bottom mini-guide: what's on, and (◀ ▶) what's on the other channels, without switching */
+.mini-guide { position: fixed; left: 50%; bottom: 110px; /* above the player controls */ transform: translateX(-50%); z-index: 40; display: flex; gap: 14px; align-items: center; background: rgba(20,18,31,.94); border: 1px solid var(--line); border-radius: 16px; padding: 14px 16px; width: min(860px, 94vw); color: var(--text); box-shadow: 0 12px 40px rgba(0,0,0,.5); }
+.mini-guide.browsing { border-color: var(--accent); }
+.mini-guide .mg-text { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 4px; }
+.mini-guide .mg-text > div { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.mini-guide .ch-num { font-size: 22px; color: var(--accent-2); text-align: left; min-width: 0; }
+.mini-guide .icon-btn { font-size: 26px; line-height: 1; }
+.mini-guide .hint { opacity: .75; }
+/* channel list over the video */
+.ch-picker { position: fixed; inset: 0; z-index: 45; background: linear-gradient(90deg, rgba(0,0,0,.75), rgba(0,0,0,.35) 60%, transparent); }
+.ch-picker-panel { position: absolute; left: 0; top: 0; bottom: 0; display: flex; width: min(760px, 100vw); background: rgba(16,14,26,.93); border-right: 1px solid var(--line); }
+.ch-picker ul { list-style: none; margin: 0; padding: 14px 8px; overflow-y: auto; }
+.ch-picker-groups { flex: 0 0 220px; border-right: 1px solid var(--line); }
+.ch-picker-list { flex: 1; min-width: 0; }
+.ch-picker button { background: none; border: 0; width: 100%; display: flex; align-items: center; gap: 10px; padding: 8px 10px; border-radius: 10px; text-align: left; color: var(--muted); }
+.ch-picker-groups button { justify-content: space-between; }
+.ch-picker button .ch-text { flex: 1; min-width: 0; display: flex; flex-direction: column; }
+.ch-picker button b, .ch-picker button small { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.ch-picker button b { color: var(--text); font-weight: 550; }
+.ch-picker button.on { background: rgba(255,255,255,.08); color: var(--text); }
+.ch-picker ul.active button.on { background: var(--text); color: var(--bg); }
+.ch-picker ul.active button.on b, .ch-picker ul.active button.on small, .ch-picker ul.active button.on .ch-num { color: var(--bg); }
+.ch-picker button.playing b::after { content: ' ▶'; color: var(--accent-2); }
+.num-edit { display: inline-flex; align-items: center; gap: 6px; color: var(--muted); font-size: 13px; }
 .digits { position: fixed; top: 30px; right: 40px; z-index: 40; font-size: 64px; font-weight: 800; color: #fff; text-shadow: 0 2px 10px #000; font-variant-numeric: tabular-nums; }
 
 /* ---- guide */
@@ -159,8 +180,7 @@
   .group { flex: none; }
   .emoji-grid { grid-template-columns: repeat(5, 1fr); }
   .profile-tile .avatar { width: 96px !important; height: 96px !important; font-size: 48px !important; }
-  .channel-banner { top: 64px; }
-  .guide { padding: 0 8px 8px; }
+    .guide { padding: 0 8px 8px; }
   .profile-btn span:last-child { display: none; }
 }
 .live-player.compact .subtitles { bottom: 8%; }
