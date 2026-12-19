@@ -122,7 +122,8 @@ await r.step('emulator boots', async () => { await emulator(); return `${SERIAL}
 await r.step('install app', async () => {
   if (args.has('--build')) execFileSync(path.join(ROOT, 'android-native', 'gradlew.bat'), [`assemble${TV ? 'Tv' : 'Mobile'}Debug`, '-PwithX86'], { cwd: path.join(ROOT, 'android-native'), stdio: 'inherit', shell: true });
   assert(fs.existsSync(APK), `no APK at ${APK} (use --build)`);
-  adb('install', '-r', '-d', APK);
+  // A release build (other signing key, e.g. left by an update test) blocks installing the debug one over it; the data is wiped anyway.
+  try { adb('install', '-r', '-d', APK); } catch { try { adb('uninstall', PKG); } catch {} adb('install', APK); }
   sh(`pm clear ${PKG}`);
   return path.relative(ROOT, APK);
 });
