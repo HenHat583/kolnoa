@@ -221,6 +221,7 @@ npm test                  # parser, EPG, catch-up and channel-order tests
 End-to-end tests (fake IPTV provider + fake addon, isolated data; see [Testing](#testing)):
 
 ```
+node test/sources.mjs
 node test/desktop.mjs [--electron] [--slow]
 node test/android.mjs --tv|--phone [--build] [--keep]
 ```
@@ -256,6 +257,7 @@ Android builds need JDK 21, the Android SDK (platform 36, build-tools 36, NDK 28
 
 `test/fake-provider.mjs` (port 8901) serves two live HLS channels with `shift` catch-up and an XMLTV guide, plus a Stremio addon with a test movie and series whose streams fail on purpose (a broken link, and with `/slow/` one that never answers) before a good one, and Hebrew windows-1255 subtitles. Every suite starts it when needed and uses its own data folder under `test/.run/`; your real profiles and playlists are never touched.
 
+- `test/sources.mjs`: the engine alone — two playlists, remove one: its channels, guide, favourites and numbers go, the other's stay; also after a restart.
 - `test/desktop.mjs`: the web UI in Chrome against a fresh engine, or the packaged app with `--electron` (`npx electron-builder --win --dir --config.directories.output=build-out` first). Profiles, automatic source fallback, subtitles, picture mode, progress, next episode, live first frame, pause / behind live / back to live, catch-up seeking, recording.
 - `test/android.mjs`: installs the debug APK on the `kolnoa_tv` or `kolnoa_phone` emulator, seeds the on-device engine over `adb forward`, then drives the real UI — remote keys on TV, taps on the phone — and checks that video moves by comparing screen frames. Refuses to run on a physical device (it wipes app data).
 - Results: `test/.out/<suite>.json` and screenshots in `test/.out/<suite>/`.

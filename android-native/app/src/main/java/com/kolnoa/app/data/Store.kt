@@ -157,7 +157,8 @@ object Store {
 
     // ---- IPTV sources (shared by all profiles)
     suspend fun addSource(src: Map<String, Any?>) { applyPublic(Http.request("POST", "$E/api/iptv/sources", src.toJson()) as J); loadBuiltin() }
-    suspend fun removeSource(id: String) { applyPublic(Http.request("DELETE", "$E/api/iptv/sources/$id") as J); loadBuiltin() }
+    /** Reloads everything, also after an error: the profile's favourites and numbers for its channels are gone too. */
+    suspend fun removeSource(id: String) { try { Http.request("DELETE", "$E/api/iptv/sources/$id") } finally { load() } }
     suspend fun refreshSource(id: String) { applyPublic(Http.request("POST", "$E/api/iptv/sources/$id/refresh") as J); loadBuiltin() }
 
     // ---- library (per profile)

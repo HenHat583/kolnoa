@@ -1,5 +1,6 @@
 // Fake IPTV provider + Stremio addon for end-to-end tests. Nothing here touches the internet.
 //   /list.m3u             two live channels with M3U "shift" catch-up (?utc=&lutc=) and an XMLTV guide (/epg.xml)
+//   /list2.m3u            a second playlist ("Second 1/2", group "Second list") with its own guide (/epg2.xml), for multi-source tests
 //   /addon/manifest.json  catalog + meta + streams + subtitles for a test movie (ktm1) and series (kts1)
 //                         streams: a broken link, then a good one (error fallback, fast)
 //                         ktm3 "Languages": two audio tracks (eng, heb) + an embedded English subtitle flagged default,
@@ -94,12 +95,16 @@ http.createServer((req, res) => {
   if (u.pathname === '/list.m3u') {
     const ch = (n) => `#EXTINF:-1 tvg-id="kt${n}" tvg-name="Kolnoa Test ${n}" group-title="Kolnoa test" catchup="shift" catchup-days="3",Kolnoa Test ${n}\n${B}/live${n}.m3u8\n`;
     res.end(`#EXTM3U url-tvg="${B}/epg.xml"\n${ch(1)}${ch(2)}`);
-  } else if (u.pathname === '/epg.xml') {
+  } else if (u.pathname === '/list2.m3u') {
+    const ch = (n) => `#EXTINF:-1 tvg-id="ks${n}" group-title="Second list" catchup="shift" catchup-days="3",Second ${n}\n${B}/live${n}.m3u8\n`;
+    setTimeout(() => res.end(`#EXTM3U url-tvg="${B}/epg2.xml"\n${ch(1)}${ch(2)}`), +u.searchParams.get('wait') || 0); // ?wait=ms: a slow provider
+  } else if (u.pathname === '/epg.xml' || u.pathname === '/epg2.xml') {
+    const [id, name] = u.pathname === '/epg2.xml' ? ['ks', 'Second'] : ['kt', 'Kolnoa Test'];
     const half = 30 * 60e3, base = Math.floor(now / half) * half;
     let x = '<?xml version="1.0"?><tv>';
     for (const c of [1, 2]) {
-      x += `<channel id="kt${c}"><display-name>Kolnoa Test ${c}</display-name></channel>`;
-      for (let t = base - 48 * half; t < base + 48 * half; t += half) x += `<programme start="${xt(t)}" stop="${xt(t + half)}" channel="kt${c}"><title>Show ${c}-${new Date(t).toLocaleTimeString('en-GB', { hour: '2-digit', minute: '2-digit' })}</title></programme>`;
+      x += `<channel id="${id}${c}"><display-name>${name} ${c}</display-name></channel>`;
+      for (let t = base - 48 * half; t < base + 48 * half; t += half) x += `<programme start="${xt(t)}" stop="${xt(t + half)}" channel="${id}${c}"><title>Show ${c}-${new Date(t).toLocaleTimeString('en-GB', { hour: '2-digit', minute: '2-digit' })}</title></programme>`;
     }
     res.end(x + '</tv>');
   } else if (/^\/live[12]?\.m3u8$/.test(u.pathname)) {

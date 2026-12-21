@@ -7,7 +7,7 @@ import { spawn, execFileSync } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { ROOT, PROVIDER, args, arg, sleep, waitFor, provider, providerLog, seed, api, testerId, report, assert } from './lib.mjs';
+import { ROOT, PROVIDER, args, arg, sleep, waitFor, provider, providerLog, seed, addSecond, savedFor, api, testerId, report, assert } from './lib.mjs';
 
 const TV = !args.has('--phone');
 const FLAVOR = TV ? 'tv' : 'mobile';
@@ -543,6 +543,42 @@ await r.step('the app starts on the last channel watched', async () => {
   shot('14-resumed');
   await key('BACK');
   assert(await waitText(/Test movies|Kolnoa Test 1/, 10_000), 'Back did not leave the player');
+});
+
+await r.step('playlists: removing one takes its channels, favourites and numbers out of Live TV at once, and after a restart', async () => {
+  const { first, second, id } = await addSecond(call, `10.0.2.2:${new URL(PROVIDER).port}`);
+  const pid = await testerId(call);
+  await call('PUT', `/api/p/${pid}/tv`, { ...savedFor(first, second), hidden: [] });
+  await call('PUT', `/api/p/${pid}/settings`, { startOnLive: false });
+  const openLive = async () => {
+    if (TV) { await key('DPAD_LEFT', 'DPAD_LEFT'); await focus(/^Live TV/, 'DPAD_UP', 8); await key('DPAD_CENTER'); } else await tap(/^Live TV$/);
+    assert(await waitText(/^Kolnoa Test 1$/, 20_000), 'Live TV did not open');
+    await sleep(1500);
+    const seen = new Set((dump() || []).map((n) => n.text));
+    assert(seen.has('40') && seen.has('41'), 'the numbers of the other playlist are gone: ' + [...seen].join(' | '));
+    return ['Second 1', 'Second list'].filter((t) => seen.has(t));
+  };
+  await launch();
+  await waitText(/Test movies/, 30_000);
+  assert((await openLive()).includes('Second 1'), 'the second playlist never showed'); // (on a phone its group chip can be off-screen)
+  shot('15-two-playlists');
+  if (TV) { await key('DPAD_LEFT', 'DPAD_LEFT'); await focus(/^Settings$/, 'DPAD_DOWN'); await key('DPAD_CENTER'); } else await tap(/^Settings$/);
+  await waitText(/Stremio account/, 15_000);
+  assert(await scrollTo(/^Second$/), 'the playlist is not in Settings');
+  const d = dump(), row = d.find((n) => n.text === 'Second');
+  const b = d.filter((n) => n.desc === 'Remove').sort((p, q) => Math.abs(p.y - row.y) - Math.abs(q.y - row.y))[0];
+  sh(`input tap ${b.x} ${b.y}`);
+  assert(await waitFor(async () => { const x = dump(); return x && !x.some((n) => n.text === 'Second'); }, 10_000), 'still listed in Settings');
+  shot('16-removed');
+  let left = await openLive();
+  shot('17-one-playlist');
+  assert(!left.length, 'still in Live TV: ' + left);
+  const st = await call('GET', '/api/state?profile=' + pid);
+  assert(!JSON.stringify(st.profileData.tv).includes(id), 'left over: ' + JSON.stringify(st.profileData.tv));
+  await launch();
+  await waitText(/Test movies/, 30_000);
+  left = await openLive();
+  assert(!left.length, 'back after a restart: ' + left);
 });
 
 await r.step('app still alive (no crash)', async () => {

@@ -65,15 +65,23 @@ async function load(url, headers, t) {
   parseChunk(buf + dec.decode(), now, t);
 }
 
-// Builds a new guide from every [url, headers] and swaps it in only when done.
-export async function loadAll(list, onError, keep) {
+// Builds a new guide from every [url, headers] and swaps it in only when done (and still wanted: `current()`).
+export async function loadAll(list, onError, keep, current = () => true) {
   const t = { ...fresh(), keep };
+  let failed = false;
   for (const [url, headers] of list) {
-    try { await load(url, headers, t); } catch (e) { onError?.(url, e); }
+    try { await load(url, headers, t); } catch (e) { failed = true; onError?.(url, e); }
   }
+  if (!current()) return;
   for (const [k, l] of t.programmes) {
     l.sort((a, b) => a.s - b.s);
     t.programmes.set(k, l.filter((p, i) => i === 0 || p.s !== l[i - 1].s)); // overlapping sources
+  }
+  // A guide that didn't download this time: the kept channels go on with what was known.
+  if (failed && keep) {
+    for (const [n, id] of cur.byName) if (keep.names.has(n)) { keep.ids.add(id); if (!t.byName.has(n)) t.byName.set(n, id); }
+    for (const [id, l] of cur.programmes) if (keep.ids.has(id) && !t.programmes.has(id)) t.programmes.set(id, l);
+    for (const [id, n] of cur.names) if (keep.ids.has(id) && !t.names.has(id)) t.names.set(id, n);
   }
   cur = t;
 }

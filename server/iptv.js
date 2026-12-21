@@ -5,12 +5,13 @@ import path from 'node:path';
 import crypto from 'node:crypto';
 import * as store from './store.js';
 import * as epg from './epg.js';
-import { DATA } from './paths.js';
+import { DATA, rmQuiet } from './paths.js';
 
 const DIR = path.join(DATA, 'iptv');
 export const DEFAULT_UA = 'VLC/3.0.20 LibVLC/3.0.20';
 const STALE_MS = 24 * 3600e3;
 const content = new Map(); // sourceId -> { channels, movies, series, epgUrl, updatedAt }
+const removed = new Set(); // ids deleted this run: a refresh still downloading one must not bring its files back
 
 const h10 = (s) => crypto.createHash('sha1').update(s).digest('hex').slice(0, 10);
 const uaOf = (src) => src.userAgent || DEFAULT_UA;
@@ -125,6 +126,7 @@ export async function refresh(src) {
       : await (await fetch(src.url, { headers: { 'User-Agent': uaOf(src) } }).then((r) => (r.ok ? r : Promise.reject(new Error(`Playlist HTTP ${r.status}`))))).text();
     c = fromM3U(src, text);
   }
+  if (removed.has(src.id)) throw Object.assign(new Error('this playlist was removed'), { status: 404 });
   c.updatedAt = Date.now();
   content.set(src.id, c);
   fs.mkdirSync(DIR, { recursive: true });
@@ -159,26 +161,45 @@ export function updateSource(id, patch) {
 }
 
 export function removeSource(id) {
+  removed.add(id);
   store.get().iptv.sources = sources().filter((s) => s.id !== id);
   content.delete(id);
-  for (const f of [cacheFile(id), path.join(DIR, `${id}.m3u`)]) fs.rmSync(f, { force: true });
+  pruneChannelData();
+  // A file that can't be deleted (locked by an antivirus, …) must not stop the removal from being saved: the playlist would return on restart.
+  for (const f of [cacheFile(id), path.join(DIR, `${id}.m3u`)]) rmQuiet(f);
   store.save();
+  reloadEpg();
 }
 
-let epgBusy = false;
+// Channel ids are "<sourceId>:<key>". Drops what profiles saved (favourites, numbers, order, …) for channels of playlists that are gone.
+function pruneChannelData() {
+  const ids = new Set(sources().map((s) => s.id));
+  const has = (ch) => ids.has(String(ch).split(':')[0]);
+  const keys = (o = {}) => Object.fromEntries(Object.entries(o).filter(([ch]) => has(ch)));
+  for (const { tv } of Object.values(store.get().data)) {
+    for (const k of ['favorites', 'recent', 'hidden']) tv[k] = (tv[k] || []).filter(has);
+    tv.numbers = keys(tv.numbers);
+    tv.channelOrder = Object.fromEntries(Object.entries(tv.channelOrder || {}).map(([g, l]) => [g, l.filter(has)]).filter(([, l]) => l.length));
+  }
+  store.get().iptv.epgMap = keys(store.get().iptv.epgMap);
+}
+
+let epgBusy = false, epgRun = 0;
 export async function reloadEpg() {
+  const run = ++epgRun;
   epgBusy = true;
   try {
     const list = sources().filter((s) => s.enabled && (s.epgUrl || content.get(s.id)?.epgUrl))
       .map((s) => [s.epgUrl || content.get(s.id).epgUrl, { 'User-Agent': uaOf(s) }]);
     const chans = enabled().flatMap((s) => content.get(s.id).channels);
     const keep = { ids: new Set([...chans.map((c) => c.epgId).filter(Boolean), ...Object.values(store.get().iptv.epgMap || {})]), names: new Set(chans.map((c) => epg.norm(c.name))) };
-    await epg.loadAll(list, (url, e) => console.warn('EPG', e.message), keep);
-  } finally { epgBusy = false; }
+    await epg.loadAll(list, (url, e) => console.warn('EPG', e.message), keep, () => run === epgRun); // a slower, older reload must not bring a removed guide back
+  } finally { if (run === epgRun) epgBusy = false; }
 }
 export const epgStatus = () => ({ loading: epgBusy, ...epg.stats() });
 
 export async function init() {
+  pruneChannelData(); // left over by versions that didn't clean up
   for (const src of sources()) {
     try { content.set(src.id, JSON.parse(fs.readFileSync(cacheFile(src.id), 'utf8'))); } catch {}
   }

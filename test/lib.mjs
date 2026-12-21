@@ -38,10 +38,10 @@ export async function provider() {
 export const providerLog = () => { try { return fs.readFileSync(path.join(OUT, 'provider.log'), 'utf8'); } catch { return ''; } };
 
 /** A fresh engine on its own data folder and a free port; serves the built client (dist/). */
-export async function engine(name, { port = '0', dev = false } = {}) {
+export async function engine(name, { port = '0', dev = false, keep = false } = {}) { // keep: a restart on the same data
   if (!dev && !fs.existsSync(path.join(ROOT, 'dist', 'index.html'))) throw new Error('dist/ missing: run `npm run build` first');
   const data = path.join(RUN, name);
-  fs.rmSync(data, { recursive: true, force: true });
+  if (!keep) fs.rmSync(data, { recursive: true, force: true });
   fs.mkdirSync(data, { recursive: true });
   const req = createRequire(import.meta.url);
   const c = spawn(process.execPath, [path.join(ROOT, 'server', 'index.js'), ...(dev ? ['--dev'] : [])], {
@@ -57,7 +57,7 @@ export async function engine(name, { port = '0', dev = false } = {}) {
     c.stdout.on('data', (d) => { fs.appendFileSync(log, d); const m = /Kolnoa on (http:\/\/localhost:\d+)/.exec(d); if (m) res(m[1].replace('localhost', '127.0.0.1')); });
     c.once('exit', (code) => rej(new Error(`engine exited (${code}), see ${log}`)));
   });
-  return { base, data, stop: () => c.kill() };
+  return { base, data, stop: () => new Promise((res) => { c.once('exit', res); c.kill(); }) };
 }
 
 export const api = (base) => async (method, p, body) => {
@@ -80,6 +80,24 @@ export async function seed(base, { host = PROVIDER.replace('http://', ''), addon
   if (!st.iptvSources?.length) st = await call('POST', '/api/iptv/sources', { type: 'm3u', name: 'Fake', url: `http://${host}/list.m3u` });
   return st;
 }
+
+/** Adds the fake provider's second playlist next to the seeded one; returns both playlists' channels. */
+export async function addSecond(call, host = PROVIDER.replace('http://', '')) {
+  const st = await call('POST', '/api/iptv/sources', { type: 'm3u', name: 'Second', url: `http://${host}/list2.m3u` });
+  const chs = await call('GET', '/api/iptv/channels');
+  const of = (g) => chs.filter((c) => c.group === g);
+  assert(of('Kolnoa test').length === 2 && of('Second list').length === 2, 'channels: ' + chs.map((c) => c.name));
+  return { id: st.iptvSources.find((s) => s.name === 'Second').id, first: of('Kolnoa test'), second: of('Second list') };
+}
+/** A profile's Live TV customisation covering the channels of both playlists. */
+export const savedFor = (first, second) => {
+  const [a = [], b = []] = [first, second].map((l) => l.map((c) => c.id));
+  return {
+    favorites: [...b, ...a], recent: [...b.slice(0, 1), ...a], hidden: b.slice(1),
+    numbers: Object.fromEntries([...b.map((id, i) => [id, 50 + i]), ...a.map((id, i) => [id, 40 + i])]),
+    channelOrder: { ...(a.length && { 'Kolnoa test': [...a].reverse() }), ...(b.length && { 'Second list': [...b].reverse() }) },
+  };
+};
 
 /** Id of the seeded test profile (a fresh engine also has a default "Main" profile, so profiles[0] is not it). */
 export const testerId = async (call) => (await call('GET', '/api/state')).profiles.find((p) => p.name === 'Tester').id;

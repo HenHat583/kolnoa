@@ -222,7 +222,7 @@ private fun Playlists() {
                     src.str("error")?.let { Text(it, color = K.live, fontSize = 12.sp, maxLines = 2, overflow = TextOverflow.Ellipsis) }
                 }
                 IconBtn(Icons.Filled.Refresh, "Refresh", { scope.launch { busy = true; msg = runCatching { Store.refreshSource(src.str("id")!!); "✓ Refreshed." }.getOrElse { it.message }; busy = false } })
-                IconBtn(Icons.Filled.Delete, "Remove", { scope.launch { runCatching { Store.removeSource(src.str("id")!!) } } })
+                IconBtn(Icons.Filled.Delete, "Remove", { scope.launch { msg = runCatching { Store.removeSource(src.str("id")!!); "✓ Playlist removed." }.getOrElse { it.message } } })
             }
         }
         HorizontalDivider(color = K.line)

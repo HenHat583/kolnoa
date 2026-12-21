@@ -4,7 +4,7 @@
 import { chromium, _electron } from 'playwright-core';
 import fs from 'node:fs';
 import path from 'node:path';
-import { ROOT, RUN, args, arg, sleep, waitFor, provider, providerLog, engine, seed, api, testerId, report, assert } from './lib.mjs';
+import { ROOT, RUN, args, arg, sleep, waitFor, provider, providerLog, engine, seed, addSecond, savedFor, api, testerId, report, assert } from './lib.mjs';
 
 const CHROME = 'C:/Program Files/Google/Chrome/Application/chrome.exe';
 const ELECTRON = typeof arg('electron') === 'string' ? arg('electron') : [path.join(ROOT, 'build-out', 'win-unpacked', 'Kolnoa.exe'), path.join(ROOT, 'release', 'win-unpacked', 'Kolnoa.exe')].find(fs.existsSync);
@@ -311,6 +311,41 @@ await r.step('recording: record 20 s of a live channel, stop', async () => {
   assert(done, 'recording not done: ' + JSON.stringify((await call('GET', '/api/recordings')).find((x) => x.id === rec.id)));
   assert(done.bytes > 100_000, `only ${done.bytes} bytes`);
   return `${(done.bytes / 1e6).toFixed(1)} MB`;
+});
+
+await r.step('playlists: removing one takes its channels, favourites and numbers out of Live TV at once', async () => {
+  const pid = await testerId(call), before = (await call('GET', '/api/state?profile=' + pid)).profileData.tv;
+  const { first, second, id } = await addSecond(call);
+  await call('PUT', `/api/p/${pid}/tv`, { ...savedFor(first, second), hidden: [] });
+  await page.goto('about:blank'); await page.goto(base + '/#/tv?g=__all');
+  const rows = async () => (await page.locator('.ch-row').evaluateAll((l) => l.map((x) => `${x.querySelector('.ch-num').textContent} ${x.querySelector('b').textContent}`))).sort().join(', ');
+  const go = (h) => page.evaluate((h) => { location.hash = h; }, h); // inside the running app: no reload
+  const both = '40 Kolnoa Test 1, 41 Kolnoa Test 2, 50 Second 1, 51 Second 2', one = '40 Kolnoa Test 1, 41 Kolnoa Test 2';
+  assert(await waitFor(async () => (await rows()) === both, 15_000), 'before: ' + await rows());
+  await shot('08e-two-playlists');
+  await go('#/settings');
+  page.once('dialog', (d) => d.accept());
+  await page.getByRole('button', { name: 'Remove Second' }).click({ timeout: 10_000 });
+  await page.waitForFunction(() => document.querySelectorAll('.source-list li').length === 1, null, { timeout: 10_000 });
+  const check = async (when) => {
+    for (const g of ['__all', '__fav']) {
+      await go('#/tv?g=' + g);
+      assert(await waitFor(async () => (await rows()) === one, 8000), `${when}, ${g}: ${await rows()}`);
+    }
+    assert(!(await page.locator('.tv-groups').innerText()).includes('Second list'), `${when}: its group is still listed`);
+  };
+  await check('after removing');
+  await shot('08f-one-playlist');
+  // A change made now saves whole lists: it must not bring the removed channels back.
+  await page.locator('.ch-row .fav').first().click(); await sleep(500);
+  const tv = (await call('GET', '/api/state?profile=' + pid)).profileData.tv;
+  assert(!JSON.stringify(tv).includes(id) && tv.favorites.length === 1, 'saved: ' + JSON.stringify(tv));
+  await page.locator('.tv-groups .group').first().waitFor();
+  await call('PUT', `/api/p/${pid}/tv`, savedFor(first, []));
+  await page.reload();
+  await check('after a reload');
+  await call('PUT', `/api/p/${pid}/tv`, before);
+  return both + ' → ' + one;
 });
 
 await r.step('settings page', async () => {

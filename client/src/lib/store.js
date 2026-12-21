@@ -135,7 +135,8 @@ export const saveTv = (patch) => { set({ tv: { ...state.tv, ...patch } }); retur
 // ---- IPTV sources (shared)
 export const addSource = async (src) => { applyPublic(await req('POST', '/api/iptv/sources', src)); await loadBuiltin(); };
 export const updateSource = async (id, patch) => { applyPublic(await req('PUT', `/api/iptv/sources/${id}`, patch)); await loadBuiltin(); };
-export const removeSource = async (id) => { applyPublic(await req('DELETE', `/api/iptv/sources/${id}`)); await loadBuiltin(); };
+// Reloads everything, also after an error: the profile's favourites and numbers for its channels are gone too.
+export const removeSource = async (id) => { try { await req('DELETE', `/api/iptv/sources/${id}`); } finally { await load(); } };
 export const refreshSource = async (id) => { applyPublic(await req('POST', `/api/iptv/sources/${id}/refresh`)); await loadBuiltin(); };
 
 // ---- library (per profile)
