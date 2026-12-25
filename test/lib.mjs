@@ -99,6 +99,21 @@ export const savedFor = (first, second) => {
   };
 };
 
+/** --real runs: public addons instead of the fake one. Playback comes only from Public Domain Movies (public-domain
+ *  films); details from Cinemeta, Hebrew subtitles from Wizdom / OpenSubtitles. No torrent indexers. */
+export const REAL_ADDONS = [
+  'https://caching.stremio.net/publicdomainmovies.now.sh/manifest.json',
+  'https://v3-cinemeta.strem.io/manifest.json',
+  'https://4b139a4b7f94-wizdom-stremio-v2.baby-beamup.club/manifest.json',
+  'https://opensubtitles-v3.strem.io/manifest.json',
+];
+export async function realAddons(call) {
+  const list = await Promise.all(REAL_ADDONS.map(async (transportUrl) => ({ transportUrl, manifest: await (await fetch(transportUrl)).json(), flags: {} })));
+  await call('PUT', '/api/addons', list);
+}
+/** In the Public Domain Movies row; Wizdom has a Hebrew subtitle for it. */
+export const REAL_FILM = 'Night of the Living Dead';
+
 /** Id of the seeded test profile (a fresh engine also has a default "Main" profile, so profiles[0] is not it). */
 export const testerId = async (call) => (await call('GET', '/api/state')).profiles.find((p) => p.name === 'Tester').id;
 

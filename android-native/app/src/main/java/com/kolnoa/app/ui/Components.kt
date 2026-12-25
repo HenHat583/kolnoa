@@ -40,6 +40,8 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.layout.boundsInWindow
+import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
@@ -96,15 +98,21 @@ fun IconBtn(icon: ImageVector, label: String, onClick: () -> Unit, modifier: Mod
 }
 
 /** Poster (2:3) or landscape (16:9) tile with a title under it and an optional progress bar. */
+/** Where the last poster pressed sits on screen: the preview card grows out of it. */
+var lastTile: androidx.compose.ui.geometry.Rect? = null
+
 @Composable
 fun PosterCard(
     title: String?, image: String?, onClick: () -> Unit, width: Dp, landscape: Boolean = false, progress: Float? = null,
-    modifier: Modifier = Modifier, onFocus: (() -> Unit)? = null,
+    modifier: Modifier = Modifier, onFocus: (() -> Unit)? = null, onRest: (() -> Unit)? = null,
 ) {
     val i = rememberInteraction()
     val shape = RoundedCornerShape(10.dp)
     val focused by i.collectIsFocusedAsState()
     LaunchedEffect(focused) { if (focused) { if (onFocus != null) onFocus() else Ambient.art = image } }
+    // Resting on it for 3 s (the remote): its title starts loading in the background, ready for the card / player.
+    LaunchedEffect(focused) { if (focused && onRest != null) { kotlinx.coroutines.delay(3000); onRest() } }
+    var bounds by remember { mutableStateOf<androidx.compose.ui.geometry.Rect?>(null) }
     var broken by remember(image) { mutableStateOf(false) }
     // Picked up: the tile rises (focusRing), blooms underneath in the colour of the art, and one sweep of light crosses it.
     val bloom by animateDpAsState(if (focused) 26.dp else 0.dp, tween(340, easing = EaseOutStrong), label = "bloom")
@@ -129,7 +137,8 @@ fun PosterCard(
                             start = Offset(x - size.width * 0.32f, 0f), end = Offset(x + size.width * 0.32f, size.height * 0.35f)))
                     }
                 }
-                .clickable(interactionSource = i, indication = null, onClick = onClick),
+                .onGloballyPositioned { bounds = it.boundsInWindow() }
+                .clickable(interactionSource = i, indication = null) { lastTile = bounds; onClick() },
         ) {
             if (image != null && !broken) AsyncImage(image, title, Modifier.fillMaxSize(), contentScale = ContentScale.Crop, onError = { broken = true })
             else Text(title.orEmpty(), Modifier.align(Alignment.Center).padding(10.dp), textAlign = TextAlign.Center, color = K.text, fontWeight = FontWeight.SemiBold)

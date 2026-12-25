@@ -21,6 +21,8 @@ import Settings from './pages/Settings.jsx';
 import LiveTV from './pages/LiveTV.jsx';
 import Profiles from './pages/Profiles.jsx';
 import Recordings from './pages/Recordings.jsx';
+import UpdatePopup from './UpdatePopup.jsx';
+import { PreviewHost, usePreview, previewOwns } from './Preview.jsx';
 
 const PAGES = { '': Board, discover: Discover, library: Library, search: Search, detail: Detail, addons: Addons, calendar: Calendar, settings: Settings, tv: LiveTV, recordings: Recordings };
 
@@ -40,24 +42,32 @@ function App() {
     if (resume && !parts[0]) location.replace(href(['tv', 'watch'], { g: ALL, ch: resume }));
   }, [profileId, resume]);
 
+  usePreview(); // re-render when a preview card grows into the player (it then owns the player route)
   if (error) return <Empty title="Can't reach the Kolnoa server">{error.message}</Empty>;
   if (!loaded) return <div className="boot"><Spinner label="Starting Kolnoa…" /></div>;
   if (!profileId || parts[0] === 'profiles') return <><Ambient /><Profiles /></>;
-  if (parts[0] === 'player') return <Player key={hash} />;
-  if (parts[0] === 'tv' && (parts[1] === 'watch')) return <LiveTV />;
-  const Page = PAGES[parts[0] || ''] || Board;
-  return (
-    <>
-      <Ambient />
-      <div className="app">
-        <NavBar />
-        <main>
-          <TopBar />
-          <Page key={(parts[0] === 'detail' ? parts.slice(0, 3).join('/') : parts[0]) + ':' + profileId} />
-        </main>
-      </div>
-    </>
-  );
+  // The preview card is always the second child here, whatever the page, so its player is never remounted (no reload)
+  // when the card grows into the full-screen player.
+  let page;
+  if (parts[0] === 'player') page = previewOwns(hash) ? null : <Player key={hash} />;
+  else if (parts[0] === 'tv' && (parts[1] === 'watch')) page = <LiveTV />;
+  else {
+    const Page = PAGES[parts[0] || ''] || Board;
+    page = (
+      <>
+        <Ambient />
+        <div className="app">
+          <NavBar />
+          <main>
+            <TopBar />
+            <Page key={(parts[0] === 'detail' ? parts.slice(0, 3).join('/') : parts[0]) + ':' + profileId} />
+          </main>
+          <UpdatePopup />
+        </div>
+      </>
+    );
+  }
+  return <>{page}<PreviewHost /></>;
 }
 
 createRoot(document.getElementById('root')).render(<App />);

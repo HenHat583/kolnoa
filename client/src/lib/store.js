@@ -125,9 +125,17 @@ const setUpdate = (update) => { set({ server: { ...state.server, update } }); re
 export const checkUpdate = async () => setUpdate(await req('POST', '/api/update/check'));
 export const downloadUpdate = async () => setUpdate(await req('POST', '/api/update/download'));
 export const pollUpdate = async () => setUpdate(await req('GET', '/api/update'));
+// How many recordings an update (which closes the app) would cancel.
+export const recordingsBusy = () => fetch('/api/recordings').then((r) => r.json()).then((l) => l.filter((x) => ['scheduled', 'recording'].includes(x.status)).length).catch(() => 0);
 export const installUpdate = () => req('POST', '/api/update/install', undefined, { 'X-Kolnoa': '1' }); // the header keeps other web pages from triggering it
 // The engine looks for updates by itself; pick up what it found.
 setInterval(() => state.loaded && pollUpdate().catch(() => {}), 10 * 60e3);
+// The engine's first look, a few seconds after start: fetch its result once it is in (the pop-up offers it).
+const firstLook = async (n = 0) => {
+  const u = state.loaded ? await pollUpdate().catch(() => null) : null;
+  if ((!u || u.status === 'checking') && n < 20) setTimeout(() => firstLook(n + 1), 2000);
+};
+setTimeout(firstLook, 5000);
 
 // ---- live TV customisation (per profile)
 export const saveTv = (patch) => { set({ tv: { ...state.tv, ...patch } }); return req('PUT', P('tv'), patch).catch((e) => console.warn('tv save', e)); };

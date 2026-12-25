@@ -2,10 +2,11 @@ import { useEffect, useState } from 'react';
 import { Icon, Select, Spinner, useSettings } from '../components.jsx';
 import {
   saveSettings, saveServer, useStore, currentProfile, accountLinkCreate, accountLinkPoll, accountLogout, accountSync, importStremioLibrary,
-  addSource, updateSource, removeSource, refreshSource, checkUpdate, downloadUpdate, pollUpdate, installUpdate,
+  addSource, updateSource, removeSource, refreshSource, checkUpdate, downloadUpdate, pollUpdate, installUpdate, recordingsBusy,
 } from '../lib/store.js';
 import { LANGS, langName } from '../lib/util.js';
 import { Avatar } from './Profiles.jsx';
+import { notesFor } from '../UpdatePopup.jsx';
 
 const langOptions = [{ value: '', label: 'None' }, ...LANGS.map((l) => ({ value: l, label: langName(l) }))];
 
@@ -43,6 +44,7 @@ export default function Settings() {
         <Toggle label="Autoplay next episode" checked={s.autoplayNext} onChange={(v) => saveSettings({ autoplayNext: v })} />
         <Toggle label="Start on the last TV channel watched" checked={s.startOnLive} onChange={(v) => saveSettings({ startOnLive: v })} />
         <Select label="Seek step" value={String(s.seekStep)} options={['5', '10', '15', '30'].map((v) => ({ value: v, label: `${v} seconds` }))} onChange={(v) => saveSettings({ seekStep: +v })} />
+        <Select label="Upscale low-resolution video" value={s.upscale || '1080'} options={[{ value: 'off', label: 'Off' }, { value: '1080', label: 'To 1080p (sharpen 720p and below)' }, { value: '4k', label: 'To 4K (sharpen up to 1080p, needs a strong GPU)' }]} onChange={(v) => saveSettings({ upscale: v })} />
         <Select label="Preferred audio language" value={s.audioLanguage} options={[{ value: '', label: 'File default' }, ...langOptions.slice(1)]} onChange={(v) => saveSettings({ audioLanguage: v })} />
       </section>
       <section>
@@ -83,7 +85,7 @@ function Updates() {
   }, [status]);
   if (!u) return null; // the Android app has its own updater
   const install = async () => {
-    const busy = await fetch('/api/recordings').then((r) => r.json()).then((l) => l.filter((x) => ['scheduled', 'recording'].includes(x.status)).length).catch(() => 0);
+    const busy = await recordingsBusy();
     if (busy && !confirm(`${busy} recording${busy > 1 ? 's are' : ' is'} scheduled or running. Updating closes Kolnoa and cancels ${busy > 1 ? 'them' : 'it'}. Update anyway?`)) return;
     run(async () => { await installUpdate(); return 'Updating… Kolnoa closes and opens again by itself.'; });
   };
@@ -95,7 +97,7 @@ function Updates() {
       {status === 'error' && <p className="error small">{u.error}</p>}
       {['available', 'downloading', 'ready'].includes(status) && <>
         <p><b>Version {u.latest}</b> is available{u.size ? <span className="muted small"> · {(u.size / 1048576).toFixed(0)} MB</span> : null}</p>
-        {u.notes && <pre className="notes">{u.notes}</pre>}
+        {u.notes && <pre className="notes">{notesFor(u.notes)}</pre>}
       </>}
       {status === 'downloading' && <><progress value={u.done || 0} max={u.size || 1} /><span className="muted small">Downloading… {pct}%</span></>}
       <div className="actions">

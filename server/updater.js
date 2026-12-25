@@ -83,9 +83,9 @@ export function install() {
   child.unref();
 }
 
-// Quietly looks for an update a little after start and then every 6 hours, while the setting is on.
+// Quietly looks for an update a few seconds after start (the app offers it in a pop-up) and then every 6 hours, while the setting is on.
 export function autoCheck(enabled) {
   const run = () => { if (enabled() && !['downloading', 'ready'].includes(st.status)) check(); };
-  setTimeout(run, 20_000).unref();
+  setTimeout(run, 3_000).unref();
   setInterval(run, 6 * 3600e3).unref();
 }

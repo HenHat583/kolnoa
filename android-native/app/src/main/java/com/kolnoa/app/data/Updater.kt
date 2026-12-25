@@ -62,14 +62,26 @@ object Updater {
         prefs = app.getSharedPreferences("kolnoa_update", Context.MODE_PRIVATE)
         _auto.value = prefs.getBoolean("auto", true)
         File(app.cacheDir, "update").deleteRecursively() // a half-finished download from last time
-        // A quiet look shortly after start, at most every 6 hours.
+        // A quiet look shortly after start. "Up to date" is trusted for 6 hours; a found update is looked up again on every
+        // start (nothing about it is kept), so the pop-up can offer it again.
         Store.scope.launch {
-            delay(20_000)
+            delay(4_000)
             if (_auto.value && System.currentTimeMillis() - prefs.getLong("last", 0) > RECHECK_MS) check()
         }
     }
 
     fun setAuto(on: Boolean) { _auto.value = on; prefs.edit().putBoolean("auto", on).apply() }
+
+    // ---- the pop-up on start: "Close" hides it until a newer version, "Later" for a day.
+    fun popupWanted(v: String) = prefs.getString("dismissed", null) != v && System.currentTimeMillis() > prefs.getLong("snoozeUntil", 0)
+    fun dismiss(v: String) = prefs.edit().putString("dismissed", v).apply()
+    fun snooze() = prefs.edit().putLong("snoozeUntil", System.currentTimeMillis() + 24 * 3600_000L).apply()
+    /** Release notes are written in Hebrew and English: the lines in the device's language (all of them if none match). */
+    fun notesFor(notes: String, hebrew: Boolean) =
+        notes.lines().filter { HEB.containsMatchIn(it) == hebrew }.joinToString("\n").ifBlank { notes }
+    private val HEB = Regex("[\\u0590-\\u05FF]")
+    // Debug builds only: the end-to-end test points the updater at its fake release feed (written with `run-as`).
+    private fun api() = if (BuildConfig.DEBUG) File(app.filesDir, "update-api").takeIf { it.exists() }?.readText()?.trim()?.ifBlank { null } ?: API else API
 
     private fun parts(v: String) = Regex("(\\d+)\\.(\\d+)\\.(\\d+)").find(v)?.groupValues?.drop(1)?.map { it.toInt() }
     fun isNewer(a: String, b: String): Boolean {
@@ -84,10 +96,9 @@ object Updater {
         _s.value = S.Checking
         Store.scope.launch {
             _s.value = runCatching {
-                val rel = Http.getObj(API)
+                val rel = Http.getObj(api())
                 val v = parts(rel.str("tag_name") ?: "")?.joinToString(".") ?: error("Unreadable release")
-                prefs.edit().putLong("last", System.currentTimeMillis()).apply()
-                if (!isNewer(v, current)) return@runCatching S.UpToDate
+                if (!isNewer(v, current)) { prefs.edit().putLong("last", System.currentTimeMillis()).apply(); return@runCatching S.UpToDate }
                 val name = "Kolnoa-${if (tv) "TV" else "Mobile"}-$v.apk"
                 val assets = rel.objs("assets")
                 val apk = assets.firstOrNull { it.str("name") == name }
@@ -98,7 +109,7 @@ object Updater {
         }
     }
 
-    private fun cleanNotes(s: String) = s.replace(Regex("[#*`]"), "").lines().map { it.trim() }.filter { it.isNotEmpty() }.take(12).joinToString("\n")
+    private fun cleanNotes(s: String) = s.replace(Regex("[#*`]"), "").lines().map { it.trim() }.filter { it.isNotEmpty() }.take(30).joinToString("\n")
 
     fun download() {
         val i = (_s.value as? S.Available)?.i ?: return

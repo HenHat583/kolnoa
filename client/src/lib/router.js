@@ -1,6 +1,11 @@
-import { useSyncExternalStore } from 'react';
+import { createContext, useContext, useSyncExternalStore } from 'react';
 
 const subscribe = (cb) => { addEventListener('hashchange', cb); return () => removeEventListener('hashchange', cb); };
+
+// The preview card plays the title in a real player before the address bar points at it: that player reads its query
+// (and whether it is still the small, muted preview) from here.
+export const PlayerRoute = createContext(null);
+export const usePlayerRoute = () => useContext(PlayerRoute);
 
 export function useRoute() {
   const hash = useSyncExternalStore(subscribe, () => location.hash);

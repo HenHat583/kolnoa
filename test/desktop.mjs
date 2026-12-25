@@ -1,16 +1,18 @@
 // Desktop end-to-end suite: the web UI against an isolated engine in Chrome (default), or the packaged
 // Electron app with its own user-data folder (--electron[=path\to\Kolnoa.exe]). Fake provider only.
-//   node test/desktop.mjs            node test/desktop.mjs --electron            add --slow for the 90 s source budget
+//   node test/desktop.mjs            node test/desktop.mjs --electron            add --slow for a first source that never answers (10 s budget, then the race)
 import { chromium, _electron } from 'playwright-core';
 import fs from 'node:fs';
 import path from 'node:path';
-import { ROOT, RUN, args, arg, sleep, waitFor, provider, providerLog, engine, seed, addSecond, savedFor, api, testerId, report, assert } from './lib.mjs';
+import { ROOT, RUN, args, arg, sleep, waitFor, provider, providerLog, engine, seed, addSecond, savedFor, api, testerId, report, assert, REAL_ADDONS, REAL_FILM, realAddons } from './lib.mjs';
+import { cueAt } from './cues.mjs';
 
 const CHROME = 'C:/Program Files/Google/Chrome/Application/chrome.exe';
 const ELECTRON = typeof arg('electron') === 'string' ? arg('electron') : [path.join(ROOT, 'build-out', 'win-unpacked', 'Kolnoa.exe'), path.join(ROOT, 'release', 'win-unpacked', 'Kolnoa.exe')].find(fs.existsSync);
 const electron = args.has('--electron') || !!arg('electron');
 const slow = args.has('--slow');
-const r = report(electron ? 'desktop-electron' : 'desktop-web');
+const REAL = args.has('--real'); // real public addons and a public-domain film instead of the fake world
+const r = report((electron ? 'desktop-electron' : 'desktop-web') + (REAL ? '-real' : ''));
 
 await provider();
 let page, base, close;
@@ -67,11 +69,97 @@ await r.step('profile picker → home', async () => {
   return (await page.locator('.nav-item').allInnerTexts()).map((s) => s.trim()).filter(Boolean).join(', ');
 });
 
+if (REAL) {
+  await r.step('real: public addons in place of the fake one; Home shows their rows', async () => {
+    await realAddons(call);
+    await page.goto(base + '/#/'); await page.reload();
+    await page.waitForSelector(`.poster:has-text("${REAL_FILM}")`, { timeout: 60_000 });
+    await sleep(3000); await shot('r1-home');
+    return `${REAL_ADDONS.length} addons`;
+  });
+  await r.step('real: Night of the Living Dead (1968, public domain) → preview card with Cinemeta details', async () => {
+    const poster = page.locator('.poster', { hasText: REAL_FILM }).first();
+    await poster.evaluate((el) => el.scrollIntoView({ block: 'center' })); // not under the sticky search bar
+    await poster.hover(); await sleep(500); // let the row settle (hover light, lazy images) before clicking
+    await poster.click();
+    await page.waitForSelector('.pv-body .pv-cast', { timeout: 30_000 });
+    await sleep(8000); await shot('r2-card');
+    const name = await page.locator('.pv-body .pv-logo').getAttribute('alt').catch(() => null) || await page.locator('.pv-body h2').innerText().catch(() => '');
+    assert(name === REAL_FILM, `the card shows ${JSON.stringify(name)}`);
+    const trailer = await page.locator('.pv-trailer').count();
+    return `${(await page.locator('.pv-cast').innerText()).slice(0, 80)}; ${trailer ? 'trailer playing' : 'no trailer: the film itself'}`;
+  });
+  await r.step('real: Watch → the film plays full screen (torrent through the engine)', async () => {
+    const t0 = Date.now();
+    await page.click('.pv-body button:has-text("Watch"), .pv-body button:has-text("Resume")');
+    const v = await advancing('.player:not(.preview) video', 180_000);
+    await shot('r3-playing');
+    assert(v, 'never played');
+    return `playing ${((Date.now() - t0) / 1000).toFixed(1)} s after Watch, ${v.w} px wide`;
+  });
+  await r.step('real: Hebrew subtitles from the subtitle addons, shown automatically', async () => {
+    const txt = await waitFor(async () => { const t = await page.locator('.subtitles').innerText().catch(() => ''); return /[\u0590-\u05FF]/.test(t) && t; }, 90_000);
+    await shot('r4-subtitles');
+    assert(txt, 'no Hebrew subtitle on screen');
+    const up = await page.evaluate(() => { const v = document.querySelector('.player video'); return `${v.videoHeight}p, filter ${getComputedStyle(v).filter}`; });
+    return `${txt.split('\n')[0].slice(0, 60)} · ${up}`;
+  });
+  await r.step('no uncaught page errors', async () => { assert(!errors.length, errors.slice(0, 5).join(' | ')); });
+  await close();
+  r.done();
+}
+
+// The engine looks for updates a few seconds after start and the app offers what it found in a pop-up.
+if (!electron) await r.step('updates: pop-up on start with the notes; "Remind me later" hides it, also after a reload', async () => {
+  await page.waitForSelector('.update-popup', { timeout: 25_000 });
+  const text = await page.locator('.update-card').innerText();
+  assert(/Kolnoa 99\.0\.0/.test(text) && /Fake release/.test(text), text);
+  for (const b of ['Update', 'Remind me later', 'Close']) assert(await page.locator('.update-card button', { hasText: b }).count(), `no ${b} button`);
+  await shot('01b-update-popup');
+  await page.click('.update-card button:has-text("Remind me later")');
+  await page.waitForSelector('.update-popup', { state: 'detached', timeout: 5_000 });
+  await page.reload(); await page.waitForSelector('.nav', { timeout: 15_000 }); await page.waitForTimeout(1500);
+  assert(!(await page.locator('.update-popup').count()), 'the pop-up came back after "Remind me later"');
+});
+
+// A poster opens the preview card: the movie plays in it, muted; Watch grows the card into the player and the same
+// <video> plays on (no reload); Back closes it; Browse opens the details page.
+await r.step('preview card: plays the movie muted; Watch continues it full screen without reloading; Browse opens details', async () => {
+  await page.goto(base + '/#/'); await page.waitForSelector('text=Test movies', { timeout: 15_000 });
+  await page.locator('.poster', { hasText: 'Test Movie' }).first().click();
+  await page.waitForSelector('.pv-card', { timeout: 5_000 });
+  await page.waitForSelector('.pv-body .meta-line', { timeout: 10_000 });
+  const body = await page.locator('.pv-body').innerText();
+  assert(/two-minute test pattern/.test(body) && /Starring/.test(body) && /Kolnoa Tester/.test(body) && /Browse/.test(body), body);
+  const v1 = await waitFor(() => page.evaluate(() => { const v = document.querySelector('.pv-media .player.preview video'); return v && v.currentTime > 1 && { src: v.currentSrc, t: v.currentTime, muted: v.muted }; }), 40_000);
+  assert(v1, 'the movie did not play in the card');
+  assert(v1.muted, 'the card plays with sound');
+  await shot('01c-preview-card');
+  await page.evaluate(() => { window.__card = document.querySelector('.pv-media video'); });
+  await page.click('.pv-body button:has-text("Watch")');
+  await page.waitForSelector('.pv.full', { timeout: 5_000 });
+  await sleep(1500);
+  const v2 = await page.evaluate(() => { const v = document.querySelector('.player video'); return { same: v === window.__card, src: v.currentSrc, t: v.currentTime, muted: v.muted, paused: v.paused, hash: location.hash }; });
+  assert(v2.same && v2.src === v1.src, 'Watch reloaded the movie');
+  assert(v2.t >= v1.t && !v2.paused, `not playing on: ${v1.t} → ${v2.t}, paused ${v2.paused}`);
+  assert(!v2.muted, 'still muted after Watch');
+  assert(/^#\/player\?/.test(v2.hash), `address is ${v2.hash}`);
+  await shot('01d-preview-watch');
+  await page.goBack();
+  await page.waitForSelector('.pv-card', { state: 'detached', timeout: 5_000 });
+  await page.waitForSelector('text=Test movies', { timeout: 10_000 });
+  await page.locator('.poster', { hasText: 'Test Movie' }).first().click();
+  await page.click('.pv-body button:has-text("Browse")', { timeout: 5_000 });
+  await page.waitForFunction(() => location.hash.startsWith('#/detail/movie/ktm1') && document.querySelector('.detail') && !document.querySelector('.pv-card'), null, { timeout: 8_000 });
+  return `card at ${v1.t.toFixed(1)} s → full screen at ${v2.t.toFixed(1)} s on the same <video>`;
+});
+
 await r.step('movie: automatic source', async () => {
   await page.goto(base + '/#/detail/movie/ktm1');
   await page.locator('a.btn.primary.big').first().click({ timeout: 15_000 });
   const t0 = Date.now();
-  const v = await waitFor(async () => { const v = await video('.player video'); return v?.src.includes('good.mp4') && v.t > 1 && v; }, slow ? 130_000 : 40_000);
+  // --slow: the first source never answers; the warmed-up good one takes over after 10 s (it used to be 90 s).
+  const v = await waitFor(async () => { const v = await video('.player video'); return v?.src.includes('good.mp4') && v.t > 1 && v; }, 40_000);
   const secs = ((Date.now() - t0) / 1000).toFixed(1); // before the screenshot, which can take a while with video running
   await shot('02-movie');
   assert(v, `good source never played: ${JSON.stringify(await video('.player video'))} status=${await page.locator('.source-status').innerText().catch(() => '-')}`);
@@ -153,6 +241,25 @@ await r.step('languages: Hebrew (tagged "Hebrew") chosen over the default-flagge
   return txt.replace(/\n/g, ' / ');
 });
 
+// The Hebrew file runs 2 s late; the embedded English track is right (cue n from 5(n-1) s to 5(n-1)+4 s).
+await r.step('subtitle sync: the late Hebrew file is lined up with the embedded English track', async () => {
+  const toast = await waitFor(async () => { const t = await page.locator('.toast').innerText().catch(() => ''); return /Subtitles synced/.test(t) && t; }, 30_000);
+  assert(toast, 'no "Subtitles synced" message');
+  assert(/-2\.0 s/.test(toast), `synced by the wrong amount: ${toast}`);
+  // Sample a moment where the synced file shows a cue and the late one (2 s behind) would not show that same cue.
+  const hit = await waitFor(async () => {
+    const t = await page.evaluate(() => document.querySelector('.player video').currentTime);
+    if (cueAt(t) < 0 || cueAt(t - 2) === cueAt(t) || cueAt(t + 0.4) !== cueAt(t)) return false;
+    const txt = await page.locator('.subtitles').innerText().catch(() => '');
+    return { t, txt };
+  }, 30_000, 150);
+  assert(hit, 'never sampled a cue');
+  const want = cueAt(hit.t) + 1;
+  assert(new RegExp(`subtitle ${want}\\b`).test(hit.txt), `at ${hit.t.toFixed(1)} s shows ${JSON.stringify(hit.txt)}, want cue ${want}`);
+  await shot('05b-subtitles-synced');
+  return `${toast.split('\n')[0]}; cue ${want} at ${hit.t.toFixed(1)} s`;
+});
+
 await r.step('languages: switching subtitles keeps playing in place', async () => {
   await watch();
   await menuPick('Subtitles', /^English/, 'Kolnoa Test');
@@ -176,7 +283,7 @@ await r.step('languages: switching audio keeps playing in place', async () => {
 
 await r.step('series: episode ends → next episode starts', async () => {
   await page.goto(base + '/#/player?type=series&id=kts1&video=' + encodeURIComponent('kts1:1:1'));
-  const v = await advancing('.player video', slow ? 130_000 : 40_000);
+  const v = await advancing('.player video', 40_000);
   assert(v, 'episode 1 did not play');
   await page.evaluate(() => { const v = document.querySelector('.player video'); v.currentTime = v.duration - 3; });
   const hash = await waitFor(async () => { const h = decodeURIComponent(await page.evaluate(() => location.hash)); return h.includes('kts1:1:2') && h; }, 20_000);
@@ -188,6 +295,20 @@ await r.step('series: episode ends → next episode starts', async () => {
 });
 
 let ch1;
+// Netflix-style side panel: the season's episodes next to the video (opened here by the address, as from the card).
+await r.step('player: the episodes panel at the side lists the season and switches episode', async () => {
+  await page.goto(base + '/#/player?type=series&id=kts1&video=' + encodeURIComponent('kts1:1:1') + '&panel=episodes');
+  await page.waitForSelector('.side-panel .ep', { timeout: 15_000 });
+  const n = await page.locator('.side-panel .ep').count();
+  assert(n === 3, `${n} episodes listed`);
+  assert(await page.locator('.side-panel .ep.on', { hasText: 'Episode 1' }).count(), 'the playing episode is not marked');
+  await shot('05c-episodes-panel');
+  await page.locator('.side-panel .ep', { hasText: 'Episode 2' }).click();
+  await page.waitForFunction(() => decodeURIComponent(location.hash).includes('kts1:1:2'), null, { timeout: 5_000 });
+  assert(await advancing('.player video', 40_000), 'episode 2 did not play');
+  return `${n} episodes; picked Episode 2`;
+});
+
 await r.step('live: channel list and first frame', async () => {
   ch1 = (await call('GET', '/api/iptv/channels'))[0].id;
   await page.goto(base + '/#/tv?g=__all');
@@ -264,6 +385,7 @@ await r.step('live: mini-guide browses other channels without switching, Enter w
   await page.keyboard.press('ArrowDown'); // zap: the mini-guide shows
   await page.waitForSelector('.mini-guide', { timeout: 5000 });
   await page.waitForFunction((id) => location.hash.includes(encodeURIComponent(id)), ch2, { timeout: 5000 });
+  await sleep(500); // the mini-guide follows the zap a moment after the address does
   await page.keyboard.press('ArrowRight');
   await page.waitForSelector('.mini-guide.browsing', { timeout: 3000 });
   const shown = await page.locator('.mini-guide b').first().innerText();

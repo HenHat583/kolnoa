@@ -99,7 +99,7 @@ object Players {
 /** ExoPlayer's surface + subtitle renderer; controls are drawn in Compose on top. */
 @OptIn(UnstableApi::class)
 @Composable
-fun VideoSurface(player: ExoPlayer, modifier: Modifier = Modifier, subtitleScale: Float = 1f, resize: Int = PlayerPrefs.resize, raised: Boolean = false) {
+fun VideoSurface(player: ExoPlayer, modifier: Modifier = Modifier, subtitleScale: Float = 1f, resize: Int = PlayerPrefs.resize, raised: Boolean = false, ownSubs: Boolean = true) {
     AndroidView(
         factory = { ctx ->
             PlayerView(ctx).apply {
@@ -115,7 +115,11 @@ fun VideoSurface(player: ExoPlayer, modifier: Modifier = Modifier, subtitleScale
             }
         },
         // Subtitles sit above the seek bar and buttons while the controls are up.
-        update = { it.player = player; it.resizeMode = resize; it.subtitleView?.setBottomPaddingFraction(if (raised) 0.24f else SubtitleView.DEFAULT_BOTTOM_PADDING_FRACTION) },
+        update = {
+            it.player = player; it.resizeMode = resize
+            it.subtitleView?.setBottomPaddingFraction(if (raised) 0.24f else SubtitleView.DEFAULT_BOTTOM_PADDING_FRACTION)
+            it.subtitleView?.visibility = if (ownSubs) android.view.View.VISIBLE else android.view.View.GONE // the track still decodes (sync reference)
+        },
         modifier = modifier,
     )
 }
@@ -270,6 +274,13 @@ fun trackChoices(player: ExoPlayer, type: Int): List<TrackChoice> = player.curre
         }
     }
 }
+
+/** The video's own text track to time an addon file against: another language than the file's (English first), not forced. */
+fun referenceText(player: ExoPlayer, lang: String): Pair<androidx.media3.common.TrackGroup, Int>? =
+    player.currentTracks.groups.filter { it.type == C.TRACK_TYPE_TEXT }.flatMap { g -> (0 until g.length).filter { g.isTrackSupported(it) }.map { g to it } }
+        .filter { (g, i) -> val f = g.getTrackFormat(i); (f.selectionFlags and C.SELECTION_FLAG_FORCED) == 0 && !sameLang(f.language, lang) }
+        .sortedBy { (g, i) -> if (sameLang(g.getTrackFormat(i).language, "eng")) 0 else 1 }
+        .firstOrNull()?.let { (g, i) -> g.mediaTrackGroup to i }
 
 fun disableText(player: ExoPlayer) {
     player.trackSelectionParameters = player.trackSelectionParameters.buildUpon().setTrackTypeDisabled(C.TRACK_TYPE_TEXT, true).build()

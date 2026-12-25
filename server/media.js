@@ -112,8 +112,10 @@ export const subtitles = cache(async (url, lang) => {
   return parse(decode(Buffer.from(await r.arrayBuffer()), lang));
 });
 
-export const embeddedSubtitles = cache(async (key, url, index, headers) =>
-  parse((await run(FFMPEG, ['-hide_banner', '-loglevel', 'error', ...SAFE, ...ffHeaders(headers), '-i', assertHttp(url), '-map', `0:${+index}`, '-f', 'srt', 'pipe:1'], 300000)).toString('utf8')));
+// limit (seconds): only the start of the film, e.g. as the timing reference for syncing another file (a whole torrent
+// would have to be downloaded to read every cue of an interleaved track).
+export const embeddedSubtitles = cache(async (key, url, index, headers, limit) =>
+  parse((await run(FFMPEG, ['-hide_banner', '-loglevel', 'error', ...SAFE, ...ffHeaders(headers), '-i', assertHttp(url), '-map', `0:${+index}`, ...(limit ? ['-t', String(+limit)] : []), '-f', 'srt', 'pipe:1'], 300000)).toString('utf8')));
 
 export const videoHash = cache(async (url, headers) => {
   const chunk = async (range) => {
@@ -139,4 +141,22 @@ export async function proxy(req, res, q) {
   res.writeHead(r.status, out);
   if (req.method === 'HEAD' || !r.body) return res.end();
   Readable.fromWeb(r.body).on('error', () => res.destroy()).pipe(res);
+}
+
+// A source is alive once its first bytes arrive (for a torrent: peers found and data flowing). The player warms up the
+// next sources with this while one is loading, and switches to whichever answered first.
+export async function alive(url, headers, ms = 10_000) {
+  const t0 = Date.now(), ctrl = new AbortController(), timer = setTimeout(() => ctrl.abort(), ms);
+  try {
+    const get = (range) => fetch(url, { headers: range ? { ...headers, Range: 'bytes=0-65535' } : headers, signal: ctrl.signal });
+    let r = await get(true);
+    if (!r.ok) { r.body?.cancel().catch(() => {}); r = await get(false); } // some servers refuse a Range (416) yet play fine
+    if (!r.ok) { r.body?.cancel().catch(() => {}); return { ok: false, status: r.status }; }
+    const rd = r.body.getReader();
+    const { value } = await rd.read();
+    rd.cancel().catch(() => {});
+    return { ok: !!value?.length, ms: Date.now() - t0 };
+  } catch (e) {
+    return { ok: false, error: ctrl.signal.aborted ? 'timeout' : e.message };
+  } finally { clearTimeout(timer); }
 }

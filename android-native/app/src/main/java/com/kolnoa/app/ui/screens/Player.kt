@@ -21,6 +21,9 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.foundation.interaction.collectIsFocusedAsState
+import androidx.compose.material.icons.automirrored.filled.List
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.Brush
@@ -37,6 +40,12 @@ import androidx.media3.common.C
 import androidx.media3.common.PlaybackException
 import androidx.media3.common.Player
 import androidx.navigation.NavHostController
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.clickable
+import androidx.compose.ui.layout.ContentScale
+import coil3.compose.AsyncImage
 import com.kolnoa.app.data.*
 import com.kolnoa.app.engine.Engine
 import com.kolnoa.app.ui.*
@@ -45,15 +54,20 @@ import kotlinx.coroutines.launch
 import kotlinx.serialization.json.JsonObject
 import java.net.URLEncoder
 
-private const val SWITCH_AFTER = 90 // seconds a source gets to start before the next one is tried
+private const val SWITCH_AFTER = 10 // seconds a source gets to start before the next one is tried
+private const val RACE = 3 // sources warmed up in the engine while one is loading
+/** What the engine's check said about a source: ok true = up, false = dead, null = running or no answer yet (slow, not
+ *  dead); done once it answered; at = when. */
+private data class Check(val ok: Boolean?, val done: Boolean = false, val at: Long = 0)
 
 private fun playable(s: J) = s.str("url") != null || s.str("infoHash") != null
-private fun streamKey(s: J) = s.str("infoHash")?.let { "${it.lowercase()}:${s.int("fileIdx") ?: ""}" } ?: s.str("url") ?: s.str("ytId") ?: s.toString()
+fun streamPlayable(s: J) = playable(s)
+fun streamKey(s: J) = s.str("infoHash")?.let { "${it.lowercase()}:${s.int("fileIdx") ?: ""}" } ?: s.str("url") ?: s.str("ytId") ?: s.toString()
 fun streamName(s: J) = (s.str("name") ?: s.str("_addonName") ?: "Stream").replace(Regex("\\s*\\n\\s*"), " ")
 fun streamDetail(s: J) = (s.str("description") ?: s.str("title") ?: if (s.str("infoHash") != null) "Torrent" else "Direct link").lines().filter { it.isNotBlank() }.take(2).joinToString(" · ")
 
 /** Where the player reads a stream: torrents through the engine, direct links with the addon's headers. */
-private fun streamUrl(s: J): Pair<String, Map<String, String>> {
+fun streamUrl(s: J): Pair<String, Map<String, String>> {
     s.str("infoHash")?.let { hash ->
         val tr = s.strs("sources").filter { it.startsWith("tracker:") }.joinToString("&") { "tr=" + URLEncoder.encode(it, "UTF-8") }
         return "${Engine.BASE}/torrent/${hash.lowercase()}/${s.int("fileIdx") ?: ""}${if (tr.isEmpty()) "" else "?$tr"}" to emptyMap()
@@ -70,12 +84,14 @@ private data class Sub(val url: String, val lang: String, val origin: String)
  * next; "Source" switches by hand, keeping the position.
  */
 @Composable
-fun PlayerScreen(nav: NavHostController, type: String, id: String, videoId: String, startArg: Double?, givenB64: String?) {
+fun PlayerScreen(nav: NavHostController, type: String, id: String, videoId: String, startArg: Double?, givenB64: String?, panelArg: String? = null) {
     val st by Store.state.collectAsStateWithLifecycle()
     val ctx = LocalContext.current
     val tv = LocalTv.current
     val scope = rememberCoroutineScope()
-    val player = remember { Players.create(ctx) }
+    // From the preview card: its player, already playing this stream (or held on its first frame); nothing loads again.
+    val adopted = remember { Handoff.take("$type/$id/$videoId") }
+    val player = remember { adopted?.player ?: Players.create(ctx) }
     DisposableEffect(Unit) { onDispose { player.release() } }
     Immersive()
 
@@ -160,16 +176,51 @@ fun PlayerScreen(nav: NavHostController, type: String, id: String, videoId: Stri
         }
         subsDone = true
     }
+    // While an addon file is drawn, the video's own track (English first) keeps decoding, hidden: its cue times, seen as it
+    // plays, are the reference the file is lined up with (addon files are often seconds off, or for another frame rate).
+    var refHidden by remember { mutableStateOf(false) }
+    val refCues = remember { mutableStateListOf<Pair<Double, Double>>() }
+    var syncNote by remember { mutableStateOf<String?>(null) }
+    fun toCues(a: kotlinx.serialization.json.JsonArray) = a.map { it as J }.map { c ->
+        SubCue(((c.num("start") ?: 0.0) * 1000).toLong(), ((c.num("end") ?: 0.0) * 1000).toLong(), (c.str("text") ?: "").replace(Regex("</?[ibu]>"), ""))
+    }
     LaunchedEffect(subSel) {
-        cues = emptyList()
-        val s = subSel ?: return@LaunchedEffect
-        disableText(player) // the file's own subtitles off while an addon's are drawn
-        Log.i(PlayerLog.TAG, "external subtitles lang=${s.lang} origin=${s.origin}")
-        cues = runCatching {
-            Store.subtitleCues(s.url, s.lang).map { it as J }.map { c ->
-                SubCue(((c.num("start") ?: 0.0) * 1000).toLong(), ((c.num("end") ?: 0.0) * 1000).toLong(), (c.str("text") ?: "").replace(Regex("</?[ibu]>"), ""))
+        cues = emptyList(); refCues.clear()
+        // Off, or the file's own track picked: the reference track (if any) stays selected and simply shows.
+        val s = subSel ?: run { refHidden = false; Log.i(PlayerLog.TAG, "external subtitles off"); return@LaunchedEffect }
+        val ref = referenceText(player, s.lang)
+        if (ref == null) disableText(player) // the file's own subtitles off while an addon's are drawn
+        else player.trackSelectionParameters = player.trackSelectionParameters.buildUpon().setTrackTypeDisabled(C.TRACK_TYPE_TEXT, false)
+            .setOverrideForType(androidx.media3.common.TrackSelectionOverride(ref.first, ref.second)).build()
+        refHidden = ref != null
+        Log.i(PlayerLog.TAG, "external subtitles lang=${s.lang} origin=${s.origin} reference=${ref?.let { it.first.getFormat(it.second).language }}")
+        cues = runCatching { toCues(Store.subtitleCues(s.url, s.lang)) }.getOrDefault(emptyList())
+        if (ref == null || cues.isEmpty()) return@LaunchedEffect
+        for (n in listOf(12, 30, 80)) {
+            while (refCues.size < n) delay(1000)
+            val r = runCatching { Store.alignSubtitles(s.url, s.lang, refCues.distinctBy { (it.first * 10).toLong() }.sortedBy { it.first }) }.getOrNull() ?: continue
+            val sync = r.obj("sync") ?: continue
+            Log.i(PlayerLog.TAG, "subtitle sync $sync")
+            if (sync.bool("applied")) {
+                cues = toCues(r["cues"] as kotlinx.serialization.json.JsonArray)
+                val o = sync.num("offset") ?: 0.0
+                syncNote = "Subtitles synced to the video (${if (o > 0) "+" else ""}${String.format(java.util.Locale.US, "%.1f", o)} s${if (sync.num("scale") != 1.0) ", frame rate" else ""})"
             }
-        }.getOrDefault(emptyList())
+        }
+    }
+    LaunchedEffect(syncNote) { if (syncNote != null) { delay(6000); syncNote = null } }
+    DisposableEffect(Unit) {
+        var open = -1.0
+        val l = object : Player.Listener {
+            override fun onCues(g: androidx.media3.common.text.CueGroup) {
+                if (!refHidden) { open = -1.0; return }
+                val t = (if (g.presentationTimeUs != C.TIME_UNSET) g.presentationTimeUs / 1000 else player.currentPosition) / 1000.0
+                if (open >= 0 && t > open) refCues += open to t
+                open = if (g.cues.isNotEmpty()) t else -1.0
+            }
+        }
+        player.addListener(l)
+        onDispose { player.removeListener(l) }
     }
 
     // ---- load the current source
@@ -189,6 +240,12 @@ fun PlayerScreen(nav: NavHostController, type: String, id: String, videoId: Stri
     }
     LaunchedEffect(stream?.let(::streamKey), idx) {
         if (stream == null) return@LaunchedEffect
+        if (adopted != null && loadedKey == null && streamKey(stream) == adopted.streamKey) {
+            loadedKey = adopted.streamKey
+            player.volume = 1f; player.playWhenReady = true
+            started = player.isPlaying // still loading: the 10 s race and warm-ups keep running until it plays
+            return@LaunchedEffect
+        }
         started = false
         load(false)
     }
@@ -209,16 +266,41 @@ fun PlayerScreen(nav: NavHostController, type: String, id: String, videoId: Stri
         else subs.firstOrNull { sameLang(it.lang, secondary) }?.let { subSel = it }
     }
 
-    // ---- failures: errors and the 90-second start budget move to the next source
+    // ---- failures: an error, or no start within 10 s, moves to the warmed-up source that answered first (the race),
+    // else the next one not known dead. The next few are checked by the engine while one loads.
+    val checks = remember { mutableStateMapOf<String, Check>() }
+    val tried = remember { mutableSetOf<Int>() }
+    fun untried(): List<Int> {
+        val l = list ?: return emptyList()
+        return l.indices.filter { it != idx && it !in tried && checks[streamKey(l[it])]?.ok != false }
+    }
+    fun nextUp(): Int {
+        val l = list ?: return -1
+        val c = untried()
+        return c.filter { checks[streamKey(l[it])]?.ok == true }.minByOrNull { checks[streamKey(l[it])]!!.at } ?: c.firstOrNull() ?: -1
+    }
     fun pick(i: Int, auto: Boolean) {
         if (player.currentPosition > 5000) startAt.doubleValue = player.currentPosition / 1000.0
         started = false; exhausted = false
+        if (!auto) { tried.clear(); checks.entries.removeAll { it.value.ok == false } } // by hand: all get another chance
         val n = list?.size ?: 0
-        if (i < n) idx = i else if (auto) exhausted = true
+        if (i in 0 until n) idx = i else if (auto) exhausted = true
+    }
+    fun failed() { tried += idx; pick(nextUp(), true) }
+    LaunchedEffect(list, idx, started, checks.values.count { it.done }) {
+        val l = list ?: return@LaunchedEffect
+        if (started) return@LaunchedEffect
+        for (j in untried().take(RACE)) {
+            val s = l[j]; val k = streamKey(s)
+            if (k in checks || s.str("ytId") != null) continue
+            checks[k] = Check(null)
+            val (url, headers) = streamUrl(s)
+            scope.launch { checks[k] = Check(Store.alive(url, headers), done = true, at = System.currentTimeMillis()) }
+        }
     }
     DisposableEffect(Unit) {
         val l = object : Player.Listener {
-            override fun onPlayerError(error: PlaybackException) { if (!started || error.errorCode in 2000..2999) pick(idx + 1, true) }
+            override fun onPlayerError(error: PlaybackException) { if (!started || error.errorCode in 2000..2999) failed() }
             override fun onIsPlayingChanged(isPlaying: Boolean) { if (isPlaying) started = true }
             override fun onPlaybackStateChanged(state: Int) {
                 if (state == Player.STATE_ENDED) {
@@ -233,7 +315,9 @@ fun PlayerScreen(nav: NavHostController, type: String, id: String, videoId: Stri
     LaunchedEffect(idx, started, exhausted, stream != null) {
         if (started || exhausted || stream == null) return@LaunchedEffect
         for (s in SWITCH_AFTER downTo 0) { left = s; delay(1000) }
-        pick(idx + 1, true)
+        // Out of time: move on, unless nothing else is left to try (then this one gets all the time it needs).
+        while (untried().isEmpty()) delay(1000)
+        failed()
     }
 
     // ---- clock + progress saving
@@ -254,7 +338,8 @@ fun PlayerScreen(nav: NavHostController, type: String, id: String, videoId: Stri
 
     // ---- controls
     var controls by remember { mutableStateOf(true) }
-    var menu by remember { mutableStateOf<String?>(null) }
+    var menu by remember { mutableStateOf(panelArg) } // "episodes" / "about" (the side panel) or a picker
+    BackHandler(menu == "episodes" || menu == "about") { menu = null }
     var lastInput by remember { mutableLongStateOf(System.currentTimeMillis()) }
     val bump = { controls = true; lastInput = System.currentTimeMillis() }
     LaunchedEffect(lastInput, playing, menu) {
@@ -299,13 +384,26 @@ fun PlayerScreen(nav: NavHostController, type: String, id: String, videoId: Stri
             }
             .swipeLevels(ctx, swipe, !tv),
     ) {
-        VideoSurface(player, Modifier.fillMaxSize(), (st.settings.num("subtitlesSize") ?: 100.0).toFloat() / 100f, raised = controls)
+        VideoSurface(player, Modifier.fillMaxSize(), (st.settings.num("subtitlesSize") ?: 100.0).toFloat() / 100f, raised = controls, ownSubs = !refHidden)
         ExtSubtitles(player, cues, (st.settings.num("subtitlesSize") ?: 100.0).toFloat() / 100f, raised = controls, Modifier.fillMaxSize())
         SwipeLevelBar(swipe)
 
-        if ((buffering || !started) && !exhausted) CircularProgressIndicator(Modifier.align(Alignment.Center).size(56.dp), color = K.accent)
+        // Until the first frame: the title's own art, a calm progress line and what is happening, not a bare spinner.
+        if (!started && !exhausted) Box(Modifier.fillMaxSize()) {
+            meta?.str("background")?.let { AsyncImage(it, null, Modifier.fillMaxSize().graphicsLayer { alpha = 0.42f }, contentScale = ContentScale.Crop) }
+            Box(Modifier.fillMaxSize().background(Brush.verticalGradient(listOf(Color.Transparent, Color(0xD9000000)))))
+            Column(Modifier.align(Alignment.BottomStart).padding(start = 48.dp, bottom = 72.dp).widthIn(max = 520.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                val logo = meta?.str("logo")
+                var logoOk by remember { mutableStateOf(true) }
+                if (logo != null && logoOk) AsyncImage(logo, meta?.str("name"), Modifier.height(if (tv) 110.dp else 72.dp).widthIn(max = 380.dp), alignment = Alignment.CenterStart, onError = { logoOk = false })
+                else Text(meta?.str("name") ?: "", color = Color.White, fontSize = if (tv) 40.sp else 28.sp, fontWeight = FontWeight.Bold)
+                video?.let { Text("${episodeLabel(it)} · ${it.str("title") ?: it.str("name") ?: ""}", color = Color(0xFFDDDDDD), fontSize = 16.sp) }
+                LinearProgressIndicator(Modifier.width(220.dp).height(3.dp).clip(RoundedCornerShape(2.dp)), color = Color.White, trackColor = Color.White.copy(alpha = 0.15f))
+                Text(if (list == null) "Finding the fastest source…" else "Starting…", color = Color.White.copy(alpha = 0.7f), fontSize = 13.sp)
+            }
+        }
+        else if (buffering && !exhausted) CircularProgressIndicator(Modifier.align(Alignment.Center).size(56.dp), color = K.accent)
         if (list != null && list!!.isEmpty()) Empty("No sources found", "None of your addons has a stream for this title.", Modifier.align(Alignment.Center))
-        if (list == null) Text("Finding a source…", Modifier.align(Alignment.Center).padding(top = 110.dp), color = K.muted)
         if (exhausted) Column(Modifier.align(Alignment.Center).clip(RoundedCornerShape(14.dp)).background(K.surface).padding(20.dp), horizontalAlignment = Alignment.CenterHorizontally) {
             Text("No source would play", fontWeight = FontWeight.Bold, color = K.text, fontSize = 20.sp)
             Text("Every source was tried. Pick one by hand, or try again.", color = K.muted)
@@ -314,13 +412,17 @@ fun PlayerScreen(nav: NavHostController, type: String, id: String, videoId: Stri
                 KButton("Sources", { menu = "source" })
             }
         }
+        syncNote?.let { n ->
+            Text(n, Modifier.align(Alignment.TopCenter).padding(top = 24.dp).clip(RoundedCornerShape(10.dp)).background(K.surface.copy(alpha = 0.92f))
+                .padding(horizontal = 14.dp, vertical = 8.dp), color = K.text, fontSize = 14.sp)
+        }
         // Small corner note while a source is being tried.
         if (stream != null && !started && !exhausted) Column(
             Modifier.align(Alignment.BottomStart).padding(start = 24.dp, bottom = if (controls) 130.dp else 24.dp)
                 .clip(RoundedCornerShape(10.dp)).background(K.surface.copy(alpha = 0.9f)).padding(horizontal = 12.dp, vertical = 8.dp),
         ) {
             Text("Source ${idx + 1} of ${list?.size ?: 1} · ${streamName(stream)}", color = K.text, fontSize = 13.sp)
-            if ((list?.size ?: 0) > idx + 1) Text("Trying the next one in ${left}s", color = K.muted, fontSize = 12.sp)
+            if (untried().isNotEmpty()) Text(if (left > 0) "Trying the next one in ${left}s" else "Switching…", color = K.muted, fontSize = 12.sp)
         }
 
         AnimatedVisibility(controls, Modifier.fillMaxSize(), enter = fadeIn(), exit = fadeOut()) {
@@ -342,6 +444,7 @@ fun PlayerScreen(nav: NavHostController, type: String, id: String, videoId: Stri
                         IconBtn(Icons.Filled.Replay10, "Back 10 seconds", { seekBy(-10_000) })
                         IconBtn(Icons.Filled.Forward10, "Forward 10 seconds", { seekBy(10_000) })
                         if (next != null) IconBtn(Icons.Filled.SkipNext, "Next episode", { saveNow(player, meta, videoId, given, stream, next); goNext() })
+                        if (videos.size > 1) IconBtn(Icons.AutoMirrored.Filled.List, "Episodes", { menu = "episodes" })
                         Spacer(Modifier.weight(1f))
                         KButton("Source ${idx + 1}/${list?.size ?: 1}", { menu = "source" })
                         IconBtn(Icons.Filled.Subtitles, "Subtitles", { menu = "subs" })
@@ -350,6 +453,10 @@ fun PlayerScreen(nav: NavHostController, type: String, id: String, videoId: Stri
                     }
                 }
             }
+        }
+        if (menu == "episodes" || menu == "about") SidePanel(if (videos.size > 1) menu!! else "about", meta, videos, videoId, Modifier.align(Alignment.CenterEnd), { menu = null }) { v ->
+            saveNow(player, meta, videoId, given, stream, next)
+            nav.navigate(Routes.player(type, id, v.str("id")!!)) { popUpTo(nav.currentBackStackEntry!!.destination.id) { inclusive = true } }
         }
         if (dur > 0 && next != null && dur - pos in 1..45_000 && controls.not()) KButton("Next: ${episodeLabel(next)}", { saveNow(player, meta, videoId, given, stream, next); goNext() }, Modifier.align(Alignment.BottomEnd).padding(24.dp), Icons.Filled.SkipNext, primary = true)
     }
@@ -367,6 +474,58 @@ fun PlayerScreen(nav: NavHostController, type: String, id: String, videoId: Stri
         }) { menu = null }
         "audio" -> PickerDialog("Audio", listOf(null to trackChoices(player, C.TRACK_TYPE_AUDIO))) { menu = null }
         "picture" -> PickerDialog("Picture and speed", listOf("Picture" to pictureChoices(), "Speed" to speedChoices(player))) { menu = null }
+    }
+}
+
+/** Netflix-style panel at the side of the video: the season's episodes (the one playing marked), or a movie's story. */
+@Composable
+private fun SidePanel(kind: String, meta: J?, videos: List<J>, videoId: String, modifier: Modifier, onClose: () -> Unit, onPick: (J) -> Unit) {
+    val m = meta ?: return
+    val cur = videos.firstOrNull { it.str("id") == videoId }
+    val seasons = videos.map { it.int("season") ?: 0 }.distinct()
+    var season by remember { mutableIntStateOf(cur?.int("season") ?: seasons.firstOrNull { it != 0 } ?: 0) }
+    val eps = videos.filter { (it.int("season") ?: 0) == season }
+    val watched = Store.s.library[m.str("id")]?.obj("state")?.strs("watched")?.toSet() ?: emptySet()
+    val first = remember { FocusRequester() }
+    LaunchedEffect(season) { kotlinx.coroutines.delay(60); runCatching { first.requestFocus() } }
+    Column(
+        modifier.fillMaxHeight().width(440.dp).background(Brush.horizontalGradient(listOf(Color(0xE60C0C10), Color(0xFA0C0C10)))).padding(20.dp),
+        verticalArrangement = Arrangement.spacedBy(12.dp),
+    ) {
+        Text(if (kind == "episodes") m.str("name") ?: "" else "About", color = K.text, fontSize = 20.sp, fontWeight = FontWeight.Bold)
+        if (kind == "episodes") {
+            if (seasons.size > 1) Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                seasons.forEach { x -> Chip(if (x == 0) "Specials" else "Season $x", x == season, { season = x }) }
+            }
+            val start = eps.indexOfFirst { it.str("id") == videoId }.coerceAtLeast(0)
+            LazyColumn(state = rememberLazyListState((start - 1).coerceAtLeast(0)), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                items(eps, key = { it.str("id") ?: it.hashCode().toString() }) { v ->
+                    val on = v.str("id") == videoId
+                    val i = rememberInteraction()
+                    val focused by i.collectIsFocusedAsState()
+                    Row(
+                        Modifier.fillMaxWidth().then(if (v == eps[start]) Modifier.focusRequester(first) else Modifier).clip(RoundedCornerShape(10.dp))
+                            .background(if (focused) Color.White.copy(alpha = 0.14f) else if (on) K.accent.copy(alpha = 0.18f) else Color.Transparent)
+                            .clickable(interactionSource = i, indication = null) { if (on) onClose() else onPick(v) }.padding(8.dp),
+                        horizontalArrangement = Arrangement.spacedBy(12.dp),
+                    ) {
+                        Box(Modifier.width(132.dp).aspectRatio(16f / 9f).clip(RoundedCornerShape(7.dp)).background(K.surface2)) {
+                            v.str("thumbnail")?.let { AsyncImage(it, null, Modifier.fillMaxSize(), contentScale = ContentScale.Crop) }
+                            if (on) Text("Playing", Modifier.align(Alignment.BottomStart).padding(6.dp).clip(RoundedCornerShape(99.dp)).background(K.text).padding(horizontal = 7.dp, vertical = 1.dp), color = K.bg, fontSize = 11.sp, fontWeight = FontWeight.SemiBold)
+                        }
+                        Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                            Text("${v.int("episode") ?: v.int("number") ?: ""}. ${v.str("title") ?: v.str("name") ?: ""}" + if (v.str("id") in watched) "  ✓" else "", color = K.text, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                            (v.str("overview") ?: v.str("description"))?.let { Text(it, color = K.muted, fontSize = 12.sp, maxLines = 2, overflow = TextOverflow.Ellipsis) }
+                        }
+                    }
+                }
+            }
+        } else {
+            m.str("description")?.let { Text(it, color = K.text.copy(alpha = 0.85f), fontSize = 15.sp, lineHeight = 21.sp) }
+            val cast = m.strs("cast").map(::unescapeHtml)
+            if (cast.isNotEmpty()) Text("Starring  " + cast.take(6).joinToString(", "), color = K.muted, fontSize = 13.sp)
+            KButton("Back to the movie", onClose, Modifier.focusRequester(first), Icons.Filled.PlayArrow, primary = true)
+        }
     }
 }
 

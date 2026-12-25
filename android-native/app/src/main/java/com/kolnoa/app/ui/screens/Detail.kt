@@ -33,6 +33,8 @@ import coil3.compose.AsyncImage
 import com.kolnoa.app.data.*
 import com.kolnoa.app.ui.*
 
+/** Cinemeta sends some names HTML-escaped ("Judith O&apos;Dea"). */
+fun unescapeHtml(s: String) = s.replace("&apos;", "'").replace("&#39;", "'").replace("&quot;", "\"").replace("&lt;", "<").replace("&gt;", ">").replace("&amp;", "&")
 fun episodeLabel(v: J?) = if (v?.int("season") != null) "S${v.int("season")}E${v.int("episode") ?: v.int("number") ?: 0}" else ""
 fun releasedOf(v: J) = v.str("released") ?: v.str("firstAired")
 fun sortVideos(videos: List<J>) = videos.sortedWith(compareBy<J>({ it.int("season") ?: 0 }, { it.int("episode") ?: it.int("number") ?: 0 }, { releasedOf(it) ?: "" }))
@@ -89,7 +91,7 @@ fun DetailScreen(nav: NavHostController, type: String, id: String, focusVideo: S
             val genres = m.strs("genres").ifEmpty { m.objs("links").filter { it.str("category") == "Genres" }.mapNotNull { it.str("name") } }
             if (genres.isNotEmpty()) Text(genres.take(4).joinToString("  ·  "), color = K.muted, fontWeight = FontWeight.Medium)
             m.str("description")?.let { Text(it, color = K.text, maxLines = if (tv) 4 else 8, overflow = TextOverflow.Ellipsis, modifier = Modifier.widthIn(max = 640.dp)) }
-            val cast = m.strs("cast").ifEmpty { m.objs("links").filter { it.str("category") == "Cast" }.mapNotNull { it.str("name") } }
+            val cast = m.strs("cast").ifEmpty { m.objs("links").filter { it.str("category") == "Cast" }.mapNotNull { it.str("name") } }.map(::unescapeHtml)
             if (cast.isNotEmpty()) Text("Cast: " + cast.take(6).joinToString(", "), color = K.muted, fontSize = 13.sp, maxLines = 2)
             Spacer(Modifier.height(6.dp))
             // TV: one row the remote scrolls through; phone: wraps, so no button is cut off at the edge.

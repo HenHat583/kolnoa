@@ -38,7 +38,7 @@ const tapText = (re) => {
 await provider();
 if (!execFileSync(ADB, ['devices']).toString().includes(SERIAL)) {
   fs.rmSync(path.join(os.tmpdir(), 'AndroidEmulator'), { recursive: true, force: true });
-  spawn(path.join(SDK, 'emulator', 'emulator.exe'), ['-avd', AVD, '-ports', `${PORT},${PORT + 1}`, '-no-window', '-no-audio', '-no-boot-anim', '-no-snapshot', '-no-metrics', '-gpu', 'swiftshader_indirect'], { detached: true, stdio: 'ignore' }).unref();
+  spawn(path.join(SDK, 'emulator', 'emulator.exe'), ['-avd', AVD, '-ports', `${PORT},${PORT + 1}`, '-no-window', '-no-audio', '-no-boot-anim', '-no-snapshot', '-no-metrics', '-gpu', 'host'], { detached: true, stdio: 'ignore' }).unref();
   assert(await waitFor(async () => { try { return sh('getprop sys.boot_completed') === '1'; } catch { return false; } }, 300_000, 3000), 'emulator did not boot');
   await sleep(5000);
 }

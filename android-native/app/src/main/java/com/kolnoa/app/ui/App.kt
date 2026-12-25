@@ -95,8 +95,8 @@ private val TABS = listOf(
 object Routes {
     private fun e(s: String?) = Uri.encode(s ?: "")
     fun detail(type: String, id: String, video: String? = null) = "detail/${e(type)}/${e(id)}?video=${e(video)}"
-    fun player(type: String, id: String, video: String, t: Double? = null, stream: String? = null) =
-        "player?type=${e(type)}&id=${e(id)}&video=${e(video)}&t=${t ?: -1.0}&s=${e(stream)}"
+    fun player(type: String, id: String, video: String, t: Double? = null, stream: String? = null, panel: String? = null) =
+        "player?type=${e(type)}&id=${e(id)}&video=${e(video)}&t=${t ?: -1.0}&s=${e(stream)}&panel=${e(panel)}"
     fun watch(ch: String, group: String, from: Long? = null) = "watch/${e(ch)}?g=${e(group)}&from=${from ?: -1}"
     fun guide(group: String) = "guide?g=${e(group)}"
 }
@@ -137,6 +137,8 @@ private fun AppNav() {
         if (!s.settings.bool("startOnLive") || s.sources.isEmpty()) return@LaunchedEffect
         if (runCatching { ChannelCache.get() }.getOrNull()?.any { it.str("id") == id } == true) nav.navigate(Routes.watch(id, ALL))
     }
+    if (route != "player" && route != "watch") UpdatePopup() // never over something playing
+    PreviewCard(nav)
     if (!shell) return host(Modifier.fillMaxSize())
     if (tv) {
         Box(Modifier.fillMaxSize()) {
@@ -237,10 +239,10 @@ private fun Host(nav: NavHostController, modifier: Modifier) {
             val a = b.arguments!!
             DetailScreen(nav, a.getString("type")!!, a.getString("id")!!, a.getString("video")?.ifEmpty { null })
         }
-        composable("player?type={type}&id={id}&video={video}&t={t}&s={s}") { b ->
+        composable("player?type={type}&id={id}&video={video}&t={t}&s={s}&panel={panel}") { b ->
             val a = b.arguments!!
             PlayerScreen(nav, a.getString("type")!!, a.getString("id")!!, a.getString("video")!!,
-                a.getString("t")?.toDoubleOrNull()?.takeIf { it >= 0 }, a.getString("s")?.ifEmpty { null })
+                a.getString("t")?.toDoubleOrNull()?.takeIf { it >= 0 }, a.getString("s")?.ifEmpty { null }, a.getString("panel")?.ifEmpty { null })
         }
         composable("guide?g={g}") { b -> GuideScreen(nav, b.arguments?.getString("g")?.ifEmpty { null } ?: ALL) }
         composable("watch/{ch}?g={g}&from={from}") { b ->

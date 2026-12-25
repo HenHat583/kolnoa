@@ -4,6 +4,7 @@ import { useStore, currentProfile } from './lib/store.js';
 import { useNotifications } from './lib/series.js';
 import { episodeLabel } from './lib/util.js';
 import { setAmbient, useAmbient } from './lib/ambient.js';
+import { openPreview, prefetch } from './Preview.jsx';
 
 const P = {
   home: <path d="M3 11l9-8 9 8v9a1 1 0 0 1-1 1h-5v-6H9v6H4a1 1 0 0 1-1-1z" />,
@@ -141,9 +142,15 @@ export function Poster({ item, progress, onDismiss, to }) {
   const shape = item.posterShape || 'poster';
   const id = item.id || item._id;
   const link = to || (id.startsWith('iptv:c:') ? href(['tv', 'watch'], { ch: id.slice(7) }) : href(['detail', item.type, id]));
-  const light = () => setAmbient(item.background || item.poster);
+  const addons = useAddons();
+  const rest = useRef();
+  const card = !to && !id.startsWith('iptv:'); // catalog titles open the preview card; channels and given links go straight there
+  // Resting on it for 3 s: its details and sources are fetched and the first source warmed up, ready for the card.
+  const enter = () => { setAmbient(item.background || item.poster); clearTimeout(rest.current); if (card) rest.current = setTimeout(() => prefetch(addons, item), 3000); };
+  const leave = () => clearTimeout(rest.current);
+  const open = (e) => { if (!card || e.defaultPrevented || e.button || e.ctrlKey || e.metaKey || e.shiftKey) return; e.preventDefault(); prefetch(addons, item); openPreview(item, e.currentTarget); };
   return (
-    <a className={`poster ${shape}`} href={link} title={item.name} onMouseEnter={light} onFocus={light}>
+    <a className={`poster ${shape}`} href={link} title={item.name} onMouseEnter={enter} onFocus={enter} onMouseLeave={leave} onBlur={leave} onClick={open}>
       <div className="poster-img">
         {item.poster && !broken
           ? <img src={item.poster} alt="" loading="lazy" onError={() => setBroken(true)} />

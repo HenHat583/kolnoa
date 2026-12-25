@@ -24,6 +24,7 @@ export const DEFAULT_SETTINGS = {
   autoplayNext: true,
   startOnLive: true, // open on the last channel watched, like a TV box
   seekStep: 10,
+  upscale: '1080', // sharpen video below this many lines: 'off' | '1080' | '4k'
   disabledAddons: [],
 };
 export const DEFAULT_TV = { groupOrder: [], channelOrder: {}, hiddenGroups: [], hidden: [], favorites: [], numbers: {}, recent: [] };

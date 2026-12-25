@@ -62,7 +62,7 @@ export function enableSpatialNav() {
     const dir = DIRS[e.key];
     if (!dir || e.defaultPrevented) return;
     const a = document.activeElement;
-    const player = document.querySelector('.player, .watch');
+    const player = document.querySelector('.player:not(.preview), .watch');
     if (player && !a?.closest('.player-bottom, .live-controls, .menu, .error-box, .player-top')) return; // players handle arrows
     if (a?.matches('input[type=range]') && dir[0] && !e.repeat) return; // left/right adjusts sliders
     if (a?.matches('input:not([type=range]), textarea') && dir[0]) return; // caret movement
@@ -75,6 +75,6 @@ export function enableSpatialNav() {
     if (next) { e.preventDefault(); focusEl(next); }
   }, true);
   // New page → focus its first control so the remote has somewhere to start.
-  addEventListener('hashchange', () => setTimeout(() => { if (!document.querySelector('.player, .watch')) focusFirst(); }, 300));
+  addEventListener('hashchange', () => setTimeout(() => { if (!document.querySelector('.player:not(.preview), .watch')) focusFirst(); }, 300));
   setTimeout(() => focusFirst(), 800);
 }

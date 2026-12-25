@@ -7,7 +7,7 @@ import { spawn, execFileSync } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { ROOT, PROVIDER, args, arg, sleep, waitFor, provider, providerLog, seed, addSecond, savedFor, api, testerId, report, assert } from './lib.mjs';
+import { ROOT, PROVIDER, args, arg, sleep, waitFor, provider, providerLog, seed, addSecond, savedFor, api, testerId, report, assert, REAL_ADDONS, REAL_FILM, realAddons } from './lib.mjs';
 
 const TV = !args.has('--phone');
 const FLAVOR = TV ? 'tv' : 'mobile';
@@ -19,7 +19,8 @@ const SERIAL = arg('serial', `emulator-${PORT}`);
 const PKG = TV ? 'com.kolnoa.app.tv' : 'com.kolnoa.app';
 const FWD = TV ? 18787 : 18788;
 const APK = arg('apk', path.join(ROOT, 'android-native', 'app', 'build', 'outputs', 'apk', FLAVOR, 'debug', `app-${FLAVOR}-debug.apk`));
-const r = report(`android-${FLAVOR}`);
+const REAL = args.has('--real'); // real public addons and a public-domain film instead of the fake world
+const r = report(`android-${FLAVOR}${REAL ? '-real' : ''}`);
 assert(/^emulator-\d+$/.test(SERIAL), `refusing to wipe app data on ${SERIAL}: this suite only runs on emulators`);
 
 const adb = (...a) => execFileSync(ADB, ['-s', SERIAL, ...a], { maxBuffer: 64 << 20, timeout: 120_000 });
@@ -104,7 +105,7 @@ async function playing(ms = 40_000) {
 async function emulator() {
   if (execFileSync(ADB, ['devices']).toString().includes(SERIAL)) return;
   fs.rmSync(path.join(os.tmpdir(), 'AndroidEmulator'), { recursive: true, force: true }); // stale crash-report prompts block boot
-  spawn(path.join(SDK, 'emulator', 'emulator.exe'), ['-avd', AVD, '-ports', `${PORT},${PORT + 1}`, '-no-window', '-no-audio', '-no-boot-anim', '-no-snapshot', '-no-metrics', '-gpu', 'swiftshader_indirect'],
+  spawn(path.join(SDK, 'emulator', 'emulator.exe'), ['-avd', AVD, '-ports', `${PORT},${PORT + 1}`, '-no-window', '-no-audio', '-no-boot-anim', '-no-snapshot', '-no-metrics', '-gpu', arg('gpu', 'host')], // emulator 37 dropped the swiftshader GLES backend on this machine
     { detached: true, stdio: 'ignore' }).unref();
   const up = await waitFor(async () => { try { return sh('getprop sys.boot_completed') === '1'; } catch { return false; } }, 300_000, 3000);
   assert(up, `${AVD} did not boot`);
@@ -138,6 +139,46 @@ await r.step('engine starts on the device and accepts the test world', async () 
   await launch(); // the UI reads state at start
   return `engine up in ${((Date.now() - t0) / 1000).toFixed(1)} s, ${ch} channels`;
 });
+
+if (REAL) {
+  await r.step('real: public addons in place of the fake one; Home shows their rows', async () => {
+    await realAddons(call);
+    await launch();
+    await waitText(/Tester/, 40_000);
+    if (TV) { await focus(/Tester/, 'DPAD_RIGHT', 3); await key('DPAD_CENTER'); } else await tap(/^Tester$/);
+    assert(await waitText(new RegExp(REAL_FILM), 60_000), `Home has no "${REAL_FILM}"`);
+    await sleep(3000); shot('r1-home');
+    return `${REAL_ADDONS.length} addons`;
+  });
+  await r.step('real: Night of the Living Dead (1968, public domain) → preview card with Cinemeta details', async () => {
+    const name = new RegExp(REAL_FILM);
+    if (TV) { await focus(name, 'DPAD_RIGHT', 8); await key('DPAD_CENTER'); } else await tap(name);
+    assert(await waitText(/^Watch$|^Resume$/, 30_000), 'no preview card');
+    const cast = await waitText(/Starring/, 20_000);
+    await sleep(8000); shot('r2-card');
+    assert(cast, 'card has no cast line');
+    return label(cast).slice(0, 90);
+  });
+  await r.step('real: Watch → the film plays (torrent through the engine on the device)', async () => {
+    const t0 = Date.now();
+    if (TV) await key('DPAD_CENTER'); else await tap(/^Watch$|^Resume$/);
+    const c = await playing(180_000);
+    shot('r3-playing');
+    assert(c, 'never played');
+    return `picture moving ${((Date.now() - t0) / 1000).toFixed(1)} s after Watch`;
+  });
+  await r.step('real: Hebrew subtitles from the subtitle addons, shown automatically', async () => {
+    await sleep(12_000); shot('r4-subtitles'); // drawn by the player: check the picture
+    await showControls(/Subtitles/);
+    if (TV) { await focus(/Subtitles/, 'DPAD_RIGHT', 10); await key('DPAD_CENTER'); } else await tap(/Subtitles/);
+    const he = await waitText(/Hebrew/, 15_000);
+    shot('r5-subtitle-menu');
+    await key('BACK');
+    assert(he, 'no Hebrew subtitles listed');
+    return 'listed: ' + label(he);
+  });
+  await finish();
+}
 
 await r.step('profile picker → home with the test catalogs', async () => {
   await waitText(/Tester/, 40_000);
@@ -312,12 +353,23 @@ await r.step('live TV: TV guide grid — pages in time; a future programme is se
   return `${later.length} later programmes; set “${rec.title}”`;
 });
 
-await r.step('movie: detail → Play → automatic source (404 skipped)', async () => {
+await r.step('movie: preview card → Watch → automatic source (404 skipped)', async () => {
   if (TV) { await key('DPAD_LEFT', 'DPAD_LEFT'); await focus(/^Home$/, 'DPAD_UP'); await key('DPAD_CENTER'); await waitText(/Test movies/, 15_000); await focus(/Test Movie/, 'DPAD_RIGHT', 3); await key('DPAD_CENTER'); } // Right from the rail lands on the first poster once the rows are there
-  else { await tap(/^Home$/); await tap(/Test Movie/); }
-  assert(await waitText(/^Play$|Play$/, 20_000), 'detail page has no Play');
-  shot('07-detail');
-  if (TV) await key('DPAD_CENTER'); else await tap(/^Play$/);
+  else { // tap the poster picture (its label under it is not part of the tile), not the featured banner's title
+    await tap(/^Home$/); await waitText(/Test movies/, 15_000);
+    const n = (dump() || []).filter((x) => /^Test Movie$/.test(x.desc)).sort((p, q) => q.y - p.y)[0];
+    assert(n, 'no Test Movie poster'); sh(`input tap ${n.x} ${n.y}`); await sleep(600);
+  }
+  // The poster opens its card: synopsis, cast, Watch (focused on TV) / Browse; the movie starts muted on top.
+  if (!await waitText(/^Watch$|^Resume$/, 20_000)) {
+    shot('07-no-card');
+    let out; try { out = sh('uiautomator dump /sdcard/k.xml'); } catch (e) { out = String(e.stderr || e.message); }
+    assert(false, `no preview card with Watch (picture 07-no-card; uiautomator: ${String(out).trim().slice(0, 200)})`);
+  }
+  assert(await waitText(/Starring/, 5000), 'card has no cast line');
+  await sleep(4000);
+  shot('07-card');
+  await openWatch();
   const t0 = Date.now();
   const c = await playing(60_000);
   await sleep(3000); // let the first subtitle cue (Hebrew, drawn by the player — not in the UI tree) come up before the screenshot
@@ -327,6 +379,13 @@ await r.step('movie: detail → Play → automatic source (404 skipped)', async 
 });
 
 // Subtitle cues change every 5 s (test/fake-provider.mjs); a picture every ~2.5 s catches each of the six Hebrew lines.
+/** Back until Home shows: the card opens the player from Home, so one Back (two when the controls are up). One more leaves the app. */
+async function toHome() { for (let i = 0; i < 3 && !find(/Test movies/); i++) { await key('BACK'); await sleep(1500); } }
+// Card → Watch. The card's player is handed to the full-screen one (same stream, no new load).
+async function openWatch() {
+  assert(await waitText(/^Watch$|^Resume$/, 20_000), 'no preview card with Watch');
+  if (TV) await key('DPAD_CENTER'); else await tap(/^Watch$|^Resume$/);
+}
 const subShots = async (name) => { for (let i = 1; i <= 13; i++) { shot(`08s-${name}-${String(i).padStart(2, '0')}`); await sleep(1800); } };
 
 await r.step('movie: Hebrew punctuation, file typed like most real Hebrew subtitles', async () => {
@@ -382,7 +441,7 @@ if (!TV) await r.step('phone: swipe down on the right half → volume overlay, l
 
 await r.step('movie: progress saved', async () => {
   await sleep(11_000);
-  await key('BACK'); await sleep(600); await key('BACK'); await sleep(1500);
+  await toHome();
   const st = await call('GET', '/api/state?profile=' + await testerId(call));
   const s = st.profileData?.library?.ktm1?.state;
   assert(s?.timeOffset > 5, 'no saved position: ' + JSON.stringify(s));
@@ -407,11 +466,10 @@ await r.step('movie: Hebrew punctuation, file typed right to left (Subtitle chec
     sh(`input swipe ${w >> 1} ${Math.round(h * 0.8)} ${w >> 1} ${Math.round(h * 0.35)} 400`); await sleep(1200);
     await tap(/Subtitle check/);
   }
-  assert(await waitText(/^Play$|Play$/, 20_000), 'detail page has no Play');
-  if (TV) await key('DPAD_CENTER'); else await tap(/^Play$/);
+  await openWatch();
   assert(await playing(60_000), 'Subtitle check never played');
   await subShots('typed-rtl');
-  await key('BACK'); await sleep(600); await key('BACK'); await sleep(1500);
+  await toHome();
   return 'pictures 08s-typed-rtl-*: same layout as the reversed file';
 });
 
@@ -457,22 +515,35 @@ await r.step('languages: Hebrew addon subtitles start over the default-flagged E
     if (!find(/Languages/)) { sh(`input swipe ${Math.round(w * 0.8)} ${Math.round(h * 0.5)} ${Math.round(w * 0.2)} ${Math.round(h * 0.5)} 400`); await sleep(1000); }
     await tap(/Languages/);
   }
-  assert(await waitText(/^Play$|Play$/, 20_000), 'detail page has no Play');
-  if (TV) await key('DPAD_CENTER'); else await tap(/^Play$/);
+  await openWatch();
   assert(await playing(60_000), 'Languages never played');
   const ext = await waitFor(async () => plog().find((l) => /external subtitles lang=Hebrew/.test(l)), 20_000, 1000);
   await sleep(2500);
   shot('10-languages-hebrew');
   const english = plog().filter((l) => /tracks text=\[[^\]]*\ben/.test(l));
   assert(ext, `Hebrew addon subtitles never chosen: ${plog().join(' / ')}`);
-  assert(!english.length, `English was on screen: ${english.join(' / ')}`);
-  return 'Hebrew chosen, the embedded English never selected (picture 10 should show Hebrew)';
+  // The embedded English is decoded, hidden, only as the timing reference that the Hebrew file is synced to.
+  assert(!english.length || /reference=en/.test(ext), `English was on screen: ${english.join(' / ')}`);
+  return `Hebrew chosen${english.length ? ', the embedded English decoded hidden as the timing reference' : ''} (picture 10 should show Hebrew)`;
+});
+
+await r.step('languages: the Hebrew file (2 s late) is synced to the embedded English', async () => {
+  // Needs 12 reference cues first: about a minute of the clip.
+  const sync = await waitFor(async () => plog().find((l) => /subtitle sync .*"applied":true/.test(l)), 100_000, 2000);
+  await sleep(1500); shot('10b-languages-synced');
+  assert(sync, `not synced: ${plog().filter((l) => /subtitle sync/.test(l)).join(' / ') || 'no sync attempt'}`);
+  const o = /"offset":(-?[\d.]+)/.exec(sync)?.[1];
+  assert(Math.abs(+o + 2) < 0.15, `synced by ${o} s, want -2`);
+  return `offset ${o} s (picture 10b: Hebrew on time)`;
 });
 
 await r.step('languages: switching subtitles to the embedded English keeps playing in place', async () => {
   const n = plog().length;
   await pickIn('Subtitles', /^English/);
-  const out = await switched('subtitle switch', n, (l) => /tracks text=\[en/.test(l));
+  // The English track is already selected (hidden, as the sync reference): picking it just turns the addon file off and shows it.
+  const out = await switched('subtitle switch', n, (l) => /tracks text=\[en/.test(l) || /external subtitles off/.test(l));
+  const tracks = plog().filter((l) => /tracks text=/.test(l)).at(-1) || '';
+  assert(/text=\[en/.test(tracks), `English not selected: ${tracks}`);
   shot('11-languages-english'); await sleep(2500); shot('11-languages-english-b'); // cues last 4 s of every 5: one of the two shows a line
   return out;
 });
@@ -482,7 +553,7 @@ await r.step('languages: switching audio keeps playing in place', async () => {
   try {
     await pickIn('Audio', /^Hebrew/);
     return await switched('audio switch', n, (l) => /audio=\[he/.test(l));
-  } finally { await key('BACK'); await sleep(600); await key('BACK'); await sleep(1500); }
+  } finally { await toHome(); }
 });
 
 await r.step('recording on the device (no ffmpeg)', async () => {
@@ -601,16 +672,37 @@ if (TV) await r.step('playlists (TV): Add playlist with the remote keeps focus o
   await call('DELETE', `/api/iptv/sources/${src.id}`);
 });
 
-await r.step('app still alive (no crash)', async () => {
-  const pid = sh(`pidof ${PKG}`);
-  const crash = sh(`logcat -d -b crash`);
-  assert(pid, 'app process is gone');
-  assert(!crash.includes(PKG), crash.slice(0, 800));
-  return `pid ${pid}`;
+// Debug builds read the release feed's address from files/update-api: here the fake one (v99).
+await r.step('updates: a found update pops up on start with its notes; "Remind me later" hides it, also after a restart', async () => {
+  const start = async () => { await launch(); if (await waitText(/other channels/, 10_000)) await key('BACK'); }; // it may open in the last channel
+  sh(`am force-stop ${PKG}`);
+  sh(`run-as ${PKG} sh -c 'rm -f shared_prefs/kolnoa_update.xml; mkdir -p files; echo http://10.0.2.2:${new URL(PROVIDER).port}/gh/latest > files/update-api'`);
+  await start();
+  assert(await waitText(/Update available/, 30_000), 'no update pop-up');
+  assert(await waitText(/Fake release for the update test/, 3_000), 'the pop-up has no (English) release notes');
+  assert(!(dump() || []).some((x) => /מזויפת/.test(x.text)), 'the Hebrew notes were shown on an English device');
+  shot('19-update-popup');
+  if (TV) { assert(/^Update/.test(focusedLabel() || ''), `the remote is on ${focusedLabel()}, not Update`); await focus(/Remind me later/, 'DPAD_RIGHT', 3); await key('DPAD_CENTER'); }
+  else await tap(/^Remind me later$/);
+  assert(await waitFor(async () => !(dump() || []).some((x) => /Update available/.test(x.text)), 5_000), 'the pop-up stayed');
+  await start(); await sleep(9000);
+  assert(!(dump() || []).some((x) => /Update available/.test(x.text)), 'the pop-up came back after "Remind me later"');
+  sh(`run-as ${PKG} rm -f files/update-api`);
 });
 
-if (!args.has('--keep')) {
-  try { execFileSync(ADB, ['-s', SERIAL, 'emu', 'kill'], { timeout: 20_000 }); } catch {} // the console call can hang on a busy emulator
-  if (execFileSync(ADB, ['devices']).toString().includes(SERIAL)) try { execFileSync(ADB, ['-s', SERIAL, 'shell', 'reboot', '-p'], { timeout: 20_000 }); } catch {}
+await finish();
+
+async function finish() {
+  await r.step('app still alive (no crash)', async () => {
+    const pid = sh(`pidof ${PKG}`);
+    const crash = sh(`logcat -d -b crash`);
+    assert(pid, 'app process is gone');
+    assert(!crash.includes(PKG), crash.slice(0, 800));
+    return `pid ${pid}`;
+  });
+  if (!args.has('--keep')) {
+    try { execFileSync(ADB, ['-s', SERIAL, 'emu', 'kill'], { timeout: 20_000 }); } catch {} // the console call can hang on a busy emulator
+    if (execFileSync(ADB, ['devices']).toString().includes(SERIAL)) try { execFileSync(ADB, ['-s', SERIAL, 'shell', 'reboot', '-p'], { timeout: 20_000 }); } catch {}
+  }
+  r.done();
 }
-r.done();

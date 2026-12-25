@@ -55,11 +55,10 @@ import androidx.compose.ui.graphics.CompositingStrategy
 import androidx.compose.ui.graphics.TransformOrigin
 import androidx.compose.ui.graphics.graphicsLayer
 
-/** Where a tile leads: IPTV channels open the live player, everything else its detail page. */
-fun openMeta(nav: NavHostController, m: J) {
+/** Where a tile leads: IPTV channels open the live player, everything else its preview card (from the tile's place). */
+fun openMeta(nav: NavHostController, m: J, from: androidx.compose.ui.geometry.Rect? = null) {
     val id = m.str("id") ?: return
-    val type = m.str("type") ?: "movie"
-    if (id.startsWith("iptv:c:")) nav.navigate(Routes.watch(id.removePrefix("iptv:c:"), "__all")) else nav.navigate(Routes.detail(type, id))
+    if (id.startsWith("iptv:c:")) nav.navigate(Routes.watch(id.removePrefix("iptv:c:"), "__all")) else Preview.open(m, from ?: lastTile)
 }
 
 private val KIND = mapOf("movie" to "Movies", "series" to "Series", "tv" to "Channels", "channel" to "Channels")
@@ -242,7 +241,8 @@ private fun CatalogRow(nav: NavHostController, a: Addon, c: J, start: androidx.c
         if (list == null) Box(Modifier.padding(start = start)) { SkeletonRow(posterWidth(), landscape = landscape) }
         else LazyRow(horizontalArrangement = Arrangement.spacedBy(14.dp), contentPadding = PaddingValues(start = start, end = 24.dp, top = 6.dp, bottom = 10.dp)) {
             items(list.take(30), key = { it.str("id") ?: it.hashCode().toString() }) { m ->
-                PosterCard(m.str("name"), m.str("poster"), { openMeta(nav, m) }, posterWidth(), landscape = m.str("posterShape") == "landscape", onFocus = { onFocus(m) })
+                PosterCard(m.str("name"), m.str("poster"), { openMeta(nav, m) }, posterWidth(), landscape = m.str("posterShape") == "landscape", onFocus = { onFocus(m) },
+                    onRest = { Preview.prefetch(Store.s.addons, m) })
             }
         }
     }

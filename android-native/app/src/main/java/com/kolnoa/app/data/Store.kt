@@ -224,4 +224,16 @@ object Store {
     /** An addon subtitle file as cues [{start, end, text}] (seconds), decoded + RTL-fixed by the engine. */
     suspend fun subtitleCues(url: String, lang: String) = Http.get("$E/api/subtitles?url=${enc(url)}&lang=${enc(lang)}") as JsonArray
     fun recordingUrl(id: String) = "$E/recordings/$id"
+    /** An addon subtitle file retimed to a reference that is in sync (start/end seconds): {cues, sync: {offset, scale, applied}}. */
+    suspend fun alignSubtitles(url: String, lang: String, ref: List<Pair<Double, Double>>) = Http.request("POST", "$E/api/subtitles/align", JsonObject(mapOf(
+        "url" to kotlinx.serialization.json.JsonPrimitive(url), "lang" to kotlinx.serialization.json.JsonPrimitive(lang),
+        "ref" to JsonArray(ref.map { (a, b) -> JsonObject(mapOf("start" to kotlinx.serialization.json.JsonPrimitive(a), "end" to kotlinx.serialization.json.JsonPrimitive(b))) }),
+    ))) as JsonObject
+    /** Whether a source answers: its first bytes within 10 s (a torrent: peers found, data flowing). The player races sources
+     *  with it. true = up, false = clearly dead (an error), null = no answer yet (slow, not dead). */
+    suspend fun alive(url: String, headers: Map<String, String>): Boolean? = runCatching {
+        val h = if (headers.isEmpty()) "" else "&h=" + enc(JsonObject(headers.mapValues { kotlinx.serialization.json.JsonPrimitive(it.value) }).toString())
+        val r = Http.getObj("$E/api/alive?url=${enc(url)}$h")
+        if (r.bool("ok")) true else if (r.str("error") == "timeout") null else false
+    }.getOrNull()
 }

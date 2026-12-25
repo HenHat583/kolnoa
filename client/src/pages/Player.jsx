@@ -1,12 +1,13 @@
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { useEffect, useMemo, useReducer, useRef, useState } from 'react';
 import { Icon, Spinner, useAddons, useSettings, useAsync } from '../components.jsx';
 import { getMeta, fetchAll } from '../lib/addons.js';
 import { getState, saveProgress, finishVideo, saveSettings } from '../lib/store.js';
-import { useRoute, go, href } from '../lib/router.js';
+import { useRoute, usePlayerRoute, go, href } from '../lib/router.js';
 import { unb64, fmtTime, fmtBytes, langName, sameLang, episodeLabel, releasedOf, sortVideos, escapeHtml, FITS, usePictureFit } from '../lib/util.js';
 import { ENGINE, engineUrl, NATIVE } from '../lib/engine.js';
 import { Video } from '../lib/nativeVideo.jsx';
 import { setNativeFullscreen } from '../lib/platform.js';
+import { listOf } from './Detail.jsx';
 
 // ---- what the browser can decode natively
 const probeEl = document.createElement('video');
@@ -40,7 +41,7 @@ function choosePlan(probe, audioIndex) {
   return { mode: 'transcode', v: videoOk(probe.video) ? 'copy' : 'enc', a: audioOk(a) ? 'copy' : 'enc', audio: a?.index };
 }
 
-function sourceOf(stream) {
+export function sourceOf(stream) {
   if (!stream) return {};
   if (stream.ytId) return { yt: stream.ytId };
   if (stream.infoHash) {
@@ -64,7 +65,8 @@ const getJson = async (url, ms = 30000) => {
   } finally { clearTimeout(t); }
 };
 
-const SWITCH_AFTER = 90; // seconds a source gets to start before the next one is tried
+const SWITCH_AFTER = 10; // seconds a source gets to start before the next one is tried
+const RACE = 3; // sources warmed up (checked, torrents started) while one is loading
 const playable = (s) => s.url || s.infoHash || s.ytId;
 const streamKey = (s) => (s.infoHash ? `${s.infoHash.toLowerCase()}:${s.fileIdx ?? ''}` : s.url || s.ytId);
 export const streamLabel = (s) => ({
@@ -73,9 +75,11 @@ export const streamLabel = (s) => ({
 });
 
 // Picks a source by itself: the given one (resume / catch-up / recording) or the addons' streams in addon order.
-// A source that errors, or doesn't start within 90 s, is replaced by the next; "Source" switches by hand.
+// While one loads, the next few are warmed up in the engine; a source that errors, or doesn't start within 10 s, is
+// replaced by the warmed one that answered first (else the next one not known dead). "Source" switches by hand.
 export default function Player() {
-  const { query } = useRoute();
+  const route = useRoute(), embed = usePlayerRoute();
+  const query = embed?.query || route.query;
   const type = query.get('type'), id = query.get('id'), videoId = query.get('video') || id;
   const addons = useAddons();
   const startAt = useRef(null);
@@ -118,12 +122,32 @@ export default function Player() {
 
   const L = useRef();
   L.current = { list, idx };
+  const checks = useRef(new Map()); // streamKey → { ok, at } once the engine's check answered ({} while it runs)
+  const tried = useRef(new Set());
+  const [, bump] = useReducer((x) => x + 1, 0);
+  const check = (s) => checks.current.get(streamKey(s));
+  const untried = () => L.current.list.map((_, j) => j).filter((j) => j !== L.current.idx && !tried.current.has(j) && check(L.current.list[j])?.ok !== false);
+  // The warmed source that came up first, else the next one in order.
+  const nextUp = () => { const c = untried(); return c.filter((j) => check(L.current.list[j])?.ok).sort((a, b) => check(L.current.list[a]).at - check(L.current.list[b]).at)[0] ?? c[0] ?? -1; };
   const pick = (i, auto) => {
     if (pos.current > 5) startAt.current = pos.current; // a switch keeps the position
     setStarted(false); setExhausted(false);
-    if (i < L.current.list.length) setIdx(i); else if (auto) setExhausted(true);
+    if (!auto) { tried.current.clear(); checks.current.forEach((v, k) => v.ok === false && checks.current.delete(k)); } // by hand: all get another chance
+    if (i >= 0 && i < L.current.list.length) setIdx(i); else if (auto) setExhausted(true);
   };
-  const failed = () => pick(L.current.idx + 1, true);
+  const failed = () => { tried.current.add(L.current.idx); pick(nextUp(), true); };
+
+  useEffect(() => {
+    if (!list || started) return;
+    for (const j of untried().slice(0, RACE)) {
+      const s = list[j], src = sourceOf(s);
+      if (check(s) || !src.url) continue;
+      checks.current.set(streamKey(s), {});
+      getJson('/api/alive?' + qs({ url: src.url, h: src.headers && JSON.stringify(src.headers) }), 15000).catch(() => ({ ok: false }))
+        // Only a clear failure counts as dead; a slow answer (a torrent still finding peers) keeps its turn.
+        .then((r) => { checks.current.set(streamKey(s), { ok: r.ok ? true : r.error === 'timeout' ? undefined : false, at: Date.now() }); bump(); });
+    }
+  });
 
   useEffect(() => {
     if (started || exhausted || !list?.[idx]) return;
@@ -131,16 +155,17 @@ export default function Player() {
     setLeft(SWITCH_AFTER);
     const iv = setInterval(() => {
       const l = SWITCH_AFTER - Math.round((Date.now() - t0) / 1000);
-      setLeft(l);
-      if (l <= 0) { clearInterval(iv); failed(); }
+      setLeft(Math.max(0, l));
+      // Out of time: move on, unless nothing else is left to try (then this one gets all the time it needs).
+      if (l <= 0 && untried().length) { clearInterval(iv); failed(); }
     }, 1000);
     return () => clearInterval(iv);
   }, [idx, started, exhausted, !!list?.[idx]]);
 
   const back = () => (history.length > 1 ? history.back() : go(['detail', type, id]));
   if (!list?.length) {
-    return (
-      <div className="player show-controls">
+    return ( // in the card this is only a backdrop: no spinner, and the remote still moves between its buttons
+      <div className={'player ' + (embed?.preview ? 'preview' : 'show-controls')}>
         <div className="player-top"><button className="icon-btn" onClick={back} aria-label="Back"><Icon name="back" /></button></div>
         <div className="player-center">
           {!list ? <Spinner label="Finding a source…" /> : (
@@ -150,12 +175,16 @@ export default function Player() {
       </div>
     );
   }
-  const sources = { list, idx, pick, started, left, exhausted };
-  return <PlayerCore key={idx} stream={list[idx]} start={startAt.current} announce={idx === 0 && !!given.current} sources={sources} pos={pos} onFail={failed} onStarted={() => setStarted(true)} />;
+  const sources = { list, idx, pick, started, left, exhausted, more: list.length > 1 && untried().length > 0, check };
+  return <PlayerCore key={idx} stream={list[idx]} start={startAt.current} announce={idx === 0 && !!given.current} sources={sources} pos={pos} onFail={failed} onStarted={() => setStarted(true)}
+    preview={!!embed?.preview} hold={!!embed?.hold} />;
 }
 
-function PlayerCore({ stream, start, announce, sources, pos, onFail, onStarted }) {
-  const { query } = useRoute();
+// preview: playing small and muted in the preview card (no controls, keys, progress saving); hold: loaded behind the
+// card's trailer, kept on its first frame until Watch.
+function PlayerCore({ stream, start, announce, sources, pos, onFail, onStarted, preview, hold }) {
+  const route = useRoute(), embed = usePlayerRoute();
+  const query = embed?.query || route.query;
   const type = query.get('type'), id = query.get('id'), videoId = query.get('video') || id;
   const addons = useAddons();
   const settings = useSettings();
@@ -171,11 +200,16 @@ function PlayerCore({ stream, start, announce, sources, pos, onFail, onStarted }
   const [time, setTime] = useState(0);
   const [paused, setPaused] = useState(true);
   const [buffering, setBuffering] = useState(true);
-  const [menu, setMenu] = useState(null);
+  const [menu, setMenu] = useState(() => embed?.panel || query.get('panel') || null); // 'episodes' / 'about': the side panel
   const [controls, setControls] = useState(true);
   const [scrub, setScrub] = useState(null);
   const [rate, setRate] = useState(1);
   const [fit, setFit, cycleFit] = usePictureFit();
+  // Upscaling: the screen already scales the picture up; below the chosen size a GPU sharpen pass restores the edges.
+  const [vh, setVh] = useState(0);
+  const up = settings.upscale || '1080';
+  const upscaled = NATIVE || preview || !vh || up === 'off' ? null
+    : vh < 1000 ? (up === '4k' ? 'strong' : 'soft') : up === '4k' && vh < 1500 ? 'soft' : null;
   const [volume, setVolume] = useState(() => +localStorage.getItem('kolnoa:volume') || 1);
   const [muted, setMuted] = useState(false);
   const [fullscreen, setFullscreen] = useState(false);
@@ -208,7 +242,7 @@ function PlayerCore({ stream, start, announce, sources, pos, onFail, onStarted }
 
   // Latest values for timers / listeners.
   const L = useRef({});
-  L.current = { meta, plan, offset, probe, next, settings, selSub };
+  L.current = { meta, plan, offset, probe, next, settings, selSub, preview, hold };
   const absTime = () => (videoRef.current ? (L.current.plan?.mode === 'transcode' ? L.current.offset : 0) + videoRef.current.currentTime : 0);
   const duration = probe?.duration || (plan?.mode === 'direct' && isFinite(videoRef.current?.duration) ? videoRef.current.duration : 0);
   const finished = useRef(false);
@@ -289,7 +323,7 @@ function PlayerCore({ stream, start, announce, sources, pos, onFail, onStarted }
     const { meta } = L.current;
     const v = videoRef.current;
     const d = L.current.probe?.duration || (v && isFinite(v.duration) ? v.duration : 0);
-    if (!meta || !v || finished.current || !d || type === 'tv') return;
+    if (!meta || !v || finished.current || !d || type === 'tv' || L.current.preview) return;
     const t = absTime();
     if (t < 5) return;
     if (t / d > 0.9) {
@@ -305,7 +339,7 @@ function PlayerCore({ stream, start, announce, sources, pos, onFail, onStarted }
 
   const playNext = () => {
     const { next } = L.current;
-    if (!next) return;
+    if (!next || L.current.preview) return;
     saveNow();
     location.replace(href(['player'], { type, id, video: next.id, bg: stream.behaviorHints?.bingeGroup }));
   };
@@ -382,11 +416,26 @@ function PlayerCore({ stream, start, announce, sources, pos, onFail, onStarted }
     const url = selTrack.embedded != null
       ? '/api/subtitles/embedded?' + qs({ url: src.url, index: selTrack.embedded, h })
       : '/api/subtitles?' + qs({ url: selTrack.url, lang: selTrack.lang });
-    getJson(url, 600000).then((c) => live && (setCues(c), setSubState({})), (e) => live && setSubState({ error: e.message }));
+    getJson(url, 600000).then((c) => { if (live) { setCues(c); setSubState({}); syncSubs(c, () => live); } }, (e) => live && setSubState({ error: e.message }));
     return () => { live = false; };
   }, [selSub]);
+  // An addon file is often off by seconds (or timed for another frame rate) while the video's own track is right: line it
+  // up with the first 10 minutes of that track (English first, never the same language or a forced track).
+  const syncSubs = async (orig, alive) => {
+    const ref = selTrack.embedded == null && (L.current.probe?.subs || []).filter((x) => x.text && !x.forced && !sameLang(x.lang, selTrack.lang))
+      .sort((a, b) => sameLang(b.lang, 'eng') - sameLang(a.lang, 'eng'))[0];
+    if (!ref) return;
+    try {
+      const refCues = await getJson('/api/subtitles/embedded?' + qs({ url: src.url, index: ref.index, h, limit: 600 }), 180000);
+      const r = await fetch('/api/subtitles/align', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ url: selTrack.url, lang: selTrack.lang, ref: refCues }) }).then((x) => x.json());
+      if (!alive() || !r.sync?.applied) return;
+      setCues(r.cues);
+      const o = r.sync.offset;
+      setToast({ text: `Subtitles synced to the video (${o > 0 ? '+' : ''}${o.toFixed(1)} s${r.sync.scale !== 1 ? ', frame rate' : ''})`, action: 'Undo', onAction: () => setCues(orig) });
+    } catch (e) { console.warn('subtitle sync', e); }
+  };
 
-  useEffect(() => { setNativeFullscreen(true); return () => setNativeFullscreen(false); }, []);
+  useEffect(() => { if (preview) return; setNativeFullscreen(true); return () => setNativeFullscreen(false); }, [preview]);
 
   // ---- controls visibility, fullscreen, keyboard, media session
   const hideT = useRef();
@@ -420,16 +469,20 @@ function PlayerCore({ stream, start, announce, sources, pos, onFail, onStarted }
   };
   const toggleFs = () => (document.fullscreenElement ? document.exitFullscreen() : wrapRef.current.requestFullscreen());
   const setVol = (v) => { v = Math.max(0, Math.min(1, v)); setVolume(v); setMuted(false); localStorage.setItem('kolnoa:volume', v); };
-  useEffect(() => { if (videoRef.current) { videoRef.current.volume = volume; videoRef.current.muted = muted; } }, [volume, muted]);
+  useEffect(() => { if (videoRef.current) { videoRef.current.volume = volume; videoRef.current.muted = muted || preview; } }, [volume, muted, preview]);
+  useEffect(() => { if (embed?.panel) { setMenu(embed.panel); setControls(true); } }, [embed?.panel]); // the card's media was clicked
+  // Out of the card's hold (Watch pressed): play on from the first frame.
+  const held = useRef(false);
+  useEffect(() => { if (!hold && held.current) { held.current = false; videoRef.current?.play().catch(() => {}); } }, [hold]);
 
   const keyRef = useRef();
   keyRef.current = (e) => {
-    if (e.defaultPrevented || (e.target.tagName === 'INPUT' && e.target.type !== 'range')) return; // D-pad focus moves win
+    if (L.current.preview || e.defaultPrevented || (e.target.tagName === 'INPUT' && e.target.type !== 'range')) return; // D-pad focus moves win
     const step = settings.seekStep || 10;
     const k = e.key.toLowerCase();
     const handled = {
       ' ': togglePlay, k: togglePlay, mediaplaypause: togglePlay, mediarewind: () => seek(absTime() - 30), mediafastforward: () => seek(absTime() + 30),
-      enter: () => { if (document.activeElement?.closest('.player-bottom')) return 'pass'; setControls(true); setTimeout(() => wrapRef.current?.querySelector('.player-bottom .buttons button')?.focus(), 50); }, arrowleft: () => seek(absTime() - step), arrowright: () => seek(absTime() + step),
+      enter: () => { if (document.activeElement?.closest('.player-bottom, .side-panel')) return 'pass'; setControls(true); setTimeout(() => wrapRef.current?.querySelector('.player-bottom .buttons button')?.focus(), 50); }, arrowleft: () => seek(absTime() - step), arrowright: () => seek(absTime() + step),
       arrowup: () => setVol(volume + 0.1), arrowdown: () => setVol(volume - 0.1), f: toggleFs, m: () => setMuted(!muted),
       z: cycleFit, n: () => next && playNext(), g: () => setSubDelay((d) => d - 0.25), h: () => setSubDelay((d) => d + 0.25),
       escape: () => (menu ? setMenu(null)
@@ -459,8 +512,8 @@ function PlayerCore({ stream, start, announce, sources, pos, onFail, onStarted }
 
   if (src.yt) {
     return (
-      <div className="player">
-        <iframe className="yt" title="YouTube" src={`https://www.youtube-nocookie.com/embed/${src.yt}?autoplay=1`} allow="autoplay; fullscreen; picture-in-picture" allowFullScreen />
+      <div className={'player' + (preview ? ' preview' : '')}>
+        {!hold && <iframe className="yt" title="YouTube" src={`https://www.youtube-nocookie.com/embed/${src.yt}?autoplay=1${preview ? '&mute=1&controls=0' : ''}`} allow="autoplay; fullscreen; picture-in-picture" allowFullScreen />}
         <button className="icon-btn player-back floating" onClick={back} aria-label="Back"><Icon name="back" /></button>
       </div>
     );
@@ -477,29 +530,45 @@ function PlayerCore({ stream, start, announce, sources, pos, onFail, onStarted }
   return (
     <div
       ref={wrapRef}
-      className={'player' + (controls || paused ? ' show-controls' : '')}
+      className={'player' + (preview ? ' preview' : controls || paused ? ' show-controls' : '')}
       onMouseMove={bump}
       onTouchStart={bump}
     >
       <Video
         ref={videoRef}
         playsInline
-        style={{ objectFit: fit }}
+        style={{ objectFit: fit, filter: upscaled ? `url(#kn-sharpen-${upscaled})` : undefined }}
+        onResize={(e) => setVh(e.currentTarget.videoHeight)}
         onClick={() => (menu ? setMenu(null) : togglePlay())}
         onDoubleClick={(e) => (document.documentElement.classList.contains('kn-touch') ? touchSeek(e) : toggleFs())}
         onPlay={() => { setPaused(false); bump(); }}
         onPause={() => { setPaused(true); saveNow(); setControls(true); }}
         onWaiting={() => setBuffering(true)}
         onLoadedMetadata={() => { const p = L.current.plan; if (p?.mode === 'direct' && p.audio != null) pickAudio(p.audio); }}
-        onPlaying={(e) => { setBuffering(false); onStarted(); e.currentTarget.removeAttribute?.('poster'); }}
+        onPlaying={(e) => { setBuffering(false); onStarted(); e.currentTarget.removeAttribute?.('poster'); if (L.current.hold) { held.current = true; e.currentTarget.pause(); } }}
         onCanPlay={() => setBuffering(false)}
         onError={onError}
         onEnded={() => { saveNow(); if (L.current.next && settings.autoplayNext) playNext(); }}
       />
 
+      <svg width="0" height="0" style={{ position: 'absolute' }} aria-hidden="true">
+        <filter id="kn-sharpen-soft"><feConvolveMatrix order="3" preserveAlpha="true" kernelMatrix="0 -0.25 0 -0.25 2 -0.25 0 -0.25 0" /></filter>
+        <filter id="kn-sharpen-strong"><feConvolveMatrix order="3" preserveAlpha="true" kernelMatrix="0 -0.5 0 -0.5 3 -0.5 0 -0.5 0" /></filter>
+      </svg>
       <SubtitleOverlay cues={selTrack?.native != null ? nativeCue.map((text) => ({ start: -1, end: Infinity, text })) : cues} getTime={absTime} delay={subDelay} settings={settings} size={subSize} raised={controls || paused} />
 
-      {(buffering || plan === null) && !sources.exhausted && (
+      {/* Until the first frame: the title's own art, a calm progress line and what is happening, not a bare spinner. */}
+      {!sources.started && !sources.exhausted ? (
+        <div className="loading-hero">
+          {meta?.background && <div className="lh-bg" style={{ backgroundImage: `url("${meta.background}")` }} />}
+          <div className="lh-info">
+            {meta?.logo ? <img className="lh-logo" src={meta.logo} alt={meta.name} /> : <h2>{meta?.name || ' '}</h2>}
+            {video && <p>{episodeLabel(video)} · {video.title || video.name}</p>}
+            <div className="lh-bar"><i /></div>
+            <small>{stats?.peers ? `${stats.peers} peers · ${fmtBytes(stats.downloadSpeed)}/s` : plan === null ? 'Finding the fastest source…' : 'Starting…'}</small>
+          </div>
+        </div>
+      ) : (buffering || plan === null) && !sources.exhausted && (
         <div className="player-center">
           <Spinner label={plan === null ? 'Preparing stream…' : 'Buffering…'} />
           {stats && <div className="torrent-stats">{stats.peers} peers · {fmtBytes(stats.downloadSpeed)}/s · {fmtBytes(stats.downloaded)}</div>}
@@ -514,7 +583,7 @@ function PlayerCore({ stream, start, announce, sources, pos, onFail, onStarted }
       {!sources.started && !sources.exhausted && (
         <div className="source-status">
           Source {sources.idx + 1} of {sources.list.length} · {streamLabel(stream).name}
-          {sources.list.length > sources.idx + 1 && <small>Trying the next one in {sources.left}s</small>}
+          {sources.more && <small>{sources.left > 0 ? `Trying the next one in ${sources.left}s` : 'Switching…'}</small>}
         </div>
       )}
 
@@ -534,9 +603,12 @@ function PlayerCore({ stream, start, announce, sources, pos, onFail, onStarted }
       {toast && (
         <div className="toast">
           {toast.text}
-          {toast.action && <button className="link-btn" onClick={() => { seek(0); setToast(null); }}>{toast.action}</button>}
+          {toast.action && <button className="link-btn" onClick={() => { (toast.onAction || (() => seek(0)))(); setToast(null); }}>{toast.action}</button>}
         </div>
       )}
+
+      {(menu === 'episodes' || menu === 'about') && <SidePanel kind={videos.length > 1 ? menu : 'about'} meta={meta} videos={videos} videoId={videoId}
+        onClose={() => setMenu(null)} onPick={(v) => { saveNow(); location.replace(href(['player'], { type, id, video: v.id })); }} />}
 
       <div className="player-bottom" onClick={(e) => e.stopPropagation()}>
         <div className="seek" hidden={!duration}>
@@ -555,6 +627,7 @@ function PlayerCore({ stream, start, announce, sources, pos, onFail, onStarted }
           <button className="icon-btn" onClick={() => seek(absTime() - (settings.seekStep || 10))} aria-label="Back 10 seconds"><Icon name="rewind" size={18} /></button>
           <button className="icon-btn" onClick={() => seek(absTime() + (settings.seekStep || 10))} aria-label="Forward 10 seconds"><Icon name="ffwd" size={18} /></button>
           {next && <button className="icon-btn" onClick={playNext} aria-label="Next episode"><Icon name="next" /></button>}
+          {videos.length > 1 && <button className={'icon-btn' + (menu === 'episodes' ? ' on' : '')} onClick={() => setMenu(menu === 'episodes' ? null : 'episodes')} aria-label="Episodes"><Icon name="list" /></button>}
           <div className="volume">
             <button className="icon-btn" onClick={() => setMuted(!muted)} aria-label={muted ? 'Unmute' : 'Mute'}><Icon name={muted || volume === 0 ? 'mute' : 'volume'} /></button>
             <input type="range" min="0" max="1" step="0.05" value={muted ? 0 : volume} onChange={(e) => setVol(+e.target.value)} aria-label="Volume" style={{ '--p': `${(muted ? 0 : volume) * 100}%` }} />
@@ -631,19 +704,64 @@ function PlayerCore({ stream, start, announce, sources, pos, onFail, onStarted }
               const l = streamLabel(x);
               return (
                 <button key={i} className={'item' + (i === sources.idx ? ' on' : '')} onClick={() => { setMenu(null); if (i !== sources.idx) sources.pick(i); }}>
-                  <b>{l.name}</b><small>{l.detail}</small>
+                  <b>{l.name}{sources.check(x)?.ok === true && <i className="up" title="Answers" />}{sources.check(x)?.ok === false && <i className="down" title="Didn't answer" />}</b><small>{l.detail}</small>
                 </button>
               );
             })}
           </div>
         )}
-        {menu === 'info' && <InfoMenu stream={stream} plan={plan} probe={probe} stats={stats} src={src} title={title} />}
+        {menu === 'info' && <InfoMenu stream={stream} plan={plan} probe={probe} stats={stats} src={src} title={title} upscaled={upscaled && `${vh}p → ${up === '4k' ? '4K' : '1080p'} (sharpened)`} />}
       </div>
     </div>
   );
 }
 
-function InfoMenu({ stream, plan, probe, stats, src, title }) {
+// Netflix-style panel at the side of the video: the season's episodes (the one playing marked), or for a movie its story.
+function SidePanel({ kind, meta, videos, videoId, onClose, onPick }) {
+  const cur = videos.find((v) => v.id === videoId);
+  const seasons = [...new Set(videos.map((v) => v.season ?? 0))];
+  const [picked, setSeason] = useState(null);
+  const season = picked ?? cur?.season ?? seasons.find((x) => x !== 0) ?? seasons[0]; // the details may still be loading on first render
+  const watched = new Set(getState().library[meta?.id]?.state.watched || []);
+  const ref = useRef();
+  useEffect(() => { setTimeout(() => (ref.current?.querySelector('.ep.on') || ref.current?.querySelector('button'))?.focus({ preventScroll: false }), 80); }, [season]);
+  if (!meta) return null;
+  return (
+    <aside ref={ref} className="menu side-panel" onClick={(e) => e.stopPropagation()}>
+      <div className="sp-head">
+        <h3>{kind === 'episodes' ? meta.name : 'About'}</h3>
+        <button className="icon-btn" onClick={onClose} aria-label="Close"><Icon name="x" /></button>
+      </div>
+      {kind === 'episodes' ? <>
+        {seasons.length > 1 && (
+          <div className="sp-seasons">{seasons.map((x) => <button key={x} className={'chip' + (x === season ? ' on' : '')} onClick={() => setSeason(x)}>{x === 0 ? 'Specials' : `Season ${x}`}</button>)}</div>
+        )}
+        <div className="sp-list">
+          {videos.filter((v) => (v.season ?? 0) === season).map((v) => (
+            <button key={v.id} className={'ep' + (v.id === videoId ? ' on' : '')} onClick={() => (v.id === videoId ? onClose() : onPick(v))}>
+              <span className="ep-thumb">{v.thumbnail ? <img src={v.thumbnail} alt="" loading="lazy" /> : <Icon name="film" />}{v.id === videoId && <em>Playing</em>}</span>
+              <span className="ep-text">
+                <b>{v.episode ?? v.number}. {v.title || v.name}{watched.has(v.id) && <Icon name="check" size={14} />}</b>
+                {(v.overview || v.description) && <small>{v.overview || v.description}</small>}
+              </span>
+            </button>
+          ))}
+        </div>
+      </> : (
+        <div className="sp-about">
+          {meta.logo ? <img className="lh-logo" src={meta.logo} alt={meta.name} /> : <h2>{meta.name}</h2>}
+          <div className="meta-line">{[meta.releaseInfo, meta.runtime, meta.imdbRating && `★ ${meta.imdbRating}`].filter(Boolean).map((x) => <span key={x}>{x}</span>)}</div>
+          {meta.description && <p>{meta.description}</p>}
+          {listOf(meta, 'cast', 'Cast').length > 0 && <p className="muted"><b>Starring</b> {listOf(meta, 'cast', 'Cast').slice(0, 6).join(', ')}</p>}
+          {listOf(meta, 'genres', 'Genres').length > 0 && <div className="chips">{listOf(meta, 'genres', 'Genres').map((g) => <span key={g} className="chip">{g}</span>)}</div>}
+          <button className="btn primary" onClick={onClose}><Icon name="play" size={16} />Back to the movie</button>
+        </div>
+      )}
+    </aside>
+  );
+}
+
+function InfoMenu({ stream, plan, probe, stats, src, title, upscaled }) {
   const [copied, setCopied] = useState(false);
   const m3u = () => {
     const a = document.createElement('a');
@@ -658,6 +776,7 @@ function InfoMenu({ stream, plan, probe, stats, src, title }) {
       <dl>
         <dt>Mode</dt><dd>{!plan ? '…' : plan.mode === 'direct' ? 'Direct play' : `Transcoding — video ${plan.v === 'copy' ? 'copied' : 'encoded (H.264)'}, audio ${plan.a === 'copy' ? 'copied' : 'encoded (AAC)'}`}</dd>
         {probe?.video && <><dt>Video</dt><dd>{probe.video.codec} {probe.video.width}×{probe.video.height}{probe.video.hdr ? ' HDR' : ''}</dd></>}
+        {upscaled && <><dt>Upscaling</dt><dd>{upscaled}</dd></>}
         {probe?.audio?.[0] && <><dt>Audio</dt><dd>{probe.audio.map((a) => `${langName(a.lang)} ${a.codec}`).join(', ')}</dd></>}
         {stats && <><dt>Torrent</dt><dd>{stats.peers} peers · ↓ {fmtBytes(stats.downloadSpeed)}/s · {fmtBytes(stats.downloaded)} downloaded</dd></>}
       </dl>

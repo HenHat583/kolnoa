@@ -55,8 +55,11 @@ const pickFile = (torrent, idx) => {
 export async function serveFile(req, res, infoHash, idx, sources) {
   const e = open(infoHash, sources);
   const torrent = await e.ready;
+  // The caller gave up while the metadata came (a source warm-up that timed out): keep the torrent connecting, stream nothing.
+  if (res.destroyed || req.destroyed || !res.socket || res.socket.destroyed) { e.lastUse = Date.now(); return; }
   const file = pickFile(torrent, idx);
-  file.select();
+  // No file.select(): each read stream selects just its own range and drops it when closed, so a source warm-up
+  // (64 KB) fetches its first pieces only instead of the whole movie.
   const size = file.length;
   const ext = path.extname(file.name).slice(1).toLowerCase();
   const headers = { 'Accept-Ranges': 'bytes', 'Content-Type': MIME[ext] || 'application/octet-stream', 'Access-Control-Allow-Origin': '*' };

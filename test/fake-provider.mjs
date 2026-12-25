@@ -14,6 +14,7 @@ import path from 'node:path';
 import { execFileSync } from 'node:child_process';
 import { createRequire } from 'node:module';
 import { createHash } from 'node:crypto';
+import { CUES, cueStart, cueEnd } from './cues.mjs';
 
 const PORT = +(process.env.FAKE_PORT || 8901), SEG = 2;
 const DIR = path.join(import.meta.dirname, '.cache', 'fake');
@@ -44,17 +45,18 @@ const xt = (ms) => { const d = new Date(ms + 3 * 3600e3); return `${d.getUTCFull
 
 // Hebrew subtitles in windows-1255, the legacy codepage real Israeli subtitle files still use.
 const cp1255 = (s) => Buffer.from([...s].map((c) => { const u = c.codePointAt(0); return u >= 0x5d0 && u <= 0x5ea ? u - 0x5d0 + 0xe0 : u < 128 ? u : 63; }));
-const srtTime = (s) => `00:${pad(Math.floor(s / 60))}:${pad(s % 60)},000`;
+const srtTime = (s) => { const ms = Math.round(s * 1000); return `00:${pad(Math.floor(ms / 60000))}:${pad(Math.floor(ms / 1000) % 60)},${String(ms % 1000).padStart(3, '0')}`; };
 // Two ways Hebrew subtitle files are typed, both shown on screen as "שלום עולם." etc. with the punctuation on the left:
 //   REVERSED, like most real files (Qsubs, Ktuvit…): typed for left-to-right players, punctuation at the start of the
 //   line, dialogue dash at the end (Test Movie);  TYPED_RTL: plain logical order (Subtitle check movie).
 const REVERSED = ['.שלום עולם', '?שלום, מה שלומך', '!שלום עולם, זה עובד', '...שלום, רגע', '!?שלום, באמת', '?שלום, אתה בא -\n.כן, אני בא -'];
 const TYPED_RTL = ['שלום עולם.', 'שלום, מה שלומך?', 'שלום עולם, זה עובד!', 'שלום, רגע...', 'שלום, באמת?!', '- שלום, אתה בא?\n- כן, אני בא.'];
-const srt = (heb) => Array.from({ length: 24 }, (_, i) => `${i + 1}\n${srtTime(i * 5)} --> ${srtTime(i * 5 + 4)}\nKolnoa test subtitle ${i + 1}\n${heb[i % heb.length]}\n`).join('\n');
+const srt = (heb, late = 0) => Array.from({ length: CUES }, (_, i) => `${i + 1}\n${srtTime(cueStart(i) + late)} --> ${srtTime(cueEnd(i) + late)}\nKolnoa test subtitle ${i + 1}\n${heb[i % heb.length]}\n`).join('\n');
 const SRT = srt(REVERSED), SRT_RTL = srt(TYPED_RTL);
-const ENG_SRT = Array.from({ length: 24 }, (_, i) => `${i + 1}\n${srtTime(i * 5)} --> ${srtTime(i * 5 + 4)}\nEnglish test subtitle ${i + 1}\n`).join('\n');
+const ENG_SRT = Array.from({ length: CUES }, (_, i) => `${i + 1}\n${srtTime(cueStart(i))} --> ${srtTime(cueEnd(i))}\nEnglish test subtitle ${i + 1}\n`).join('\n');
 // Languages (ktm3): the test clip with a second audio track (880 Hz, Hebrew) and an embedded English subtitle flagged default.
-if (!fs.existsSync(path.join(DIR, 'multi.mp4'))) {
+// Rebuilt when the English cues change (cues.mjs), not only when missing: a stale clip would make the sync tests fail.
+if (!fs.existsSync(path.join(DIR, 'multi.mp4')) || !fs.existsSync(path.join(DIR, 'eng.srt')) || fs.readFileSync(path.join(DIR, 'eng.srt'), 'utf8') !== ENG_SRT) {
   fs.writeFileSync(path.join(DIR, 'eng.srt'), ENG_SRT);
   ff('-i', path.join(DIR, 'good.mp4'), '-f', 'lavfi', '-t', '120', '-i', 'sine=frequency=880', '-i', path.join(DIR, 'eng.srt'),
     '-map', '0:v', '-map', '0:a', '-map', '1:a', '-map', '2:s', '-c:v', 'copy', '-c:a', 'aac', '-c:s', 'mov_text',
@@ -63,7 +65,7 @@ if (!fs.existsSync(path.join(DIR, 'multi.mp4'))) {
 }
 
 const GH_SETUP = Buffer.alloc(2_000_000, 'kolnoa fake installer ');
-const movie = (B, id = 'ktm1', name = 'Test Movie') => ({ id, type: 'movie', name, poster: `${B}/poster.png`, background: `${B}/bg.png`, description: 'A two-minute test pattern.', releaseInfo: '2026', runtime: '2 min', genres: ['Test'] });
+const movie = (B, id = 'ktm1', name = 'Test Movie') => ({ id, type: 'movie', name, poster: `${B}/poster.png`, background: `${B}/bg.png`, description: 'A two-minute test pattern.', releaseInfo: '2026', runtime: '2 min', genres: ['Test'], cast: ['Kolnoa Tester', 'Test Pattern'] });
 const series = (B) => ({
   id: 'kts1', type: 'series', name: 'Test Series', poster: `${B}/poster.png`, background: `${B}/bg.png`, description: 'Three short test episodes.', releaseInfo: '2026', genres: ['Test'],
   videos: [1, 2, 3].map((e) => ({ id: `kts1:1:${e}`, title: `Episode ${e}`, season: 1, episode: e, released: '2026-01-0' + e + 'T00:00:00.000Z' })),
@@ -128,20 +130,23 @@ http.createServer((req, res) => {
     if (resource === 'catalog') return json(res, { metas: type === 'movie' ? [movie(B), movie(B, 'ktm2', 'Subtitle check'), movie(B, 'ktm3', 'Languages')] : [series(B)] });
     if (resource === 'meta') return json(res, { meta: id === 'ktm1' ? movie(B) : id === 'ktm2' ? movie(B, 'ktm2', 'Subtitle check') : id === 'ktm3' ? movie(B, 'ktm3', 'Languages') : id === 'kts1' ? series(B) : null });
     if (resource === 'stream') return json(res, { streams: streams(B, slow, id) });
-    if (resource === 'subtitles' && id === 'ktm3') return json(res, { subtitles: [{ id: 'kt-en', url: `${B}/subs/en.srt`, lang: 'eng' }, { id: 'kt-he', url: `${B}/subs/he.srt`, lang: 'Hebrew' }] });
+    if (resource === 'subtitles' && id === 'ktm3') return json(res, { subtitles: [{ id: 'kt-en', url: `${B}/subs/en.srt`, lang: 'eng' }, { id: 'kt-he', url: `${B}/subs/he.srt?late=2`, lang: 'Hebrew' }] }); // 2 s late: the player syncs it to the embedded English
     if (resource === 'subtitles') return json(res, { subtitles: [{ id: 'kt-he', url: `${B}/subs/${id === 'ktm2' ? 'he-rtl' : 'he'}.srt`, lang: 'heb' }] });
     res.statusCode = 404; res.end();
   } else if (u.pathname === '/subs/he.srt' || u.pathname === '/subs/he-rtl.srt') {
     res.setHeader('Content-Type', 'application/x-subrip');
     // Test Movie: windows-1255 (old Israeli files); Subtitle check: UTF-8, like OpenSubtitles serves them.
-    res.end(u.pathname.endsWith('rtl.srt') ? Buffer.from(SRT_RTL, 'utf8') : cp1255(SRT));
+    res.end(u.pathname.endsWith('rtl.srt') ? Buffer.from(SRT_RTL, 'utf8') : cp1255(u.searchParams.get('late') ? srt(REVERSED, +u.searchParams.get('late')) : SRT));
   } else if (u.pathname === '/subs/en.srt') {
     res.setHeader('Content-Type', 'application/x-subrip');
     res.end(ENG_SRT);
   } else if (u.pathname === '/gh/latest') {
     // A fake GitHub "latest release" for the in-app updater (the engine is started with KOLNOA_UPDATE_API pointing here).
-    json(res, { tag_name: 'v99.0.0', body: 'Fake release for the update test.', html_url: `${B}/gh/page`, assets: [
+    json(res, { tag_name: 'v99.0.0', body: '## Kolnoa 99\n- גרסה מזויפת לבדיקת העדכון.\n- Fake release for the update test.', html_url: `${B}/gh/page`, assets: [
       { name: 'Kolnoa-Setup-99.0.0.exe', size: GH_SETUP.length, browser_download_url: `${B}/gh/setup.exe` },
+      // The Android app only offers a release that has its APK (it is never installed by the tests).
+      { name: 'Kolnoa-TV-99.0.0.apk', size: GH_SETUP.length, browser_download_url: `${B}/gh/setup.exe` },
+      { name: 'Kolnoa-Mobile-99.0.0.apk', size: GH_SETUP.length, browser_download_url: `${B}/gh/setup.exe` },
       { name: 'SHA256SUMS.txt', size: 100, browser_download_url: `${B}/gh/SHA256SUMS.txt` },
     ] });
   } else if (u.pathname === '/gh/setup.exe') {

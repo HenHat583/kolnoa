@@ -110,7 +110,7 @@ private fun UpdateSection() {
         val info = when (val x = s) { is Updater.S.Available -> x.i; is Updater.S.Downloading -> x.i; is Updater.S.Ready -> x.i; else -> null }
         if (info != null) {
             Text("Version ${info.version} is available" + if (info.size > 0) " · ${info.size / 1_048_576} MB" else "", color = K.text, fontWeight = FontWeight.Bold)
-            if (info.notes.isNotBlank()) Text(info.notes, color = K.muted, fontSize = 13.sp, maxLines = 8, overflow = TextOverflow.Ellipsis)
+            if (info.notes.isNotBlank()) Text(Updater.notesFor(info.notes, hebrewDevice()), color = K.muted, fontSize = 13.sp, maxLines = 8, overflow = TextOverflow.Ellipsis)
         }
         when (val x = s) {
             is Updater.S.UpToDate -> Text("✓ You're on the latest version.", color = K.accent2, fontSize = 13.sp)

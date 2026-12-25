@@ -12,6 +12,7 @@ import * as live from './live.js';
 import * as dvr from './dvr.js';
 import * as recorder from './recorder.js';
 import { toSrt } from './subs.js';
+import { align, retime } from './subsync.js';
 
 const PORT = process.env.PORT != null ? +process.env.PORT : 8787;
 const HOST = process.env.HOST || '0.0.0.0';
@@ -194,13 +195,23 @@ async function api(req, res, url) {
 
   const headers = q.get('h') ? JSON.parse(q.get('h')) : undefined;
   if (p === '/api/probe') return json(res, await media.probe(media.assertHttp(q.get('url')), headers));
+  if (p === '/api/alive') return json(res, await media.alive(media.assertHttp(q.get('url')), headers, Math.min(+q.get('ms') || 10_000, 30_000)));
   if (p === '/api/subtitles') {
     const cues = await media.subtitles(q.get('url'), q.get('lang') || '');
     if (q.get('format') !== 'srt') return json(res, cues);
     res.writeHead(200, { 'Content-Type': 'application/x-subrip; charset=utf-8', 'Access-Control-Allow-Origin': '*' });
     return res.end(toSrt(cues));
   }
-  if (p === '/api/subtitles/embedded') return json(res, await media.embeddedSubtitles(`${q.get('url')}#${q.get('index')}`, q.get('url'), q.get('index'), headers));
+  if (p === '/api/subtitles/embedded') return json(res, await media.embeddedSubtitles(`${q.get('url')}#${q.get('index')}#${q.get('limit') || ''}`, q.get('url'), q.get('index'), headers, q.get('limit')));
+  // An addon's subtitle file lined up with a reference that is in sync (the video's own track, often English): the
+  // cues come back retimed when the match is sure, untouched otherwise; sync says what was found.
+  if (p === '/api/subtitles/align' && M === 'POST') {
+    const { url, lang, ref } = await body(req);
+    const cues = await media.subtitles(url, lang || '');
+    const sync = align(Array.isArray(ref) ? ref : [], cues);
+    const apply = sync.confident && (sync.scale !== 1 || Math.abs(sync.offset) >= 0.3);
+    return json(res, { cues: apply ? retime(cues, sync) : cues, sync: { ...sync, applied: apply } });
+  }
   if (p === '/api/hash') return json(res, await media.videoHash(media.assertHttp(q.get('url')), headers));
   if ((m = p.match(/^\/api\/torrent\/([0-9a-fA-F]{40})\/stats$/))) return json(res, await (await withTorrent()).stats(m[1], q.getAll('tr')));
   return json(res, { error: 'not found' }, 404);

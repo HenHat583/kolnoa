@@ -5,10 +5,13 @@ import { addToLibrary, removeFromLibrary, setWatched } from '../lib/store.js';
 import { useRoute, go, href } from '../lib/router.js';
 import { b64, fmtTime, episodeLabel, releasedOf, sortVideos } from '../lib/util.js';
 
-const linksOf = (meta, cat) => (meta.links || []).filter((l) => l.category === cat).map((l) => l.name);
-const listOf = (meta, field, cat) => {
+export const trailerOf = (meta) => meta.trailerStreams?.[0]?.ytId || meta.trailers?.find((t) => t.type === 'Trailer')?.source || meta.trailers?.[0]?.source;
+export const linksOf = (meta, cat) => (meta.links || []).filter((l) => l.category === cat).map((l) => l.name);
+const ENT = { amp: '&', apos: "'", quot: '"', lt: '<', gt: '>', '#39': "'" };
+export const listOf = (meta, field, cat) => {
   const v = meta[field];
-  return Array.isArray(v) && v.length ? v : linksOf(meta, cat);
+  // Cinemeta sends some names HTML-escaped ("Judith O&apos;Dea").
+  return (Array.isArray(v) && v.length ? v : linksOf(meta, cat)).map((s) => String(s).replace(/&(amp|apos|quot|lt|gt|#39);/g, (_, e) => ENT[e]));
 };
 
 export const playStream = ({ stream, addon, type, id, videoId, t }) => {
@@ -44,7 +47,7 @@ export default function Detail() {
   const directors = listOf(meta, 'director', 'Directors');
   const writers = listOf(meta, 'writer', 'Writers');
   const imdb = (meta.links || []).find((l) => l.category === 'imdb') || (meta.imdb_id && { url: `https://www.imdb.com/title/${meta.imdb_id}` });
-  const ytTrailer = meta.trailerStreams?.[0]?.ytId || meta.trailers?.find((t) => t.type === 'Trailer')?.source || meta.trailers?.[0]?.source;
+  const ytTrailer = trailerOf(meta);
 
   return (
     <div className="detail">
@@ -90,7 +93,7 @@ export default function Detail() {
 }
 
 /** The episode the Play button offers: the one asked for, the one in progress or up next, else the first unwatched one out. */
-function nextEpisode(videos, item, wanted) {
+export function nextEpisode(videos, item, wanted) {
   const list = sortVideos(videos);
   const watched = new Set(item?.state.watched || []);
   const out = (v) => !releasedOf(v) || new Date(releasedOf(v)) <= Date.now();

@@ -1,0 +1,275 @@
+package com.kolnoa.app.ui
+
+import android.annotation.SuppressLint
+import android.view.View
+import android.webkit.WebView
+import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.CubicBezierEasing
+import androidx.compose.animation.core.tween
+import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Info
+import androidx.compose.material.icons.filled.PlayArrow
+import androidx.compose.material3.Text
+import androidx.compose.runtime.*
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.geometry.Rect
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.layout.boundsInWindow
+import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.platform.LocalConfiguration
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import androidx.compose.ui.viewinterop.AndroidView
+import androidx.compose.ui.window.Dialog
+import androidx.compose.ui.window.DialogProperties
+import androidx.media3.common.PlaybackException
+import androidx.media3.common.Player
+import androidx.media3.common.util.UnstableApi
+import androidx.media3.ui.AspectRatioFrameLayout
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import androidx.media3.exoplayer.ExoPlayer
+import androidx.navigation.NavHostController
+import coil3.compose.AsyncImage
+import com.kolnoa.app.data.*
+import com.kolnoa.app.ui.screens.*
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
+
+/**
+ * The preview card a poster opens: it grows out of the poster like an app folder; on top the trailer plays (muted), or
+ * the title itself when there is none, fading into the synopsis, genres and cast below. Watch hands the card's player,
+ * already playing (or held on its first frame behind the trailer), to the full-screen player: nothing loads again.
+ */
+object Preview {
+    data class Req(val meta: J, val from: Rect?)
+    var req by mutableStateOf<Req?>(null)
+    fun open(meta: J, from: Rect?) { req = Req(meta, from) }
+
+    /** Resting on a poster for a few seconds: details and sources are asked for (cached by Addons) and the first source
+     *  warmed up in the engine, so the card and the player open on something already loading. */
+    private val warmed = HashSet<String>()
+    fun prefetch(addons: List<Addon>, m: J) {
+        val type = m.str("type") ?: return
+        val id = m.str("id") ?: return
+        if (id.startsWith("iptv:") || !warmed.add(id)) return
+        Store.scope.launch {
+            val meta = runCatching { Addons.meta(addons, type, id) }.getOrNull() ?: run { warmed.remove(id); return@launch }
+            val video = videoOf(meta, Store.s.library[id]) ?: return@launch
+            var done = false
+            Addons.all(addons, "stream", type, video) { _, res ->
+                val s = res?.objs("streams")?.firstOrNull { streamPlayable(it) } ?: return@all
+                if (done) return@all
+                done = true
+                val (url, headers) = streamUrl(s)
+                Store.alive(url, headers)
+            }
+        }
+    }
+}
+
+/** The card's player, passed to PlayerScreen for the same title, episode and stream. */
+object Handoff {
+    class Given(val player: ExoPlayer, val key: String, val streamKey: String)
+    private var given: Given? = null
+    fun give(g: Given) { given?.player?.release(); given = g }
+    /** The next player screen takes it, or it is let go: never left playing muted in the background. */
+    fun take(key: String): Given? { val g = given; given = null; if (g != null && g.key != key) { g.player.release(); return null }; return g }
+}
+
+private fun seriesOf(meta: J) = sortVideos(meta.objs("videos")).let { v -> v.isNotEmpty() && !(v.size == 1 && v[0].str("id") == meta.str("id")) }
+/** What Watch plays: the movie, or the episode being watched / up next, else the first unwatched one out. */
+fun videoOf(meta: J, item: J?): String? {
+    val videos = sortVideos(meta.objs("videos"))
+    if (!seriesOf(meta)) return meta.obj("behaviorHints")?.str("defaultVideoId") ?: if (videos.size == 1) videos[0].str("id") else meta.str("id")
+    val state = item?.obj("state")
+    val watched = state?.strs("watched")?.toSet() ?: emptySet()
+    return (videos.firstOrNull { it.str("id") == state?.str("video_id") && it.str("id") !in watched }
+        ?: videos.firstOrNull { (it.int("season") ?: 0) != 0 && it.str("id") !in watched && released(it) } ?: videos.firstOrNull())?.str("id")
+}
+private fun trailerOf(m: J) = m.objs("trailerStreams").firstOrNull()?.str("ytId") ?: m.objs("trailers").firstOrNull()?.str("source")
+private val EASE = CubicBezierEasing(0.2f, 0.9f, 0.25f, 1f)
+
+@Composable
+fun PreviewCard(nav: NavHostController) {
+    val req = Preview.req ?: return
+    key(req) { Card(nav, req) }
+}
+
+@SuppressLint("SetJavaScriptEnabled")
+@androidx.annotation.OptIn(UnstableApi::class)
+@Composable
+private fun Card(nav: NavHostController, req: Preview.Req) {
+    val ctx = LocalContext.current
+    val tv = LocalTv.current
+    val st by Store.state.collectAsStateWithLifecycle()
+    val type = req.meta.str("type") ?: "movie"
+    val id = req.meta.str("id")!!
+    var meta by remember { mutableStateOf(req.meta) }
+    var full by remember { mutableStateOf(false) }
+    // A catalog entry may have no episode list yet: sources are asked for (and Watch goes) only once the details are in.
+    var metaReady by remember { mutableStateOf(false) }
+    LaunchedEffect(Unit) { runCatching { Addons.meta(st.addons, type, id) }.getOrNull()?.let { meta = it }; metaReady = true }
+    val item = st.library[id]
+    val videoId = remember(meta) { videoOf(meta, item) }
+    val video = sortVideos(meta.objs("videos")).firstOrNull { it.str("id") == videoId }.takeIf { seriesOf(meta) }
+    val yt = trailerOf(meta)
+    var trailerOk by remember { mutableStateOf(true) }
+    val state = item?.obj("state")
+    val resume = if (state?.str("video_id") == videoId) state?.num("timeOffset") ?: 0.0 else 0.0
+
+    // ---- the title itself: muted, playing (or held behind the trailer), from the resume point.
+    val player = remember { Players.create(ctx).apply { volume = 0f } }
+    var handed by remember { mutableStateOf(false) }
+    DisposableEffect(Unit) { onDispose { if (!handed) player.release() } }
+    var streams by remember { mutableStateOf<List<J>>(emptyList()) }
+    var fetched by remember { mutableStateOf(false) }
+    var at by remember { mutableIntStateOf(0) }
+    var showing by remember { mutableStateOf(false) }
+    LaunchedEffect(videoId, metaReady) {
+        val v = videoId?.takeIf { metaReady } ?: return@LaunchedEffect
+        val got = mutableListOf<J>()
+        val job = launch {
+            Addons.all(st.addons, "stream", type, v) { a, res ->
+                val o = st.addons.indexOf(a)
+                res?.objs("streams")?.filter(::streamPlayable)?.forEachIndexed { i, s -> got += s.with("_addon" to a.transportUrl, "_addonName" to a.name, "_o" to o, "_i" to i) }
+            }
+        }
+        // The first answers, plus a moment for slower addons higher in the list (the same order the player uses).
+        while (got.isEmpty() && job.isActive) delay(150)
+        repeat(8) { if (job.isActive) delay(150) }
+        streams = got.sortedWith(compareBy({ it.int("_o") ?: 0 }, { it.int("_i") ?: 0 })).distinctBy(::streamKey)
+        fetched = true
+    }
+    LaunchedEffect(streams, at) {
+        val s = streams.getOrNull(at) ?: return@LaunchedEffect
+        val (url, headers) = streamUrl(s)
+        player.setMediaSource(Players.source(ctx, url, headers), (resume * 1000).toLong())
+        player.prepare()
+        player.playWhenReady = yt == null || !trailerOk
+    }
+    LaunchedEffect(trailerOk) { if (!trailerOk) player.playWhenReady = true }
+    DisposableEffect(Unit) {
+        val l = object : Player.Listener {
+            override fun onPlayerError(error: PlaybackException) { if (!handed) at++ }
+            override fun onRenderedFirstFrame() { showing = true }
+        }
+        player.addListener(l)
+        onDispose { player.removeListener(l) }
+    }
+
+    // ---- folder-like open (from the poster), and the grow into the full-screen player on Watch.
+    val open = remember { Animatable(0f) }
+    LaunchedEffect(Unit) { open.animateTo(1f, tween(460, easing = EASE)) }
+    var cardBox by remember { mutableStateOf<Rect?>(null) }
+    val conf = LocalConfiguration.current
+    val close = { Preview.req = null }
+    var pending by remember { mutableStateOf<Boolean?>(null) } // Watch pressed before a source was found
+    val watch = { panel: Boolean ->
+        val s = streams.getOrNull(at)
+        val p = if (panel) "episodes" else null
+        if (videoId != null && !full) when {
+            s != null -> {
+                full = true
+                handed = true
+                Handoff.give(Handoff.Given(player, "$type/$id/$videoId", streamKey(s)))
+                nav.navigate(Routes.player(type, id, videoId, stream = b64(s), panel = p))
+            }
+            fetched -> { full = true; nav.navigate(Routes.player(type, id, videoId, panel = p)) } // none played here: the player tries / says so
+            else -> pending = panel // pressed before the sources came in
+        }
+    }
+    LaunchedEffect(fetched, pending) { pending?.let { if (fetched) watch(it) } }
+    LaunchedEffect(full) { if (full) { delay(350); Preview.req = null } }
+    val grow = remember { Animatable(0f) }
+    LaunchedEffect(full) { if (full) grow.animateTo(1f, tween(320, easing = EASE)) }
+
+    val watchFocus = remember { FocusRequester() }
+    LaunchedEffect(Unit) { delay(80); runCatching { watchFocus.requestFocus() } }
+
+    Dialog(close, DialogProperties(usePlatformDefaultWidth = false, decorFitsSystemWindows = false)) {
+        Box(Modifier.fillMaxSize().background(Color.Black.copy(alpha = 0.62f * open.value)).clickable(remember { MutableInteractionSource() }, null) { close() }, contentAlignment = Alignment.Center) {
+            Column(
+                Modifier
+                    .widthIn(max = if (tv) 880.dp else 640.dp).fillMaxWidth(if (tv) 0.7f else 0.94f)
+                    .onGloballyPositioned { cardBox = it.boundsInWindow() }
+                    .graphicsLayer {
+                        val c = cardBox
+                        val r = req.from
+                        val p = open.value
+                        // Grows out of the poster: from its centre and width to the card's.
+                        if (c != null && r != null && p < 1f) {
+                            val s0 = (r.width / c.width).coerceIn(0.1f, 1f)
+                            scaleX = s0 + (1 - s0) * p; scaleY = scaleX
+                            translationX = (r.center.x - c.center.x) * (1 - p); translationY = (r.center.y - c.center.y) * (1 - p)
+                        }
+                        if (c != null && grow.value > 0f) { // Watch: to the whole screen
+                            val g = grow.value
+                            val sw = conf.screenWidthDp.dp.toPx() / c.width
+                            scaleX = 1 + (sw - 1) * g; scaleY = scaleX
+                        }
+                        alpha = (0.3f + 0.7f * p) * (1 - grow.value) // fades into the player growing underneath
+                    }
+                    .clip(RoundedCornerShape(18.dp)).background(K.surface)
+                    .clickable(remember { MutableInteractionSource() }, null) {}, // taps on the card don't close it
+            ) {
+                Box(Modifier.fillMaxWidth().aspectRatio(16f / 9f).background(Color.Black).clickable(remember { MutableInteractionSource() }, null) { watch(true) }) {
+                    val bg = meta.str("background") ?: meta.str("poster")
+                    // The surface is there from the start (the player needs it to draw a first frame); the artwork covers it until then.
+                    VideoSurface(player, Modifier.fillMaxSize(), resize = AspectRatioFrameLayout.RESIZE_MODE_ZOOM, ownSubs = false)
+                    if (bg != null && !showing) AsyncImage(bg, null, Modifier.fillMaxSize().graphicsLayer { val z = 1.1f - 0.1f * open.value; scaleX = z; scaleY = z }, contentScale = ContentScale.Crop)
+                    if (yt != null && trailerOk && !full) AndroidView(
+                        factory = { c ->
+                            runCatching {
+                                WebView(c).apply {
+                                    isFocusable = false; isFocusableInTouchMode = false; setBackgroundColor(0)
+                                    settings.javaScriptEnabled = true; settings.mediaPlaybackRequiresUserGesture = false
+                                    val src = "https://www.youtube-nocookie.com/embed/$yt?autoplay=1&mute=1&controls=0&loop=1&playlist=$yt&modestbranding=1&playsinline=1&rel=0&iv_load_policy=3&disablekb=1"
+                                    loadDataWithBaseURL("https://www.youtube-nocookie.com", "<html><body style='margin:0;background:#000;overflow:hidden'><iframe style='position:absolute;left:0;top:-12%;width:100%;height:124%;border:0' src='$src' allow='autoplay; encrypted-media'></iframe></body></html>", "text/html", "utf-8", null)
+                                }
+                            }.getOrElse { trailerOk = false; View(c) } // no WebView on this box: the title itself plays instead
+                        },
+                        modifier = Modifier.fillMaxSize(), onRelease = { (it as? WebView)?.destroy() },
+                    )
+                    Box(Modifier.align(Alignment.BottomCenter).fillMaxWidth().fillMaxHeight(0.6f).background(Brush.verticalGradient(listOf(Color.Transparent, K.surface.copy(alpha = 0.75f), K.surface))))
+                }
+                Column(Modifier.offset(y = (-56).dp).padding(horizontal = 28.dp).verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    val logo = meta.str("logo")
+                    var logoOk by remember { mutableStateOf(true) }
+                    if (logo != null && logoOk) AsyncImage(logo, meta.str("name"), Modifier.height(if (tv) 90.dp else 64.dp).widthIn(max = 360.dp), alignment = Alignment.CenterStart, onError = { logoOk = false })
+                    else Text(meta.str("name") ?: "", color = K.text, fontSize = if (tv) 34.sp else 26.sp, fontWeight = FontWeight.Bold)
+                    val genres = meta.strs("genres").ifEmpty { meta.objs("links").filter { it.str("category") == "Genres" }.mapNotNull { it.str("name") } }
+                    Text(listOfNotNull(meta.str("releaseInfo"), meta.str("runtime"), meta.str("imdbRating")?.let { "★ $it" }, *genres.take(3).toTypedArray()).joinToString("  ·  "),
+                        color = K.muted, fontWeight = FontWeight.Medium, fontSize = 14.sp)
+                    if (video != null) Text("${episodeLabel(video)}  ${video.str("title") ?: video.str("name") ?: ""}" + ((video.str("overview") ?: video.str("description"))?.let { " — $it" } ?: ""),
+                        color = K.text, fontSize = 14.sp, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                    meta.str("description")?.let { Text(it, color = K.text.copy(alpha = 0.82f), fontSize = 15.sp, lineHeight = 21.sp, maxLines = 4, overflow = TextOverflow.Ellipsis) }
+                    val cast = meta.strs("cast").ifEmpty { meta.objs("links").filter { it.str("category") == "Cast" }.mapNotNull { it.str("name") } }.map(::unescapeHtml)
+                    if (cast.isNotEmpty()) Text("Starring " + cast.take(4).joinToString(", "), color = K.muted, fontSize = 13.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    Row(Modifier.padding(top = 6.dp), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                        val label = (if (resume > 0) "Resume" else "Watch") + (video?.let { " " + episodeLabel(it) } ?: "")
+                        // Never disabled (TV focus would jump away): it waits for the source instead.
+                        KButton(label, { watch(false) }, Modifier.focusRequester(watchFocus), Icons.Filled.PlayArrow, primary = true)
+                        KButton("Browse", { close(); nav.navigate(Routes.detail(type, id)) }, icon = Icons.Filled.Info)
+                    }
+                }
+            }
+        }
+    }
+}
