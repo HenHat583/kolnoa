@@ -581,6 +581,26 @@ await r.step('playlists: removing one takes its channels, favourites and numbers
   assert(!left.length, 'back after a restart: ' + left);
 });
 
+if (TV) await r.step('playlists (TV): Add playlist with the remote keeps focus on the button and shows "added"', async () => {
+  // Bug seen on a real TV: the button turned disabled while adding, focus fell to the side menu, the next OK left Settings.
+  await key('DPAD_LEFT', 'DPAD_LEFT'); await focus(/^Settings$/, 'DPAD_DOWN'); await key('DPAD_CENTER');
+  await waitText(/Stremio account/, 15_000);
+  assert(await scrollTo(/^Playlist URL/), 'no playlist URL field');
+  await tap(/^Playlist URL/);
+  sh(`input text 'http://10.0.2.2:${new URL(PROVIDER).port}/list2.m3u'`);
+  // Tab steps field → field → button (Up/Down stay inside a text field on the emulator); each Back hides the keyboard Tab opened.
+  await key('BACK', 'TAB', 'BACK', 'TAB');
+  assert(/Add playlist/.test(focusedLabel() || ''), `the remote is on ${focusedLabel()}, not Add playlist`);
+  await key('DPAD_CENTER');
+  assert(await waitText(/Playlist added/, 15_000), 'no "Playlist added" message');
+  shot('18-playlist-added');
+  const f = focusedLabel() || '';
+  assert(/Add playlist|Adding/.test(f), `focus left the button for: ${f}`);
+  const src = (await call('GET', '/api/state')).iptvSources.find((s) => /list2/.test(s.url || ''));
+  assert(src, 'the playlist was not saved');
+  await call('DELETE', `/api/iptv/sources/${src.id}`);
+});
+
 await r.step('app still alive (no crash)', async () => {
   const pid = sh(`pidof ${PKG}`);
   const crash = sh(`logcat -d -b crash`);

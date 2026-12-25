@@ -241,6 +241,8 @@ private fun Playlists() {
             OutlinedTextField(pass, { pass = it }, label = { Text("Password") }, singleLine = true, visualTransformation = PasswordVisualTransformation(), modifier = Modifier.fillMaxWidth())
         }
         OutlinedTextField(epg, { epg = it.trim() }, label = { Text("TV guide (XMLTV) URL — optional") }, singleLine = true, modifier = Modifier.fillMaxWidth(), keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Uri))
+        // Never disabled while busy (presses are ignored instead): on TV a focused button that turns disabled throws
+        // focus to the side menu, the next OK press leaves Settings, and the "added" message is never seen.
         KButton(if (busy) "Adding…" else "Add playlist", {
             if (busy) return@KButton
             val withScheme = { u: String -> if (u.isNotBlank() && !Regex("^https?://", RegexOption.IGNORE_CASE).containsMatchIn(u)) "http://$u" else u }
@@ -251,7 +253,7 @@ private fun Playlists() {
                 msg = runCatching { Store.addSource(src); url = ""; server = ""; user = ""; pass = ""; name = ""; epg = ""; "✓ Playlist added." }.getOrElse { it.message }
                 busy = false
             }
-        }, icon = Icons.Filled.Add, primary = true, enabled = !busy)
+        }, icon = Icons.Filled.Add, primary = true)
         Status(msg)
     }
 }
@@ -329,9 +331,10 @@ private fun AddonBrowser(onDismiss: () -> Unit) {
                                 t in installed -> Text("Installed", color = K.accent2, fontSize = 13.sp)
                                 needsSetup -> Text("Set up on stremio.com", color = K.muted, fontSize = 12.sp)
                                 else -> KButton(if (busy == t) "Installing…" else "Install", {
+                                    if (busy != null) return@KButton // not disabled: that would throw TV focus off the button
                                     busy = t
                                     scope.launch { runCatching { Store.installAddon(t) }; busy = null }
-                                }, primary = true, enabled = busy == null)
+                                }, primary = true)
                             }
                         }
                     }
