@@ -51,6 +51,7 @@ import com.kolnoa.app.engine.Engine
 import com.kolnoa.app.ui.*
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.runInterruptible
 import kotlinx.serialization.json.JsonObject
 import java.net.URLEncoder
 
@@ -116,6 +117,8 @@ fun PlayerScreen(nav: NavHostController, type: String, id: String, videoId: Stri
     var list by remember { mutableStateOf(if (given != null) listOf(given) else null as List<J>?) }
     var idx by remember { mutableIntStateOf(0) }
     var started by remember { mutableStateOf(false) }
+    var tracksKnown by remember { mutableStateOf(false) } // the source's tracks are read (during loading, before it plays)
+    var loadedKey by remember { mutableStateOf<String?>(null) } // the source the player was given (load / the adopted preview)
     var exhausted by remember { mutableStateOf(false) }
     var left by remember { mutableIntStateOf(SWITCH_AFTER) }
     LaunchedEffect(Unit) {
@@ -184,7 +187,7 @@ fun PlayerScreen(nav: NavHostController, type: String, id: String, videoId: Stri
     fun toCues(a: kotlinx.serialization.json.JsonArray) = a.map { it as J }.map { c ->
         SubCue(((c.num("start") ?: 0.0) * 1000).toLong(), ((c.num("end") ?: 0.0) * 1000).toLong(), (c.str("text") ?: "").replace(Regex("</?[ibu]>"), ""))
     }
-    LaunchedEffect(subSel) {
+    LaunchedEffect(subSel, loadedKey) { // a new source (the start-up race) has its own tracks and file to read
         cues = emptyList(); refCues.clear()
         // Off, or the file's own track picked: the reference track (if any) stays selected and simply shows.
         val s = subSel ?: run { refHidden = false; Log.i(PlayerLog.TAG, "external subtitles off"); return@LaunchedEffect }
@@ -200,18 +203,49 @@ fun PlayerScreen(nav: NavHostController, type: String, id: String, videoId: Stri
         cues = runCatching { toCues(Store.subtitleCues(s.url, s.lang)) }.getOrDefault(emptyList())
         if (ref == null && cues.isNotEmpty()) syncNote = "Subtitles not synced: the video has no subtitles of its own to compare with"
         if (ref == null || cues.isEmpty()) return@LaunchedEffect
-        // The reference keeps coming as the video plays (and what earlier viewing saw of it is remembered per video), so
-        // the match is recomputed all the way through: another cut of the episode changes the shift partway.
+        // The reference is read from the file itself, from the loading screen on and a few minutes ahead of the picture
+        // (and what earlier viewing read is remembered per video), so the match is recomputed all the way through:
+        // another cut of the episode changes the shift partway. Cues seen while playing add to it (and stand in for a
+        // stream that can't be read ahead: HLS, a file with no index).
         val orig = cues
         val fmt = ref.first.getFormat(ref.second)
-        val key = "${stream?.let { it.str("infoHash")?.let { h -> "$h:${it.int("fileIdx") ?: ""}" } ?: it.obj("behaviorHints")?.str("filename") ?: streamKey(it) }}#${fmt.id ?: fmt.language}"
-        refCues.addAll(RefStore.load(ctx, key))
+        val src = stream ?: return@LaunchedEffect
+        val key = "${src.str("infoHash")?.let { h -> "$h:${src.int("fileIdx") ?: ""}" } ?: src.obj("behaviorHints")?.str("filename") ?: streamKey(src)}#${fmt.id ?: fmt.language}"
+        val (stored, storedSpans) = RefStore.load(ctx, key)
+        refCues.addAll(stored)
+        var spans = storedSpans; var boundaries = emptyList<Double>(); var fresh = false
+        fun distinct() = refCues.distinctBy { (it.first * 10).toLong() }.sortedBy { it.first }
+        val (url, headers) = streamUrl(src)
+        if (!Regex("\\.m3u8($|\\?)").containsMatchIn(url)) launch {
+            val reader = RefReader(ctx, url, headers, fmt)
+            val torrent = src.str("infoHash") != null
+            var failures = 0
+            while (failures < 5) {
+                val end = if (player.duration > 0) player.duration / 1000.0 else Double.MAX_VALUE
+                val bps = if (reader.length > 0 && end < Double.MAX_VALUE) reader.length / end else 1e6
+                val win = (150e6 / bps).coerceIn(90.0, 600.0) // a few hundred MB at most per read
+                // A torrent is read from the engine's own copy (the player needs those pieces anyway); a big file over plain
+                // HTTP is downloaded twice, so there every third window is read, and the gaps only where the shift changes.
+                val step = if (torrent || bps < 2.5e6) win else 3 * win
+                val job = nextRead(spans, player.currentPosition / 1000.0, win, maxOf(300.0, 2 * win), step, end, boundaries)
+                if (job == null) { delay(2000); continue }
+                val got = runCatching { runInterruptible(kotlinx.coroutines.Dispatchers.IO) { reader.read(job.first, job.second) } }
+                got.exceptionOrNull()?.let { if (it is kotlinx.coroutines.CancellationException) throw it }
+                val lines = got.getOrNull()
+                if (got.isSuccess && lines == null) { Log.i(PlayerLog.TAG, "subtitle reference: the file can't be read ahead"); break }
+                if (lines == null) { Log.i(PlayerLog.TAG, "subtitle reference read failed: ${got.exceptionOrNull()}"); delay(5000L * ++failures); continue }
+                failures = 0
+                Log.i(PlayerLog.TAG, "subtitle reference ${job.first.toInt()}-${job.second.toInt()} s: ${lines.size} lines")
+                refCues.addAll(lines); spans = addSpan(spans, job); fresh = true
+                RefStore.save(ctx, key, distinct(), spans)
+            }
+        }
         var sent = 0; var last: String? = null; var warned = false
         while (true) {
-            while (refCues.size < maxOf(12, sent + 15)) delay(1000)
-            val list = refCues.distinctBy { (it.first * 10).toLong() }.sortedBy { it.first }
-            sent = refCues.size
-            RefStore.save(ctx, key, list)
+            val list = distinct()
+            if (list.size < 12 || list.size == sent || (list.size < sent + 15 && !fresh)) { delay(1000); continue }
+            sent = list.size; fresh = false
+            RefStore.save(ctx, key, list, spans)
             val r = runCatching { Store.alignSubtitles(s.url, s.lang, list) }.getOrNull() ?: continue
             val sync = r.obj("sync") ?: continue
             if (!sync.bool("confident")) {
@@ -223,6 +257,7 @@ fun PlayerScreen(nav: NavHostController, type: String, id: String, videoId: Stri
             if (sig == last) continue
             val first = last == null
             last = sig
+            boundaries = segs.drop(1).map { (sync.num("scale") ?: 1.0) * (it.num("from") ?: 0.0) + (it.num("offset") ?: 0.0) }
             Log.i(PlayerLog.TAG, "subtitle sync $sync")
             cues = if (sync.bool("applied")) toCues(r["cues"] as kotlinx.serialization.json.JsonArray) else orig
             fun f(o: Double) = "${if (o > 0) "+" else ""}${String.format(java.util.Locale.US, "%.1f", o)} s"
@@ -246,7 +281,6 @@ fun PlayerScreen(nav: NavHostController, type: String, id: String, videoId: Stri
     }
 
     // ---- load the current source
-    var loadedKey by remember { mutableStateOf<String?>(null) }
     fun load(keepPosition: Boolean) {
         val s = stream ?: return
         s.str("ytId")?.let { yt ->
@@ -274,8 +308,8 @@ fun PlayerScreen(nav: NavHostController, type: String, id: String, videoId: Stri
     // Auto subtitles. The player itself starts the file's own track in the default language (Players.create); otherwise
     // the first addon file in it, as soon as one arrives. The fallback language waits until every addon has answered.
     var autoSubDone by remember(idx) { mutableStateOf(false) }
-    LaunchedEffect(subs, subsDone, started) {
-        if (autoSubDone || !started) return@LaunchedEffect
+    LaunchedEffect(subs, subsDone, tracksKnown) { // during loading: the addon file's sync starts before the picture
+        if (autoSubDone || !tracksKnown && player.currentTracks.isEmpty) return@LaunchedEffect // (an adopted preview knows its tracks already)
         val primary = st.settings.str("subtitlesLanguage")?.takeIf { it.isNotBlank() }
         val secondary = st.settings.str("subtitlesSecondary")?.takeIf { it.isNotBlank() }
         val embedded = player.currentTracks.groups.filter { it.type == C.TRACK_TYPE_TEXT }.flatMap { g -> (0 until g.length).map { g.getTrackFormat(it).language } }
@@ -324,6 +358,7 @@ fun PlayerScreen(nav: NavHostController, type: String, id: String, videoId: Stri
         val l = object : Player.Listener {
             override fun onPlayerError(error: PlaybackException) { if (!started || error.errorCode in 2000..2999) failed() }
             override fun onIsPlayingChanged(isPlaying: Boolean) { if (isPlaying) started = true }
+            override fun onTracksChanged(tracks: androidx.media3.common.Tracks) { tracksKnown = !tracks.isEmpty }
             override fun onPlaybackStateChanged(state: Int) {
                 if (state == Player.STATE_ENDED) {
                     saveNow(player, meta, videoId, given, streamNow, nextNow, finished = true)

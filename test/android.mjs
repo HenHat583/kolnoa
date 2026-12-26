@@ -542,14 +542,20 @@ await r.step('languages: Hebrew addon subtitles start over the default-flagged E
   return `Hebrew chosen${english.length ? ', the embedded English decoded hidden as the timing reference' : ''} (picture 10 should show Hebrew)`;
 });
 
-await r.step('languages: the Hebrew file (2 s late) is synced to the embedded English', async () => {
-  // Needs 12 reference cues first: about a minute of the clip.
-  const sync = await waitFor(async () => plog().find((l) => /subtitle sync .*"applied":true/.test(l)), 100_000, 2000);
+await r.step('languages: the Hebrew file (2 s late) is synced to the embedded English, during the start', async () => {
+  // The English track is read from the file itself as soon as its tracks are known (no need to wait for it to play).
+  const sync = await waitFor(async () => plog().find((l) => /subtitle sync .*"applied":true/.test(l)), 60_000, 1000);
   await sleep(1500); shot('10b-languages-synced');
-  assert(sync, `not synced: ${plog().filter((l) => /subtitle sync/.test(l)).join(' / ') || 'no sync attempt'}`);
+  const log = plog();
+  assert(sync, `not synced: ${log.filter((l) => /subtitle (sync|reference)/.test(l)).join(' / ') || 'no sync attempt'}`);
   const o = /"offset":(-?[\d.]+)/.exec(sync)?.[1];
   assert(Math.abs(+o + 2) < 0.15, `synced by ${o} s, want -2`);
-  return `offset ${o} s (picture 10b: Hebrew on time)`;
+  const read = log.find((l) => /subtitle reference \d+-\d+ s: [1-9]\d* lines/.test(l));
+  assert(read, `the English track was not read ahead: ${log.filter((l) => /subtitle reference/.test(l)).join(' / ') || 'no read'}`);
+  const pick = log.find((l) => /external subtitles lang=Hebrew/.test(l));
+  const took = (at(sync) - at(pick)) / 1000;
+  assert(took < 15, `synced ${took.toFixed(1)} s after the Hebrew file was chosen`);
+  return `offset ${o} s, ${took.toFixed(1)} s after the file was chosen; ${read.replace(/.*subtitle reference /, 'read ')} (picture 10b: Hebrew on time)`;
 });
 
 await r.step('languages: switching subtitles to the embedded English keeps playing in place', async () => {

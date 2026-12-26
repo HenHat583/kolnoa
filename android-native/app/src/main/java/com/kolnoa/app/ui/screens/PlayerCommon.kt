@@ -47,6 +47,18 @@ import androidx.media3.common.text.Cue
 import com.kolnoa.app.data.Store
 import com.kolnoa.app.data.str
 import androidx.media3.common.MediaItem
+import android.net.Uri
+import androidx.media3.common.Format
+import androidx.media3.datasource.DataSourceUtil
+import androidx.media3.datasource.DataSpec
+import androidx.media3.exoplayer.source.BundledExtractorsAdapter
+import androidx.media3.extractor.DefaultExtractorsFactory
+import androidx.media3.extractor.DiscardingTrackOutput
+import androidx.media3.extractor.Extractor
+import androidx.media3.extractor.ExtractorOutput
+import androidx.media3.extractor.PositionHolder
+import androidx.media3.extractor.SeekMap
+import androidx.media3.extractor.TrackOutput
 import androidx.media3.common.MimeTypes
 import androidx.media3.common.TrackSelectionOverride
 import androidx.media3.common.Tracks
@@ -195,17 +207,109 @@ fun Immersive() {
 object RefStore {
     private fun prefs(ctx: android.content.Context) = ctx.getSharedPreferences("subsync-ref", android.content.Context.MODE_PRIVATE)
     private fun name(key: String) = key.hashCode().toUInt().toString(36)
-    fun load(ctx: android.content.Context, key: String): List<Pair<Double, Double>> = runCatching {
-        prefs(ctx).getString(name(key), null)?.substringAfter('|')?.split(';')?.filter { it.isNotEmpty() }
-            ?.map { val (a, b) = it.split(','); a.toDouble() to b.toDouble() }
-    }.getOrNull() ?: emptyList()
-    fun save(ctx: android.content.Context, key: String, cues: List<Pair<Double, Double>>) {
+    private fun pairs(s: String?) = s.orEmpty().split(';').filter { it.isNotEmpty() }.map { val (a, b) = it.split(','); a.toDouble() to b.toDouble() }
+    private fun text(l: List<Pair<Double, Double>>) = l.joinToString(";") { String.format(java.util.Locale.US, "%.2f,%.2f", it.first, it.second) }
+    /** The reference lines seen so far for a video, and the stretches of it that were read whole. */
+    fun load(ctx: android.content.Context, key: String): Pair<List<Pair<Double, Double>>, List<Pair<Double, Double>>> = runCatching {
+        prefs(ctx).getString(name(key), null)?.split('|')?.let { pairs(it.getOrNull(1)) to pairs(it.getOrNull(2)) }
+    }.getOrNull() ?: (emptyList<Pair<Double, Double>>() to emptyList())
+    fun save(ctx: android.content.Context, key: String, cues: List<Pair<Double, Double>>, spans: List<Pair<Double, Double>>) {
         val p = prefs(ctx)
-        val e = p.edit().putString(name(key), "${System.currentTimeMillis()}|" + cues.joinToString(";") { String.format(java.util.Locale.US, "%.2f,%.2f", it.first, it.second) })
+        val e = p.edit().putString(name(key), "${System.currentTimeMillis()}|${text(cues)}|${text(spans)}")
         val others = p.all.keys - name(key)
         if (others.size >= 40) others.sortedBy { p.getString(it, null)?.substringBefore('|')?.toLongOrNull() ?: 0L }.take(others.size - 39).forEach { e.remove(it) }
         e.apply()
     }
+}
+
+/** Start times of one of the video's own subtitle tracks over a stretch of the file, read with ExoPlayer's extractors
+ *  without playing it: the timing reference for subtitle sync, from the loading screen on and ahead of the picture. The
+ *  track is interleaved with the video, so reading a stretch downloads that stretch of the file. */
+@OptIn(UnstableApi::class)
+class RefReader(ctx: Context, private val url: String, headers: Map<String, String>, private val track: Format) {
+    private val source = DefaultDataSource.Factory(ctx, OkHttpDataSource.Factory(Http.client).setDefaultRequestProperties(headers))
+    /** The file's size in bytes, once a read has opened it. */
+    var length = C.LENGTH_UNSET.toLong(); private set
+
+    /** The track's lines (start, start + 2 s) from about [fromS] to [toS]; null if the file has no index to seek with.
+     *  Blocking: run it interruptible. */
+    fun read(fromS: Double, toS: Double): List<Pair<Double, Double>>? {
+        val ds = source.createDataSource()
+        val uri = Uri.parse(url)
+        val times = mutableListOf<Double>()
+        var seekMap: SeekMap? = null
+        var lastUs = 0L
+        val output = object : ExtractorOutput {
+            override fun track(id: Int, type: Int): TrackOutput = object : TrackOutput by DiscardingTrackOutput() {
+                var min = -1 // bytes a line has more than, or -1: not the reference track
+                override fun format(format: Format) {
+                    val mine = type == C.TRACK_TYPE_TEXT && (format.id == track.id || track.id == null && sameLang(format.language, track.language))
+                    // A picture line is kilobytes, the one that clears it a few dozen bytes; an empty MP4 text sample is 2.
+                    min = if (!mine) -1 else if (format.sampleMimeType in PICTURE_SUBS) 200 else 2
+                }
+                override fun sampleMetadata(timeUs: Long, flags: Int, size: Int, offset: Int, cryptoData: TrackOutput.CryptoData?) {
+                    lastUs = maxOf(lastUs, timeUs)
+                    if (min >= 0 && size > min) times += timeUs / 1e6
+                }
+            }
+            override fun endTracks() {}
+            override fun seekMap(m: SeekMap) { seekMap = m }
+        }
+        val extractor = BundledExtractorsAdapter(DefaultExtractorsFactory().setTextTrackTranscodingEnabled(false))
+        val pos = PositionHolder()
+        var at = 0L; var seekUs = C.TIME_UNSET; var jumped = fromS < 1
+        try {
+            while (true) {
+                val n = ds.open(DataSpec.Builder().setUri(uri).setPosition(at).build())
+                if (n != C.LENGTH_UNSET.toLong()) length = at + n
+                extractor.init(ds, uri, ds.responseHeaders, at, if (n == C.LENGTH_UNSET.toLong()) n else at + n, output)
+                if (seekUs != C.TIME_UNSET) { extractor.seek(at, seekUs); seekUs = C.TIME_UNSET }
+                var r = Extractor.RESULT_CONTINUE
+                while (r == Extractor.RESULT_CONTINUE) {
+                    if (Thread.interrupted()) throw java.io.InterruptedIOException()
+                    r = extractor.read(pos)
+                    val m = seekMap
+                    if (!jumped && m != null) { // the header is read: on to the stretch asked for
+                        if (!m.isSeekable) return null
+                        jumped = true
+                        val p = m.getSeekPoints((fromS * 1e6).toLong()).first
+                        pos.position = p.position; seekUs = p.timeUs; times.clear(); lastUs = 0; r = Extractor.RESULT_SEEK
+                    }
+                    if (jumped && lastUs > toS * 1e6) return times.map { it to it + 2 }
+                }
+                if (r == Extractor.RESULT_END_OF_INPUT) return times.map { it to it + 2 }
+                at = pos.position
+                DataSourceUtil.closeQuietly(ds)
+            }
+        } finally { extractor.release(); DataSourceUtil.closeQuietly(ds) }
+    }
+    private companion object { val PICTURE_SUBS = setOf(MimeTypes.APPLICATION_PGS, MimeTypes.APPLICATION_VOBSUB, MimeTypes.APPLICATION_DVBSUBS) }
+}
+
+/** The stretches read so far, with [s] added (sorted, overlapping ones merged). */
+fun addSpan(spans: List<Pair<Double, Double>>, s: Pair<Double, Double>): List<Pair<Double, Double>> {
+    val out = mutableListOf<Pair<Double, Double>>()
+    for (x in (spans + s).sortedBy { it.first }) { val l = out.lastOrNull(); if (l != null && x.first <= l.second + 1) out[out.size - 1] = l.first to maxOf(l.second, x.second) else out += x }
+    return out
+}
+
+/** The next stretch of the video's own track to read, or null: where the playhead is if it has not been read; then any
+ *  gap where the found shift changes (read sparsely, the change is somewhere in it); then ahead of the playhead.
+ *  The same as nextRead in client/src/lib/refsync.js. */
+fun nextRead(spans: List<Pair<Double, Double>>, pos: Double, win: Double, ahead: Double, step: Double, end: Double, boundaries: List<Double>): Pair<Double, Double>? {
+    if (pos >= end) return null
+    fun at(x: Double) = spans.find { x >= it.first - 1 && x < it.second }
+    val here = at(pos) ?: return maxOf(0.0, pos - 20).let { it to minOf(end, it + win) }
+    for (b in boundaries) {
+        if (b < pos - 60 || at(b) != null) continue
+        val from = spans.lastOrNull { it.second <= b }?.second ?: maxOf(0.0, b - win)
+        return from to minOf(spans.firstOrNull { it.first > b }?.first ?: end, from + win)
+    }
+    var frontier = here.second
+    for ((a, b) in spans) if (a <= frontier + step && b > frontier) frontier = b
+    if (frontier >= pos + ahead || frontier >= end) return null
+    val from = frontier + step - win
+    return from to minOf(end, from + win)
 }
 
 object PlayerPrefs {
