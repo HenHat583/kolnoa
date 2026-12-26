@@ -94,7 +94,7 @@ fun HomeScreen(nav: NavHostController) {
         if (cont.isNotEmpty()) item(key = "continue") {
             Column {
                 SectionTitle("Continue watching", Modifier.padding(start = start))
-                LazyRow(horizontalArrangement = Arrangement.spacedBy(14.dp), contentPadding = PaddingValues(start = start, end = 24.dp, top = 6.dp, bottom = 10.dp)) {
+                LazyRow(Modifier.bleed(28.dp), horizontalArrangement = Arrangement.spacedBy(14.dp), contentPadding = PaddingValues(start = start, end = 24.dp, top = 34.dp, bottom = 38.dp)) {
                     items(cont, key = { it.str("_id")!! }) { item ->
                         val s = item.obj("state")!!
                         val dur = s.num("duration") ?: 0.0
@@ -239,7 +239,7 @@ private fun CatalogRow(nav: NavHostController, a: Addon, c: J, start: androidx.c
         val list = metas
         val landscape = list?.firstOrNull()?.str("posterShape") == "landscape"
         if (list == null) Box(Modifier.padding(start = start)) { SkeletonRow(posterWidth(), landscape = landscape) }
-        else LazyRow(horizontalArrangement = Arrangement.spacedBy(14.dp), contentPadding = PaddingValues(start = start, end = 24.dp, top = 6.dp, bottom = 10.dp)) {
+        else LazyRow(Modifier.bleed(28.dp), horizontalArrangement = Arrangement.spacedBy(14.dp), contentPadding = PaddingValues(start = start, end = 24.dp, top = 34.dp, bottom = 38.dp)) {
             items(list.take(30), key = { it.str("id") ?: it.hashCode().toString() }) { m ->
                 PosterCard(m.str("name"), m.str("poster"), { openMeta(nav, m) }, posterWidth(), landscape = m.str("posterShape") == "landscape", onFocus = { onFocus(m) },
                     onRest = { Preview.prefetch(Store.s.addons, m) })

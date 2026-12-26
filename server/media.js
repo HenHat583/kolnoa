@@ -61,6 +61,7 @@ export const probe = cache(async (key, headers, url = key) => {
   }));
   return {
     duration: +raw.format?.duration || 0,
+    bitrate: +raw.format?.bit_rate || 0,
     format: raw.format?.format_name || '',
     video: videos[0],
     videos,
@@ -112,10 +113,20 @@ export const subtitles = cache(async (url, lang) => {
   return parse(decode(Buffer.from(await r.arrayBuffer()), lang));
 });
 
-// limit (seconds): only the start of the film, e.g. as the timing reference for syncing another file (a whole torrent
-// would have to be downloaded to read every cue of an interleaved track).
-export const embeddedSubtitles = cache(async (key, url, index, headers, limit) =>
-  parse((await run(FFMPEG, ['-hide_banner', '-loglevel', 'error', ...SAFE, ...ffHeaders(headers), '-i', assertHttp(url), '-map', `0:${+index}`, ...(limit ? ['-t', String(+limit)] : []), '-f', 'srt', 'pipe:1'], 300000)).toString('utf8')));
+// start / limit (seconds): only that stretch of the film, e.g. as the timing reference for syncing another file. The
+// track is interleaved with the video, so every second read is a second of video downloaded: a short window where the
+// viewer is (already being fetched for playback), not the whole film. Times stay absolute (-copyts).
+// Picture subtitles (Blu-ray PGS, DVD) can't be read as text, but their packets still say when each line appears:
+// times only, which is all subtitle sync needs.
+export const embeddedSubtitles = cache(async (key, url, index, headers, limit, start, times) => {
+  const win = [...(start ? ['-ss', String(+start)] : []), ...(limit ? ['-t', String(+limit)] : []), ...(start ? ['-copyts'] : [])];
+  if (!times) return parse((await run(FFMPEG, ['-hide_banner', '-loglevel', 'error', ...SAFE, ...ffHeaders(headers), ...win, '-i', assertHttp(url), '-map', `0:${+index}`, '-f', 'srt', 'pipe:1'], 300000)).toString('utf8'));
+  const out = (await run(FFPROBE, ['-v', 'error', ...SAFE, ...ffHeaders(headers), '-read_intervals', `${+start || 0}%+${+limit || 600}`, '-select_streams', String(+index),
+    '-show_entries', 'packet=pts_time,duration_time,size', '-of', 'csv=p=0', '-i', assertHttp(url)], 300000)).toString();
+  // A PGS line is a picture (kilobytes); the packet that clears it is a few dozen bytes.
+  return out.split('\n').map((l) => l.split(',')).filter(([t, , size]) => +size > 200 && isFinite(+t))
+    .map(([t, d]) => ({ start: +t, end: +t + (+d || 2), text: '' }));
+});
 
 export const videoHash = cache(async (url, headers) => {
   const chunk = async (range) => {

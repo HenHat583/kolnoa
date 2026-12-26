@@ -188,6 +188,9 @@ fun PlayerScreen(nav: NavHostController, type: String, id: String, videoId: Stri
         cues = emptyList(); refCues.clear()
         // Off, or the file's own track picked: the reference track (if any) stays selected and simply shows.
         val s = subSel ?: run { refHidden = false; Log.i(PlayerLog.TAG, "external subtitles off"); return@LaunchedEffect }
+        // The addon file may be picked before the video's own tracks are known (a slow start): wait for them, or the
+        // reference is missed and nothing gets synced.
+        for (i in 0 until 120) { if (!player.currentTracks.isEmpty) break; delay(500) }
         val ref = referenceText(player, s.lang)
         if (ref == null) disableText(player) // the file's own subtitles off while an addon's are drawn
         else player.trackSelectionParameters = player.trackSelectionParameters.buildUpon().setTrackTypeDisabled(C.TRACK_TYPE_TEXT, false)
@@ -195,18 +198,22 @@ fun PlayerScreen(nav: NavHostController, type: String, id: String, videoId: Stri
         refHidden = ref != null
         Log.i(PlayerLog.TAG, "external subtitles lang=${s.lang} origin=${s.origin} reference=${ref?.let { it.first.getFormat(it.second).language }}")
         cues = runCatching { toCues(Store.subtitleCues(s.url, s.lang)) }.getOrDefault(emptyList())
+        if (ref == null && cues.isNotEmpty()) syncNote = "Subtitles not synced: the video has no subtitles of its own to compare with"
         if (ref == null || cues.isEmpty()) return@LaunchedEffect
+        var applied = false
         for (n in listOf(12, 30, 80)) {
             while (refCues.size < n) delay(1000)
             val r = runCatching { Store.alignSubtitles(s.url, s.lang, refCues.distinctBy { (it.first * 10).toLong() }.sortedBy { it.first }) }.getOrNull() ?: continue
             val sync = r.obj("sync") ?: continue
             Log.i(PlayerLog.TAG, "subtitle sync $sync")
+            if (sync.bool("confident")) applied = true
             if (sync.bool("applied")) {
                 cues = toCues(r["cues"] as kotlinx.serialization.json.JsonArray)
                 val o = sync.num("offset") ?: 0.0
                 syncNote = "Subtitles synced to the video (${if (o > 0) "+" else ""}${String.format(java.util.Locale.US, "%.1f", o)} s${if (sync.num("scale") != 1.0) ", frame rate" else ""})"
             }
         }
+        if (!applied) syncNote = "Subtitles not synced: no sure match with the video's own subtitles — adjust the delay if needed"
     }
     LaunchedEffect(syncNote) { if (syncNote != null) { delay(6000); syncNote = null } }
     DisposableEffect(Unit) {
@@ -449,6 +456,7 @@ fun PlayerScreen(nav: NavHostController, type: String, id: String, videoId: Stri
                         KButton("Source ${idx + 1}/${list?.size ?: 1}", { menu = "source" })
                         IconBtn(Icons.Filled.Subtitles, "Subtitles", { menu = "subs" })
                         IconBtn(Icons.Filled.Audiotrack, "Audio", { menu = "audio" })
+                        KButton(pictureName(), { nextPicture(); bump() }, icon = Icons.Filled.AspectRatio)
                         IconBtn(Icons.Filled.Tune, "Picture and speed", { menu = "picture" })
                     }
                 }

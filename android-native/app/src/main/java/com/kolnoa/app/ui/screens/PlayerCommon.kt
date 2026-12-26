@@ -196,6 +196,12 @@ object PlayerPrefs {
 }
 
 @OptIn(UnstableApi::class)
+/** The picture mode's short name, and the next one (the Fit / Fill / Stretch button in the controls cycles them). */
+fun pictureName(m: Int = PlayerPrefs.resize) = when (m) { AspectRatioFrameLayout.RESIZE_MODE_ZOOM -> "Fill"; AspectRatioFrameLayout.RESIZE_MODE_FILL -> "Stretch"; else -> "Fit" }
+@OptIn(UnstableApi::class)
+fun nextPicture() { PlayerPrefs.resize = when (PlayerPrefs.resize) { AspectRatioFrameLayout.RESIZE_MODE_FIT -> AspectRatioFrameLayout.RESIZE_MODE_ZOOM; AspectRatioFrameLayout.RESIZE_MODE_ZOOM -> AspectRatioFrameLayout.RESIZE_MODE_FILL; else -> AspectRatioFrameLayout.RESIZE_MODE_FIT } }
+
+@OptIn(UnstableApi::class)
 fun pictureChoices(): List<TrackChoice> = listOf(
     "Fit" to AspectRatioFrameLayout.RESIZE_MODE_FIT, "Fill the screen (crop)" to AspectRatioFrameLayout.RESIZE_MODE_ZOOM, "Stretch" to AspectRatioFrameLayout.RESIZE_MODE_FILL,
 ).map { (l, m) -> TrackChoice(l, "", PlayerPrefs.resize == m) { PlayerPrefs.resize = m } }

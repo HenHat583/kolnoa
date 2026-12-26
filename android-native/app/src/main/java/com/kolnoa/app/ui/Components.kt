@@ -42,6 +42,7 @@ import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.layout.boundsInWindow
 import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.layout.layout
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
@@ -204,4 +205,13 @@ fun Chip(text: String, selected: Boolean, onClick: () -> Unit, modifier: Modifie
             .padding(horizontal = 14.dp, vertical = 8.dp),
         color = if (selected) K.bg else Color.White, fontSize = 14.sp, maxLines = 1, fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
     )
+}
+
+/** Room above and below a row for the focused tile's lift and bloom (a lazy row clips at its padding), without moving
+ *  the layout: the row is measured `v` taller at each end and drawn over its neighbours there. Pair with `v` more
+ *  vertical content padding. */
+fun Modifier.bleed(v: Dp) = layout { m, c ->
+    val px = v.roundToPx()
+    val p = m.measure(if (c.hasBoundedHeight) c.copy(maxHeight = c.maxHeight + 2 * px) else c)
+    layout(p.width, (p.height - 2 * px).coerceAtLeast(0)) { p.place(0, -px) }
 }

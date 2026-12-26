@@ -354,7 +354,7 @@ await r.step('live TV: TV guide grid — pages in time; a future programme is se
 });
 
 await r.step('movie: preview card → Watch → automatic source (404 skipped)', async () => {
-  if (TV) { await key('DPAD_LEFT', 'DPAD_LEFT'); await focus(/^Home$/, 'DPAD_UP'); await key('DPAD_CENTER'); await waitText(/Test movies/, 15_000); await focus(/Test Movie/, 'DPAD_RIGHT', 3); await key('DPAD_CENTER'); } // Right from the rail lands on the first poster once the rows are there
+  if (TV) { await key('DPAD_LEFT', 'DPAD_LEFT'); await focus(/^Home$/, 'DPAD_UP'); await key('DPAD_CENTER'); await waitText(/Test movies/, 15_000); await focus(/Test Movie/, 'DPAD_RIGHT', 3); await sleep(1200); shot('06d-poster-focus'); await key('DPAD_CENTER'); } // Right from the rail lands on the first poster once the rows are there
   else { // tap the poster picture (its label under it is not part of the tile), not the featured banner's title
     await tap(/^Home$/); await waitText(/Test movies/, 15_000);
     const n = (dump() || []).filter((x) => /^Test Movie$/.test(x.desc)).sort((p, q) => q.y - p.y)[0];
@@ -412,6 +412,21 @@ await r.step('movie: "Picture and speed" menu', async () => {
   await key('BACK');
   if (!TV) await key('MEDIA_PLAY'); // resume (paused for the Source step)
   return `choices on screen: ${seen.join(', ')}`;
+});
+
+await r.step('movie: Fit / Fill / Stretch button in the controls cycles the picture', async () => {
+  const seen = [];
+  if (TV) { // paused meanwhile: the 2-minute test movie must not run out before the progress step
+    await key('MEDIA_PAUSE'); await key('DPAD_DOWN'); await focus(/^Fit$/, 'DPAD_RIGHT', 10);
+    for (const want of [/^Fill$/, /^Stretch$/, /^Fit$/]) { await key('DPAD_CENTER'); await sleep(600); if (want.test(focusedLabel() || '')) seen.push(want.source.slice(1, -1)); if (seen.length === 1) shot('09c-fill'); }
+    await key('MEDIA_PLAY');
+  } else {
+    await key('MEDIA_PAUSE'); await showControls(/^Fit$/);
+    for (const [from, want] of [[/^Fit$/, /^Fill$/], [/^Fill$/, /^Stretch$/], [/^Stretch$/, /^Fit$/]]) { await tap(from); if (await waitText(want, 4000)) seen.push(want.source.slice(1, -1)); if (seen.length === 1) shot('09c-fill'); }
+    await key('MEDIA_PLAY');
+  }
+  assert(seen.join() === 'Fill,Stretch,Fit', `the button showed ${seen.join(' → ') || 'nothing'} (want Fill → Stretch → Fit)`);
+  return 'Fit → Fill → Stretch → Fit (picture 09c: filled)';
 });
 
 if (!TV) await r.step('phone: swipe down on the right half → volume overlay, left half → brightness overlay', async () => {

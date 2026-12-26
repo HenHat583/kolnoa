@@ -104,6 +104,16 @@ if (REAL) {
     const up = await page.evaluate(() => { const v = document.querySelector('.player video'); return `${v.videoHeight}p, filter ${getComputedStyle(v).filter}`; });
     return `${txt.split('\n')[0].slice(0, 60)} · ${up}`;
   });
+  await r.step('real: the subtitles menu says whether the Hebrew file was synced, and why not', async () => {
+    // This film has no subtitles of its own to compare with: the menu must say so instead of failing silently.
+    await page.mouse.move(700, 400); await sleep(300);
+    await page.getByRole('button', { name: 'Subtitles' }).click();
+    const note = await waitFor(async () => { const t = await page.locator('.sync-note').innerText().catch(() => ''); return /^(Not synced|Synced|Already in sync)/.test(t) && t; }, 30_000, 500);
+    await shot('r5-sync-note');
+    await page.keyboard.press('Escape');
+    assert(note, `no sync status: ${await page.locator('.sync-note').innerText().catch(() => 'no .sync-note')}`);
+    return note.split('\n')[0];
+  });
   await r.step('no uncaught page errors', async () => { assert(!errors.length, errors.slice(0, 5).join(' | ')); });
   await close();
   r.done();
@@ -126,6 +136,8 @@ if (!electron) await r.step('updates: pop-up on start with the notes; "Remind me
 // <video> plays on (no reload); Back closes it; Browse opens the details page.
 await r.step('preview card: plays the movie muted; Watch continues it full screen without reloading; Browse opens details', async () => {
   await page.goto(base + '/#/'); await page.waitForSelector('text=Test movies', { timeout: 15_000 });
+  await page.locator('.poster', { hasText: 'Test Movie' }).first().hover(); await sleep(900);
+  await shot('01a-poster-glow'); // the bloom round the picked-up tile, not cut off at the row's edges
   await page.locator('.poster', { hasText: 'Test Movie' }).first().click();
   await page.waitForSelector('.pv-card', { timeout: 5_000 });
   await page.waitForSelector('.pv-body .meta-line', { timeout: 10_000 });
@@ -152,6 +164,21 @@ await r.step('preview card: plays the movie muted; Watch continues it full scree
   await page.click('.pv-body button:has-text("Browse")', { timeout: 5_000 });
   await page.waitForFunction(() => location.hash.startsWith('#/detail/movie/ktm1') && document.querySelector('.detail') && !document.querySelector('.pv-card'), null, { timeout: 8_000 });
   return `card at ${v1.t.toFixed(1)} s → full screen at ${v2.t.toFixed(1)} s on the same <video>`;
+});
+
+await r.step('details page: fits the window, only the episode list scrolls', async () => {
+  await page.goto(base + '/#/detail/series/kts1');
+  await page.waitForSelector('.detail-side', { timeout: 15_000 });
+  await sleep(800);
+  // The episode panel at its tallest (a long season) must still end inside the window, with the page's bottom padding.
+  const m = await page.evaluate(() => {
+    const side = document.querySelector('.detail-side'), detail = document.querySelector('.detail');
+    const bottom = side.getBoundingClientRect().top + window.scrollY + parseFloat(getComputedStyle(side).maxHeight) + parseFloat(getComputedStyle(detail).paddingBottom);
+    return { bottom: Math.round(bottom), h: innerHeight, scroll: document.scrollingElement.scrollHeight - innerHeight };
+  });
+  await shot('01b-series-detail');
+  assert(m.bottom <= m.h && m.scroll <= 1, `the page would scroll: panel ends at ${m.bottom}px of ${m.h}, page overflows by ${m.scroll}px`);
+  return `panel ends at ${m.bottom}px of ${m.h}px, no page scroll`;
 });
 
 await r.step('movie: automatic source', async () => {
@@ -183,15 +210,16 @@ await r.step('movie: Source menu lists every source', async () => {
   return items.map((s) => s.split('\n')[0]).join(' | ');
 });
 
-await r.step('movie: picture mode (Fill) applies to the video', async () => {
+await r.step('movie: Fit / Fill / Stretch buttons in the controls; Z cycles', async () => {
   await page.mouse.move(700, 400); await sleep(300);
-  await page.getByRole('button', { name: 'Speed and picture' }).click();
-  await page.locator('.menu .item', { hasText: 'Fill (crop)' }).click();
-  const fit = await page.evaluate(() => getComputedStyle(document.querySelector('.player video')).objectFit);
-  await page.keyboard.press('z'); await page.keyboard.press('z'); // cycles back to Fit
-  const back = await page.evaluate(() => getComputedStyle(document.querySelector('.player video')).objectFit);
-  assert(fit === 'cover' && back === 'contain', `object-fit ${fit} → ${back}`);
-  return 'Fill → cover, Z Z → contain';
+  const of = () => page.evaluate(() => getComputedStyle(document.querySelector('.player video')).objectFit);
+  await page.locator('.fit-group button', { hasText: 'Fill' }).click(); const fill = await of();
+  await page.locator('.fit-group button', { hasText: 'Stretch' }).click(); const stretch = await of();
+  await shot('05c-stretch');
+  await page.keyboard.press('z'); const back = await of(); // Stretch → Fit
+  const on = await page.locator('.fit-group button.on').innerText();
+  assert(fill === 'cover' && stretch === 'fill' && back === 'contain' && on === 'Fit', `object-fit ${fill} → ${stretch} → ${back}, button on: ${on}`);
+  return 'Fill → cover, Stretch → fill, Z → contain (Fit lit)';
 });
 
 await r.step('movie: progress saved to continue watching', async () => {

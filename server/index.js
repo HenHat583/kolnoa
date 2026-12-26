@@ -202,7 +202,10 @@ async function api(req, res, url) {
     res.writeHead(200, { 'Content-Type': 'application/x-subrip; charset=utf-8', 'Access-Control-Allow-Origin': '*' });
     return res.end(toSrt(cues));
   }
-  if (p === '/api/subtitles/embedded') return json(res, await media.embeddedSubtitles(`${q.get('url')}#${q.get('index')}#${q.get('limit') || ''}`, q.get('url'), q.get('index'), headers, q.get('limit')));
+  if (p === '/api/subtitles/embedded') {
+    const [url, index, limit, start, times] = ['url', 'index', 'limit', 'start', 'times'].map((k) => q.get(k) || '');
+    return json(res, await media.embeddedSubtitles([url, index, limit, start, times].join('#'), url, index, headers, limit, start, times));
+  }
   // An addon's subtitle file lined up with a reference that is in sync (the video's own track, often English): the
   // cues come back retimed when the match is sure, untouched otherwise; sync says what was found.
   if (p === '/api/subtitles/align' && M === 'POST') {

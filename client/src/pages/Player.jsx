@@ -9,6 +9,8 @@ import { Video } from '../lib/nativeVideo.jsx';
 import { setNativeFullscreen } from '../lib/platform.js';
 import { listOf } from './Detail.jsx';
 
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+
 // ---- what the browser can decode natively
 const probeEl = document.createElement('video');
 const can = (t) => !!probeEl.canPlayType(t);
@@ -200,6 +202,7 @@ function PlayerCore({ stream, start, announce, sources, pos, onFail, onStarted, 
   const [time, setTime] = useState(0);
   const [paused, setPaused] = useState(true);
   const [buffering, setBuffering] = useState(true);
+  const [frame, setFrame] = useState(false); // a picture is on screen (false again while a new stream loads)
   const [menu, setMenu] = useState(() => embed?.panel || query.get('panel') || null); // 'episodes' / 'about': the side panel
   const [controls, setControls] = useState(true);
   const [scrub, setScrub] = useState(null);
@@ -220,6 +223,7 @@ function PlayerCore({ stream, start, announce, sources, pos, onFail, onStarted, 
   const [subLang, setSubLang] = useState(null);
   const [cues, setCues] = useState([]);
   const [subState, setSubState] = useState({});
+  const [sync, setSync] = useState(null); // { state: 'syncing' | 'synced' | 'aligned' | 'unsure' | 'none', text }
   const [subDelay, setSubDelay] = useState(0);
   const [subSize, setSubSize] = useState(settings.subtitlesSize || 100);
   const [, setAudioNow] = useState(null); // re-render after an in-place audio switch (plan.audio holds it)
@@ -407,8 +411,9 @@ function PlayerCore({ stream, start, announce, sources, pos, onFail, onStarted, 
   }, [addonSubsDone, probe, nativeTracks.ready, allTracks]);
 
   const selTrack = allTracks.find((t) => t.id === selSub);
+  const origCues = useRef([]);
   useEffect(() => {
-    setCues([]);
+    setCues([]); setSync(null);
     if (NATIVE) videoRef.current?.selectText(selTrack?.native ?? null); // embedded tracks are decoded by the native player
     if (!selTrack || selTrack.native != null) return setSubState({});
     let live = true;
@@ -416,23 +421,41 @@ function PlayerCore({ stream, start, announce, sources, pos, onFail, onStarted, 
     const url = selTrack.embedded != null
       ? '/api/subtitles/embedded?' + qs({ url: src.url, index: selTrack.embedded, h })
       : '/api/subtitles?' + qs({ url: selTrack.url, lang: selTrack.lang });
-    getJson(url, 600000).then((c) => { if (live) { setCues(c); setSubState({}); syncSubs(c, () => live); } }, (e) => live && setSubState({ error: e.message }));
+    getJson(url, 600000).then((c) => { if (live) { origCues.current = c; setCues(c); setSubState({}); if (selTrack.embedded == null) syncSubs(c, () => live); } }, (e) => live && setSubState({ error: e.message }));
     return () => { live = false; };
   }, [selSub]);
   // An addon file is often off by seconds (or timed for another frame rate) while the video's own track is right: line it
-  // up with the first 10 minutes of that track (English first, never the same language or a forced track).
+  // up with that track (English first, never the same language or a forced one). Picture subtitles (PGS) count: only
+  // the times are compared. The track is read in short windows from where the viewer is, sized so a 4K file costs a few
+  // hundred MB at most, until the match is sure.
   const syncSubs = async (orig, alive) => {
-    const ref = selTrack.embedded == null && (L.current.probe?.subs || []).filter((x) => x.text && !x.forced && !sameLang(x.lang, selTrack.lang))
-      .sort((a, b) => sameLang(b.lang, 'eng') - sameLang(a.lang, 'eng'))[0];
-    if (!ref) return;
+    const track = selTrack;
+    for (let i = 0; i < 300 && (L.current.probe === undefined || !(videoRef.current?.readyState >= 3)); i++) await sleep(1000); // after the picture is up
+    if (!alive()) return;
+    const ref = (L.current.probe?.subs || []).filter((x) => !x.forced && !sameLang(x.lang, track.lang))
+      .sort((a, b) => sameLang(b.lang, 'eng') - sameLang(a.lang, 'eng') || b.text - a.text)[0];
+    if (!ref) return setSync({ state: 'none', text: 'Not synced: the video has no subtitles of its own to compare with' });
+    setSync({ state: 'syncing', text: `Syncing to the video's ${langName(ref.lang) || 'own'} subtitles…` });
+    const bytesPerSec = (L.current.probe.bitrate || 8e6) / 8;
+    const win = Math.round(Math.min(600, Math.max(90, 150e6 / bytesPerSec)));
+    const end = L.current.probe.duration || Infinity;
+    let from = Math.max(0, absTime() - 20), refCues = [], r = null;
     try {
-      const refCues = await getJson('/api/subtitles/embedded?' + qs({ url: src.url, index: ref.index, h, limit: 600 }), 180000);
-      const r = await fetch('/api/subtitles/align', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ url: selTrack.url, lang: selTrack.lang, ref: refCues }) }).then((x) => x.json());
-      if (!alive() || !r.sync?.applied) return;
-      setCues(r.cues);
-      const o = r.sync.offset;
-      setToast({ text: `Subtitles synced to the video (${o > 0 ? '+' : ''}${o.toFixed(1)} s${r.sync.scale !== 1 ? ', frame rate' : ''})`, action: 'Undo', onAction: () => setCues(orig) });
-    } catch (e) { console.warn('subtitle sync', e); }
+      for (let n = 0; n < 4 && from < end; n++, from += win) {
+        refCues = refCues.concat(await getJson('/api/subtitles/embedded?' + qs({ url: src.url, index: ref.index, h, start: from.toFixed(1), limit: win, ...(ref.text ? {} : { times: 1 }) }), 240000));
+        if (!alive()) return;
+        if (refCues.length < 10) continue; // a quiet stretch: read on
+        r = await fetch('/api/subtitles/align', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ url: track.url, lang: track.lang, ref: refCues }) }).then((x) => x.json());
+        if (!alive()) return;
+        if (r.sync?.confident) break;
+      }
+    } catch (e) { console.warn('subtitle sync', e); if (alive()) setSync({ state: 'unsure', text: `Not synced: couldn't read the video's subtitles (${e.message})` }); return; }
+    if (!r?.sync?.confident) return setSync({ state: 'unsure', text: 'Not synced: no sure match with the video\'s subtitles — use Delay if needed' });
+    if (!r.sync.applied) return setSync({ state: 'aligned', text: 'Already in sync with the video' });
+    setCues(r.cues);
+    const o = r.sync.offset, what = `${o > 0 ? '+' : ''}${o.toFixed(1)} s${r.sync.scale !== 1 ? ', frame rate' : ''}`;
+    setSync({ state: 'synced', text: `Synced to the video (${what})` });
+    setToast({ text: `Subtitles synced to the video (${what})`, action: 'Undo', onAction: () => { setCues(orig); setSync({ state: 'off', text: 'Sync undone' }); } });
   };
 
   useEffect(() => { if (preview) return; setNativeFullscreen(true); return () => setNativeFullscreen(false); }, [preview]);
@@ -544,8 +567,9 @@ function PlayerCore({ stream, start, announce, sources, pos, onFail, onStarted, 
         onPlay={() => { setPaused(false); bump(); }}
         onPause={() => { setPaused(true); saveNow(); setControls(true); }}
         onWaiting={() => setBuffering(true)}
+        onLoadStart={() => setFrame(false)}
         onLoadedMetadata={() => { const p = L.current.plan; if (p?.mode === 'direct' && p.audio != null) pickAudio(p.audio); }}
-        onPlaying={(e) => { setBuffering(false); onStarted(); e.currentTarget.removeAttribute?.('poster'); if (L.current.hold) { held.current = true; e.currentTarget.pause(); } }}
+        onPlaying={(e) => { setBuffering(false); setFrame(true); onStarted(); e.currentTarget.removeAttribute?.('poster'); if (L.current.hold) { held.current = true; e.currentTarget.pause(); } }}
         onCanPlay={() => setBuffering(false)}
         onError={onError}
         onEnded={() => { saveNow(); if (L.current.next && settings.autoplayNext) playNext(); }}
@@ -557,20 +581,21 @@ function PlayerCore({ stream, start, announce, sources, pos, onFail, onStarted, 
       </svg>
       <SubtitleOverlay cues={selTrack?.native != null ? nativeCue.map((text) => ({ start: -1, end: Infinity, text })) : cues} getTime={absTime} delay={subDelay} settings={settings} size={subSize} raised={controls || paused} />
 
-      {/* Until the first frame: the title's own art, a calm progress line and what is happening, not a bare spinner. */}
-      {!sources.started && !sources.exhausted ? (
+      {/* Until there's a picture (first start, a resume, a new stream after a seek): the title's own art, a calm progress
+          line and what is happening, not a black screen with a spinner. A stall with a picture keeps it, dimmed. */}
+      {(!sources.started || (buffering && !frame)) && !sources.exhausted ? (
         <div className="loading-hero">
           {meta?.background && <div className="lh-bg" style={{ backgroundImage: `url("${meta.background}")` }} />}
           <div className="lh-info">
             {meta?.logo ? <img className="lh-logo" src={meta.logo} alt={meta.name} /> : <h2>{meta?.name || ' '}</h2>}
             {video && <p>{episodeLabel(video)} · {video.title || video.name}</p>}
             <div className="lh-bar"><i /></div>
-            <small>{stats?.peers ? `${stats.peers} peers · ${fmtBytes(stats.downloadSpeed)}/s` : plan === null ? 'Finding the fastest source…' : 'Starting…'}</small>
+            <small>{stats?.peers ? `${stats.peers} peers · ${fmtBytes(stats.downloadSpeed)}/s` : !sources.started ? (plan === null ? 'Finding the fastest source…' : 'Starting…') : time > 5 ? `Resuming at ${fmtTime(time)}…` : 'Loading…'}</small>
           </div>
         </div>
       ) : (buffering || plan === null) && !sources.exhausted && (
-        <div className="player-center">
-          <Spinner label={plan === null ? 'Preparing stream…' : 'Buffering…'} />
+        <div className="player-center stall">
+          <div className="ring" />
           {stats && <div className="torrent-stats">{stats.peers} peers · {fmtBytes(stats.downloadSpeed)}/s · {fmtBytes(stats.downloaded)}</div>}
         </div>
       )}
@@ -589,7 +614,10 @@ function PlayerCore({ stream, start, announce, sources, pos, onFail, onStarted, 
 
       <div className="player-top">
         <button className="icon-btn" onClick={back} aria-label="Back"><Icon name="back" /></button>
-        <div className="player-title">{title}</div>
+        <div className="player-title">
+          <b>{meta?.name || ''}</b>
+          {video && <small>{episodeLabel(video)} · {video.title || video.name}</small>}
+        </div>
       </div>
 
       {nearEnd && (
@@ -624,8 +652,8 @@ function PlayerCore({ stream, start, announce, sources, pos, onFail, onStarted, 
         </div>
         <div className="buttons">
           <button className="icon-btn" onClick={togglePlay} aria-label={paused ? 'Play' : 'Pause'}><Icon name={paused ? 'play' : 'pause'} /></button>
-          <button className="icon-btn" onClick={() => seek(absTime() - (settings.seekStep || 10))} aria-label="Back 10 seconds"><Icon name="rewind" size={18} /></button>
-          <button className="icon-btn" onClick={() => seek(absTime() + (settings.seekStep || 10))} aria-label="Forward 10 seconds"><Icon name="ffwd" size={18} /></button>
+          <button className="icon-btn" onClick={() => seek(absTime() - (settings.seekStep || 10))} aria-label={`Back ${settings.seekStep || 10} seconds`}><Icon name="back10" /></button>
+          <button className="icon-btn" onClick={() => seek(absTime() + (settings.seekStep || 10))} aria-label={`Forward ${settings.seekStep || 10} seconds`}><Icon name="fwd10" /></button>
           {next && <button className="icon-btn" onClick={playNext} aria-label="Next episode"><Icon name="next" /></button>}
           {videos.length > 1 && <button className={'icon-btn' + (menu === 'episodes' ? ' on' : '')} onClick={() => setMenu(menu === 'episodes' ? null : 'episodes')} aria-label="Episodes"><Icon name="list" /></button>}
           <div className="volume">
@@ -635,12 +663,18 @@ function PlayerCore({ stream, start, announce, sources, pos, onFail, onStarted, 
           <div className="spacer" />
           {subState.loading && <span className="muted small">{selTrack?.embedded != null ? 'Extracting subtitles…' : 'Loading subtitles…'}</span>}
           {subState.error && <span className="error small">Subtitles: {subState.error}</span>}
+          {sync?.state === 'syncing' && <span className="muted small sync-pill"><i className="spin" />Syncing subtitles…</span>}
+          <div className="fit-group" role="group" aria-label="Picture">
+            {FITS.map(([k, label, tip]) => (
+              <button key={k} className={fit === k ? 'on' : ''} onClick={() => setFit(k)} title={`${tip} (Z)`} aria-pressed={fit === k}><Icon name={k} size={20} /><span>{label}</span></button>
+            ))}
+          </div>
           <button className={'source-btn' + (menu === 'source' ? ' on' : '')} onClick={() => setMenu(menu === 'source' ? null : 'source')} aria-label="Source">
             Source <small>{sources.idx + 1}/{sources.list.length}</small>
           </button>
           <button className={'icon-btn' + (menu === 'subs' ? ' on' : '')} onClick={() => setMenu(menu === 'subs' ? null : 'subs')} aria-label="Subtitles"><Icon name="subtitles" /></button>
           {(NATIVE ? nativeTracks.audio.length : probe?.audio.length) > 1 && <button className={'icon-btn' + (menu === 'audio' ? ' on' : '')} onClick={() => setMenu(menu === 'audio' ? null : 'audio')} aria-label="Audio track"><Icon name="audio" /></button>}
-          <button className={'icon-btn' + (menu === 'speed' ? ' on' : '')} onClick={() => setMenu(menu === 'speed' ? null : 'speed')} aria-label="Speed and picture"><Icon name="speed" /></button>
+          <button className={'icon-btn' + (menu === 'speed' ? ' on' : '')} onClick={() => setMenu(menu === 'speed' ? null : 'speed')} aria-label="Speed and picture"><Icon name="speed" />{rate !== 1 && <i className="badge-num">{rate}×</i>}</button>
           <button className={'icon-btn' + (menu === 'info' ? ' on' : '')} onClick={() => setMenu(menu === 'info' ? null : 'info')} aria-label="Stream info"><Icon name="info" /></button>
           {!NATIVE && document.pictureInPictureEnabled && <button className="icon-btn" onClick={() => videoRef.current.requestPictureInPicture().catch(() => {})} aria-label="Picture in picture"><Icon name="copy" /></button>}
           {!NATIVE && <button className="icon-btn" onClick={toggleFs} aria-label={fullscreen ? 'Exit fullscreen' : 'Fullscreen'}><Icon name="fullscreen" /></button>}
@@ -669,6 +703,14 @@ function PlayerCore({ stream, start, announce, sources, pos, onFail, onStarted, 
               <div className="stepper"><button onClick={() => setSubSize(subSize - 10)}>−</button><span>{subSize}%</span><button onClick={() => setSubSize(subSize + 10)}>+</button></div>
               <button className="link-btn" onClick={() => saveSettings({ subtitlesSize: subSize })}>Save size as default</button>
             </div>
+            {selTrack && selTrack.embedded == null && selTrack.native == null && (
+              <div className={'sync-note ' + (sync?.state || '')}>
+                <span>{sync?.text || 'Lined up with the video automatically when it has subtitles of its own'}</span>
+                {['unsure', 'off', 'synced', 'aligned'].includes(sync?.state) && (
+                  <button className="link-btn" onClick={() => { const id = selSub; setCues(origCues.current); syncSubs(origCues.current, () => L.current.selSub === id); }}>Sync again from here</button>
+                )}
+              </div>
+            )}
           </div>
         )}
         {menu === 'audio' && (
@@ -694,7 +736,7 @@ function PlayerCore({ stream, start, announce, sources, pos, onFail, onStarted, 
             <h4>Speed</h4>
             {[0.5, 0.75, 1, 1.25, 1.5, 2].map((r) => <button key={r} className={'item' + (rate === r ? ' on' : '')} onClick={() => { setRate(r); videoRef.current.playbackRate = r; setMenu(null); }}>{r}×</button>)}
             <h4>Picture <small className="muted">Z</small></h4>
-            {FITS.map(([k, label]) => <button key={k} className={'item' + (fit === k ? ' on' : '')} onClick={() => { setFit(k); setMenu(null); }}>{label}</button>)}
+            {FITS.map(([k, label, tip]) => <button key={k} className={'item' + (fit === k ? ' on' : '')} title={tip} onClick={() => { setFit(k); setMenu(null); }}><span className="fit-item"><Icon name={k} size={18} />{label}</span></button>)}
           </div>
         )}
         {menu === 'source' && (

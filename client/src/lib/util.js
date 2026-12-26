@@ -57,7 +57,7 @@ export const debounce = (fn, ms) => {
 };
 
 // Picture mode, shared by both players and remembered: letterbox, crop to fill the screen, or stretch.
-export const FITS = [['contain', 'Fit'], ['cover', 'Fill (crop)'], ['fill', 'Stretch']];
+export const FITS = [['contain', 'Fit', 'The whole picture; black bars where its shape differs from the screen'], ['cover', 'Fill', 'Fills the screen; the edges are cropped'], ['fill', 'Stretch', 'Fills the screen; the picture is stretched']];
 export function usePictureFit() {
   const [fit, setFit] = useState(() => { try { return localStorage.getItem('kolnoa:fit') || 'contain'; } catch { return 'contain'; } });
   const set = (f) => { setFit(f); try { localStorage.setItem('kolnoa:fit', f); } catch {} };
