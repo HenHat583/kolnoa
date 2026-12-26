@@ -1,7 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { performance } from 'node:perf_hooks';
-import { align, retime } from './subsync.js';
+import { align, alignPiecewise, retime } from './subsync.js';
 
 function random(seed) {
   return () => {
@@ -218,4 +218,55 @@ test('aligns 1500 cues against 1500 reference cues in under one second', () => {
   assert.equal(result.matched, ref.length);
   assert.equal(result.confident, true);
   assert.ok(elapsed < 1000, `${elapsed.toFixed(1)} ms`);
+});
+
+// A broadcast copy with the ad breaks cut at other frames than the release the subtitle file was timed to: the shift grows
+// at every break. Shifts here are what the Fargo HDTV files show against the BluRay English.
+const breaks = (ref, parts) => ref.map((c) => {
+  const o = parts.findLast((p) => c.start >= p.at)?.offset ?? parts[0].offset;
+  return { start: c.start - o, end: c.end - o, text: 'שלום' };
+});
+const PARTS = [{ at: 0, offset: 1.1 }, { at: 1720, offset: 4.55 }, { at: 2130, offset: 5.6 }, { at: 2430, offset: 6.8 }, { at: 3190, offset: 10.4 }, { at: 3540, offset: 13.9 }];
+
+test('piecewise: follows a shift that changes at every ad break', () => {
+  const ref = reference(900);
+  const r = alignPiecewise(ref, breaks(ref, PARTS));
+  assert.equal(r.confident, true);
+  assert.equal(r.segments.length, PARTS.length);
+  r.segments.forEach((g, i) => assert.ok(Math.abs(g.offset - PARTS[i].offset) < 0.1, `${i}: ${g.offset}`));
+  const fixed = retime(breaks(ref, PARTS), r);
+  assert.ok(fixed.filter((c, i) => Math.abs(c.start - ref[i].start) < 0.1).length >= ref.length * 0.97);
+});
+
+test('piecewise: a reference read only around the playhead fixes that stretch', () => {
+  const ref = reference(900);
+  const part = ref.filter((c) => c.start >= 2200 && c.start < 2400);
+  const r = alignPiecewise(part, breaks(ref, PARTS));
+  assert.equal(r.confident, true);
+  const fixed = retime(breaks(ref, PARTS), r);
+  const near = ref.map((c, i) => i).filter((i) => ref[i].start >= 2200 && ref[i].start < 2400);
+  assert.ok(near.every((i) => Math.abs(fixed[i].start - ref[i].start) < 0.1));
+});
+
+test('piecewise: a single shift stays one stretch, and a file already in sync is left alone', () => {
+  const ref = reference(700);
+  const one = alignPiecewise(ref, target(ref, 1, -3.2));
+  assert.equal(one.segments.length, 1);
+  assert.ok(Math.abs(one.offset - 3.2) < 0.05 && one.confident);
+  const same = alignPiecewise(ref, target(ref));
+  assert.ok(same.confident && same.segments.length === 1 && Math.abs(same.offset) < 0.05);
+});
+
+test('piecewise: subtitles of another episode are never synced', () => {
+  for (let seed = 1; seed <= 12; seed++) {
+    const r = alignPiecewise(reference(700, seed), target(reference(650, seed + 100)));
+    assert.equal(r.confident, false, `seed ${seed}: ${JSON.stringify(r.segments)}`);
+  }
+});
+
+test('piecewise: a whole film in well under a second', () => {
+  const ref = reference(1500), cues = breaks(ref, PARTS);
+  const start = performance.now();
+  alignPiecewise(ref, cues);
+  assert.ok(performance.now() - start < 1000);
 });

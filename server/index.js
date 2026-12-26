@@ -12,7 +12,7 @@ import * as live from './live.js';
 import * as dvr from './dvr.js';
 import * as recorder from './recorder.js';
 import { toSrt } from './subs.js';
-import { align, retime } from './subsync.js';
+import { alignPiecewise, retime } from './subsync.js';
 
 const PORT = process.env.PORT != null ? +process.env.PORT : 8787;
 const HOST = process.env.HOST || '0.0.0.0';
@@ -206,13 +206,14 @@ async function api(req, res, url) {
     const [url, index, limit, start, times] = ['url', 'index', 'limit', 'start', 'times'].map((k) => q.get(k) || '');
     return json(res, await media.embeddedSubtitles([url, index, limit, start, times].join('#'), url, index, headers, limit, start, times));
   }
-  // An addon's subtitle file lined up with a reference that is in sync (the video's own track, often English): the
-  // cues come back retimed when the match is sure, untouched otherwise; sync says what was found.
+  // An addon's subtitle file lined up with a reference that is in sync (the video's own track, often English, as much of
+  // it as has been read): the cues come back retimed when the match is sure, untouched otherwise; sync says what was
+  // found, with the shift for each stretch where it changes partway (another cut of the same episode).
   if (p === '/api/subtitles/align' && M === 'POST') {
     const { url, lang, ref } = await body(req);
     const cues = await media.subtitles(url, lang || '');
-    const sync = align(Array.isArray(ref) ? ref : [], cues);
-    const apply = sync.confident && (sync.scale !== 1 || Math.abs(sync.offset) >= 0.3);
+    const sync = alignPiecewise(Array.isArray(ref) ? ref : [], cues);
+    const apply = sync.confident && (sync.scale !== 1 || sync.segments.some((g) => Math.abs(g.offset) >= 0.3));
     return json(res, { cues: apply ? retime(cues, sync) : cues, sync: { ...sync, applied: apply } });
   }
   if (p === '/api/hash') return json(res, await media.videoHash(media.assertHttp(q.get('url')), headers));

@@ -190,6 +190,24 @@ fun Immersive() {
 }
 
 /** Choices that outlive one player: the picture mode applies to every video until changed. */
+/** The timings of a video's own subtitle track seen so far (the reference a subtitle file is synced to), kept per video and
+ *  track so a resume, a re-watch or another subtitle file lines up at once. At most 40 videos. */
+object RefStore {
+    private fun prefs(ctx: android.content.Context) = ctx.getSharedPreferences("subsync-ref", android.content.Context.MODE_PRIVATE)
+    private fun name(key: String) = key.hashCode().toUInt().toString(36)
+    fun load(ctx: android.content.Context, key: String): List<Pair<Double, Double>> = runCatching {
+        prefs(ctx).getString(name(key), null)?.substringAfter('|')?.split(';')?.filter { it.isNotEmpty() }
+            ?.map { val (a, b) = it.split(','); a.toDouble() to b.toDouble() }
+    }.getOrNull() ?: emptyList()
+    fun save(ctx: android.content.Context, key: String, cues: List<Pair<Double, Double>>) {
+        val p = prefs(ctx)
+        val e = p.edit().putString(name(key), "${System.currentTimeMillis()}|" + cues.joinToString(";") { String.format(java.util.Locale.US, "%.2f,%.2f", it.first, it.second) })
+        val others = p.all.keys - name(key)
+        if (others.size >= 40) others.sortedBy { p.getString(it, null)?.substringBefore('|')?.toLongOrNull() ?: 0L }.take(others.size - 39).forEach { e.remove(it) }
+        e.apply()
+    }
+}
+
 object PlayerPrefs {
     var bingeGroup: String? = null // the next episode prefers a stream from the same binge group (same addon / release)
     var resize by mutableIntStateOf(AspectRatioFrameLayout.RESIZE_MODE_FIT)

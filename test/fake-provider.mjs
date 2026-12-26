@@ -65,6 +65,25 @@ if (!fs.existsSync(path.join(DIR, 'multi.mp4')) || !fs.existsSync(path.join(DIR,
 }
 
 const GH_SETUP = Buffer.alloc(2_000_000, 'kolnoa fake installer ');
+// Fargo sync test (ktf1), built on request from the subtitle files test/subsync-real.mjs fetched: a black video as long as
+// the episode carrying a BluRay English file as its own track, and an HDTV Hebrew file from the addon. The HDTV copy cut
+// the ad breaks elsewhere, so the Hebrew drifts further off at each break and the player has to follow.
+function fargo() {
+  const src = path.join(DIR, '..', 'fargo'), out = path.join(DIR, 'fargo.mp4');
+  const he = JSON.parse(fs.readFileSync(path.join(src, 'he-1x01.json'))), en = JSON.parse(fs.readFileSync(path.join(src, 'en-1x01.json')));
+  const h = he.find((x) => /HDTV\.x264-REMARKABLE/.test(x.id)) || he.find((x) => /HDTV/.test(x.id)) || he[0];
+  const e = en.find((x) => x.id === '5980994') || en[0];
+  const ts = (t) => new Date(Math.max(0, t) * 1000).toISOString().slice(11, 23).replace('.', ',');
+  const toSrt = (cues) => cues.map((c, i) => `${i + 1}\n${ts(c.start)} --> ${ts(c.end)}\n${c.text}\n`).join('\n');
+  fs.writeFileSync(path.join(DIR, 'fargo-he.srt'), toSrt(h.cues));
+  fs.writeFileSync(path.join(DIR, 'fargo-en.srt'), toSrt(e.cues));
+  const duration = Math.ceil(Math.max(e.cues.at(-1).end, h.cues.at(-1).end) + 30);
+  if (!fs.existsSync(out)) ff('-f', 'lavfi', '-i', 'color=c=black:s=320x180:r=2', '-f', 'lavfi', '-i', 'anullsrc=r=22050:cl=mono', '-i', path.join(DIR, 'fargo-en.srt'),
+    '-t', String(duration), '-map', '0:v', '-map', '1:a', '-map', '2:s', '-c:v', 'libx264', '-preset', 'ultrafast', '-tune', 'stillimage', '-g', '20',
+    '-c:a', 'aac', '-b:a', '16k', '-c:s', 'mov_text', '-metadata:s:s:0', 'language=eng', '-movflags', '+faststart', out);
+  return { hebrew: h.id, english: e.id, duration };
+}
+
 const movie = (B, id = 'ktm1', name = 'Test Movie') => ({ id, type: 'movie', name, poster: `${B}/poster.png`, background: `${B}/bg.png`, description: 'A two-minute test pattern.', releaseInfo: '2026', runtime: '2 min', genres: ['Test'], cast: ['Kolnoa Tester', 'Test Pattern'] });
 const series = (B) => ({
   id: 'kts1', type: 'series', name: 'Test Series', poster: `${B}/poster.png`, background: `${B}/bg.png`, description: 'Three short test episodes.', releaseInfo: '2026', genres: ['Test'],
@@ -75,7 +94,8 @@ const manifest = (slow) => ({
   resources: ['catalog', 'meta', 'stream', 'subtitles'], types: ['movie', 'series'], idPrefixes: ['kt'],
   catalogs: [{ type: 'movie', id: 'kt-movies', name: 'Test movies' }, { type: 'series', id: 'kt-series', name: 'Test series' }],
 });
-const streams = (B, slow, id) => id === 'ktm3' ? [{ name: 'Test\nMulti', title: 'Multi.Lang.mp4', url: `${B}/multi.mp4`, behaviorHints: { filename: 'Multi.Lang.mp4' } }] : [
+const streams = (B, slow, id) => id === 'ktf1' ? [{ name: 'Test\nFargo', title: 'Fargo.Sync.Test.mp4', url: `${B}/fargo.mp4`, behaviorHints: { filename: 'Fargo.Sync.Test.mp4' } }]
+  : id === 'ktm3' ? [{ name: 'Test\nMulti', title: 'Multi.Lang.mp4', url: `${B}/multi.mp4`, behaviorHints: { filename: 'Multi.Lang.mp4' } }] : [
   ...(slow ? [{ name: 'Test\nHANG', title: 'never answers', url: `${B}/hang.mp4` }] : []),
   { name: 'Test\n404', title: 'broken link', url: `${B}/missing.mp4` },
   { name: 'Test\n360p', title: 'Good.Test.360p.mp4\n💾 4 MB', url: `${B}/good.mp4`, behaviorHints: { bingeGroup: 'kolnoa-test-good', filename: 'Good.Test.360p.mp4' } },
@@ -128,8 +148,9 @@ http.createServer((req, res) => {
     const [resource, type, id] = m[2].split('/').map(decodeURIComponent);
     if (resource === 'manifest') return json(res, manifest(slow));
     if (resource === 'catalog') return json(res, { metas: type === 'movie' ? [movie(B), movie(B, 'ktm2', 'Subtitle check'), movie(B, 'ktm3', 'Languages')] : [series(B)] });
-    if (resource === 'meta') return json(res, { meta: id === 'ktm1' ? movie(B) : id === 'ktm2' ? movie(B, 'ktm2', 'Subtitle check') : id === 'ktm3' ? movie(B, 'ktm3', 'Languages') : id === 'kts1' ? series(B) : null });
+    if (resource === 'meta') return json(res, { meta: id === 'ktm1' ? movie(B) : id === 'ktm2' ? movie(B, 'ktm2', 'Subtitle check') : id === 'ktm3' ? movie(B, 'ktm3', 'Languages') : id === 'ktf1' ? movie(B, 'ktf1', 'Fargo sync test') : id === 'kts1' ? series(B) : null });
     if (resource === 'stream') return json(res, { streams: streams(B, slow, id) });
+    if (resource === 'subtitles' && id === 'ktf1') return json(res, { subtitles: [{ id: 'kt-fargo-he', url: `${B}/subs/fargo-he.srt`, lang: 'heb' }] });
     if (resource === 'subtitles' && id === 'ktm3') return json(res, { subtitles: [{ id: 'kt-en', url: `${B}/subs/en.srt`, lang: 'eng' }, { id: 'kt-he', url: `${B}/subs/he.srt?late=2`, lang: 'Hebrew' }] }); // 2 s late: the player syncs it to the embedded English
     if (resource === 'subtitles') return json(res, { subtitles: [{ id: 'kt-he', url: `${B}/subs/${id === 'ktm2' ? 'he-rtl' : 'he'}.srt`, lang: 'heb' }] });
     res.statusCode = 404; res.end();
@@ -153,6 +174,13 @@ http.createServer((req, res) => {
     res.end(GH_SETUP);
   } else if (u.pathname === '/gh/SHA256SUMS.txt') {
     res.end(`${createHash('sha256').update(GH_SETUP).digest('hex')} *Kolnoa-Setup-99.0.0.exe\n`);
+  } else if (u.pathname === '/fargo/build') {
+    json(res, fargo());
+  } else if (u.pathname === '/fargo.mp4') {
+    sendFile(req, res, path.join(DIR, 'fargo.mp4'), 'video/mp4');
+  } else if (u.pathname === '/subs/fargo-he.srt') {
+    res.setHeader('Content-Type', 'application/x-subrip');
+    res.end(fs.readFileSync(path.join(DIR, 'fargo-he.srt')));
   } else if (u.pathname === '/multi.mp4') {
     sendFile(req, res, path.join(DIR, 'multi.mp4'), 'video/mp4');
   } else if (u.pathname === '/hang.mp4') {

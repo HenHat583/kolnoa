@@ -4,7 +4,9 @@
 import { chromium, _electron } from 'playwright-core';
 import fs from 'node:fs';
 import path from 'node:path';
-import { ROOT, RUN, args, arg, sleep, waitFor, provider, providerLog, engine, seed, addSecond, savedFor, api, testerId, report, assert, REAL_ADDONS, REAL_FILM, realAddons } from './lib.mjs';
+import { ROOT, RUN, args, arg, sleep, waitFor, provider, providerLog, engine, seed, addSecond, savedFor, api, testerId, report, assert, REAL_ADDONS, REAL_FILM, realAddons, PROVIDER } from './lib.mjs';
+import { execFileSync } from 'node:child_process';
+import { alignPiecewise, retime } from '../server/subsync.js';
 import { cueAt } from './cues.mjs';
 
 const CHROME = 'C:/Program Files/Google/Chrome/Application/chrome.exe';
@@ -307,6 +309,65 @@ await r.step('languages: switching audio keeps playing in place', async () => {
   const on = await page.evaluate(() => { const a = document.querySelector('.player video').audioTracks; return a ? [...a].map((t) => t.enabled) : null; });
   assert(on?.[1] && !on[0], `audio tracks enabled: ${JSON.stringify(on)}`);
   return inPlace(x, 'audio switch');
+});
+
+// Fargo 1x01 with real subtitle files: the video's own track is a BluRay English file, the addon's Hebrew file was timed to
+// the HDTV broadcast, whose ad breaks were cut elsewhere, so the Hebrew is off by a different amount after each break.
+// What should show at any moment is the Hebrew line the full English says belongs there (lined up offline, all at once).
+await r.step('subtitle sync, Fargo 1x01: the HDTV Hebrew file follows the BluRay English through the ad breaks, from a resume and after a seek', async () => {
+  try { execFileSync(process.execPath, [path.join(ROOT, 'test', 'subsync-real.mjs'), '--fetch'], { stdio: 'pipe', timeout: 300_000 }); }
+  catch (e) { throw new Error(`could not fetch the Fargo subtitle files: ${String(e.stderr || e.message).slice(0, 200)}`); }
+  const built = await (await fetch(`${PROVIDER}/fargo/build`)).json();
+  const parse = (srt) => srt.replace(/\r/g, '').split(/\n\n+/).map((b) => b.split('\n')).filter((l) => l.length >= 3).map((l) => {
+    const [a, z] = l[1].split(' --> ').map((x) => { const [h, m, rest] = x.split(':'); return +h * 3600 + +m * 60 + +rest.replace(',', '.'); });
+    return { start: a, end: z, text: l.slice(2).join('\n') };
+  });
+  const he = parse(fs.readFileSync(path.join(ROOT, 'test', '.cache', 'fake', 'fargo-he.srt'), 'utf8'));
+  const en = parse(fs.readFileSync(path.join(ROOT, 'test', '.cache', 'fake', 'fargo-en.srt'), 'utf8'));
+  const full = alignPiecewise(en, he), truth = retime(he, full);
+  assert(full.confident && full.segments.length >= 3, `offline: ${JSON.stringify(full.segments)}`);
+  const strip = (x) => x.replace(/<[^>]+>/g, '').replace(/\s+/g, ' ').trim();
+  // On screen at t: the lines the full answer has there (an exact moment can sit between two lines; skip those).
+  const shownRight = async (n) => {
+    let ok = 0, seen = 0;
+    for (let i = 0; i < 60 && seen < n; i++) {
+      const { t, txt } = await page.evaluate(() => ({ t: document.querySelector('.player video').currentTime, txt: document.querySelector('.subtitles')?.innerText || '' }));
+      const want = truth.filter((c) => t >= c.start + 0.25 && t <= c.end - 0.25);
+      if (want.length === 1 && strip(txt)) { seen++; if (strip(txt).includes(strip(want[0].text).slice(0, 12))) ok++; }
+      await sleep(700);
+    }
+    return { ok, seen };
+  };
+  // 1. Resume at 25:00: synced during the start, before or just after the picture.
+  await page.evaluate(() => { window.kolnoaSync = null; });
+  await page.goto(base + '/#/player?type=movie&id=ktf1&t=1500');
+  assert(await advancing('.player video', 60_000), 'the Fargo test video did not play');
+  const first = await waitFor(() => page.evaluate(() => window.kolnoaSync?.segments?.length && window.kolnoaSync), 60_000, 500);
+  assert(first, 'never synced');
+  await page.locator('.player video').evaluate((v) => v.play());
+  const a = await shownRight(8);
+  await shot('05d-fargo-resume');
+  assert(a.seen >= 5 && a.ok >= a.seen - 1, `after the resume ${a.ok}/${a.seen} lines on screen were the right ones`);
+  // 2. Seek to 52:30: the shift changes at the break near 53:20; the stretch after it must be right too.
+  const brk = full.segments.map((g) => full.scale * g.from + g.offset).filter((x) => x > 3000 && x < 3400)[0];
+  await page.locator('.player video').evaluate((v) => { v.currentTime = 3150; v.play(); });
+  const covered = await waitFor(() => page.evaluate((b) => window.kolnoaSync?.spans?.some(([a, z]) => a <= b - 60 && z >= b + 120) && window.kolnoaSync, brk), 90_000, 1000);
+  assert(covered, `the stretch round the break at ${(brk / 60).toFixed(1)} min was never read`);
+  const near = covered.segments.map((g) => covered.scale * g.from + g.offset).some((x) => Math.abs(x - brk) < 40);
+  await page.locator('.player video').evaluate((v, b) => { v.currentTime = b + 30; v.play(); }, brk);
+  await sleep(1500);
+  const b2 = await shownRight(8);
+  await shot('05e-fargo-after-break');
+  assert(near, `no change of shift found near the break at ${(brk / 60).toFixed(1)} min: ${JSON.stringify(covered.segments)}`);
+  assert(b2.seen >= 5 && b2.ok >= b2.seen - 1, `after the break ${b2.ok}/${b2.seen} lines on screen were the right ones`);
+  // 3. A re-watch lines up at once: what was read is remembered.
+  await page.evaluate(() => { window.kolnoaSync = null; });
+  await page.goto(base + '/#/player?type=movie&id=ktf1&t=2000');
+  const t0 = Date.now();
+  const again = await waitFor(() => page.evaluate(() => window.kolnoaSync?.segments?.length && window.kolnoaSync), 30_000, 250);
+  const quick = (Date.now() - t0) / 1000;
+  assert(again && quick < 15, `re-watch synced after ${quick.toFixed(1)} s`);
+  return `${built.hebrew.replace('[WIZDOM]', '')} vs English ${built.english}: ${full.segments.length} stretches offline (${full.segments.map((g) => (g.offset > 0 ? '+' : '') + g.offset.toFixed(1)).join(', ')} s); resume ${a.ok}/${a.seen} right, after the ${(brk / 60).toFixed(1)}-min break ${b2.ok}/${b2.seen}; re-watch synced in ${quick.toFixed(1)} s`;
 });
 
 await r.step('series: episode ends → next episode starts', async () => {

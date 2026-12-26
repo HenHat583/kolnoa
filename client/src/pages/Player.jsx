@@ -7,6 +7,7 @@ import { unb64, fmtTime, fmtBytes, langName, sameLang, episodeLabel, releasedOf,
 import { ENGINE, engineUrl, NATIVE } from '../lib/engine.js';
 import { Video } from '../lib/nativeVideo.jsx';
 import { setNativeFullscreen } from '../lib/platform.js';
+import { refKey, refLoad, refSave, refAdd, nextRead } from '../lib/refsync.js';
 import { listOf } from './Detail.jsx';
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
@@ -56,6 +57,7 @@ export function sourceOf(stream) {
 }
 
 const qs = (o) => new URLSearchParams(Object.entries(o).filter(([, v]) => v != null && v !== '')).toString();
+
 const getJson = async (url, ms = 30000) => {
   const ctrl = new AbortController();
   const t = setTimeout(() => ctrl.abort(), ms);
@@ -421,41 +423,80 @@ function PlayerCore({ stream, start, announce, sources, pos, onFail, onStarted, 
     const url = selTrack.embedded != null
       ? '/api/subtitles/embedded?' + qs({ url: src.url, index: selTrack.embedded, h })
       : '/api/subtitles?' + qs({ url: selTrack.url, lang: selTrack.lang });
-    getJson(url, 600000).then((c) => { if (live) { origCues.current = c; setCues(c); setSubState({}); if (selTrack.embedded == null) syncSubs(c, () => live); } }, (e) => live && setSubState({ error: e.message }));
-    return () => { live = false; };
+    getJson(url, 600000).then((c) => { if (live) { origCues.current = c; setCues(c); setSubState({}); if (selTrack.embedded == null) syncSubs(c); } }, (e) => live && setSubState({ error: e.message }));
+    return () => { live = false; syncRun.current = null; };
   }, [selSub]);
-  // An addon file is often off by seconds (or timed for another frame rate) while the video's own track is right: line it
-  // up with that track (English first, never the same language or a forced one). Picture subtitles (PGS) count: only
-  // the times are compared. The track is read in short windows from where the viewer is, sized so a 4K file costs a few
-  // hundred MB at most, until the match is sure.
-  const syncSubs = async (orig, alive) => {
-    const track = selTrack;
-    for (let i = 0; i < 300 && (L.current.probe === undefined || !(videoRef.current?.readyState >= 3)); i++) await sleep(1000); // after the picture is up
+  // An addon file is often off by seconds, timed for another frame rate, or for another cut of the episode (a broadcast copy
+  // cuts the ad breaks elsewhere, so the shift changes partway), while the video's own track is right: line it up with
+  // that track (English first, never the same language or a forced one; picture subtitles count, only times are used).
+  // It starts with the probe, during the loading screen, from where watching starts, and keeps reading the track ahead
+  // of the playhead for as long as the video plays, so each stretch has its shift before it is watched. What has been
+  // read is kept per video (refStore), so a resume, a re-watch or another subtitle file lines up at once.
+  const syncRun = useRef(null);
+  const syncSubs = async (orig) => {
+    const run = (syncRun.current = {}), track = selTrack, id = selSub;
+    window.kolnoaSync = null; // what was found, for the tests
+    const alive = () => syncRun.current === run && L.current.selSub === id;
+    for (let i = 0; i < 300 && L.current.probe === undefined; i++) await sleep(1000);
     if (!alive()) return;
     const ref = (L.current.probe?.subs || []).filter((x) => !x.forced && !sameLang(x.lang, track.lang))
       .sort((a, b) => sameLang(b.lang, 'eng') - sameLang(a.lang, 'eng') || b.text - a.text)[0];
     if (!ref) return setSync({ state: 'none', text: 'Not synced: the video has no subtitles of its own to compare with' });
-    setSync({ state: 'syncing', text: `Syncing to the video's ${langName(ref.lang) || 'own'} subtitles…` });
+    const key = refKey(stream, src, ref.index), store = refLoad(key);
     const bytesPerSec = (L.current.probe.bitrate || 8e6) / 8;
-    const win = Math.round(Math.min(600, Math.max(90, 150e6 / bytesPerSec)));
+    const win = Math.round(Math.min(600, Math.max(90, 150e6 / bytesPerSec))); // a few hundred MB at most per read
+    const ahead = Math.max(300, 2 * win); // read this far ahead of the playhead
+    // A torrent is read from the engine's own copy (the player needs those pieces anyway); a big file over plain HTTP is
+    // downloaded twice, so there every third window is read and the gaps only where the shift changes inside one.
+    const step = src.torrent || bytesPerSec < 2.5e6 ? win : 3 * win;
     const end = L.current.probe.duration || Infinity;
-    let from = Math.max(0, absTime() - 20), refCues = [], r = null;
-    try {
-      for (let n = 0; n < 4 && from < end; n++, from += win) {
-        refCues = refCues.concat(await getJson('/api/subtitles/embedded?' + qs({ url: src.url, index: ref.index, h, start: from.toFixed(1), limit: win, ...(ref.text ? {} : { times: 1 }) }), 240000));
+    const playhead = () => { const t = absTime(); return t > 1 ? t : start || 0; };
+    let last = null, applied = 0, failures = 0, dirty = store.starts.length >= 10;
+    if (!dirty) setSync({ state: 'syncing', text: `Syncing to the video's ${langName(ref.lang) || 'own'} subtitles…` });
+    while (alive()) {
+      if (dirty) {
+        dirty = false;
+        let r;
+        try { r = await fetch('/api/subtitles/align', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ url: track.url, lang: track.lang, ref: store.starts.map((x) => ({ start: x })) }) }).then((x) => x.json()); }
+        catch (e) { console.warn('subtitle sync', e); }
         if (!alive()) return;
-        if (refCues.length < 10) continue; // a quiet stretch: read on
-        r = await fetch('/api/subtitles/align', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ url: track.url, lang: track.lang, ref: refCues }) }).then((x) => x.json());
-        if (!alive()) return;
-        if (r.sync?.confident) break;
+        if (r?.sync?.confident) {
+          const sig = JSON.stringify([r.sync.scale, r.sync.segments.map((g) => [Math.round(g.from), Math.round(g.offset * 10)])]);
+          if (sig !== last) {
+            last = sig;
+            window.kolnoaSync = { ...r.sync, spans: store.spans };
+            setCues(r.sync.applied ? r.cues : orig);
+            const segs = r.sync.segments, fmtO = (o) => `${o > 0 ? '+' : ''}${o.toFixed(1)} s`;
+            const what = segs.length === 1 ? fmtO(segs[0].offset) : `${segs.length} parts, ${fmtO(segs[0].offset)} … ${fmtO(segs.at(-1).offset)}`;
+            const fr = r.sync.scale !== 1 ? ', frame rate' : '';
+            if (!r.sync.applied) setSync({ state: 'aligned', text: 'Already in sync with the video' });
+            else {
+              setSync({ state: 'synced', text: `Synced to the video (${what}${fr})` });
+              // Said once, and again only when the shift changes ahead of the viewer (not for stretches already watched).
+              const fresh = segs.length > applied ? segs.at(-1) : null, at = fresh && (r.sync.scale * fresh.from + fresh.offset);
+              if (!applied) setToast({ text: `Subtitles synced to the video (${what}${fr})`, action: 'Undo', onAction: () => { syncRun.current = null; setCues(orig); setSync({ state: 'off', text: 'Sync undone' }); } });
+              else if (fresh && at > playhead() - 30) setToast({ text: `Subtitles re-synced from ${fmtTime(at)} (${fmtO(fresh.offset)})` });
+            }
+            applied = r.sync.applied ? r.sync.segments.length : 0;
+          }
+        } else if (!last && store.starts.length >= 60) setSync({ state: 'unsure', text: 'Not synced: no sure match with the video\'s subtitles — use Delay if needed' });
       }
-    } catch (e) { console.warn('subtitle sync', e); if (alive()) setSync({ state: 'unsure', text: `Not synced: couldn't read the video's subtitles (${e.message})` }); return; }
-    if (!r?.sync?.confident) return setSync({ state: 'unsure', text: 'Not synced: no sure match with the video\'s subtitles — use Delay if needed' });
-    if (!r.sync.applied) return setSync({ state: 'aligned', text: 'Already in sync with the video' });
-    setCues(r.cues);
-    const o = r.sync.offset, what = `${o > 0 ? '+' : ''}${o.toFixed(1)} s${r.sync.scale !== 1 ? ', frame rate' : ''}`;
-    setSync({ state: 'synced', text: `Synced to the video (${what})` });
-    setToast({ text: `Subtitles synced to the video (${what})`, action: 'Undo', onAction: () => { setCues(orig); setSync({ state: 'off', text: 'Sync undone' }); } });
+      // The preview card (muted, while browsing) reads only where it plays; reading ahead starts with Watch.
+      const job = nextRead(store.spans, playhead(), { win, ahead: L.current.preview ? 0 : ahead, step, end, boundaries: last ? JSON.parse(last)[1].slice(1).map(([f, o]) => f + o / 10) : [] });
+      if (!job) { await sleep(2000); continue; }
+      try {
+        const got = await getJson('/api/subtitles/embedded?' + qs({ url: src.url, index: ref.index, h, start: job[0].toFixed(1), limit: Math.round(job[1] - job[0]), ...(ref.text ? {} : { times: 1 }) }), 240000);
+        if (!alive()) return;
+        refAdd(store, job, got); refSave(key, store);
+        if (window.kolnoaSync) window.kolnoaSync.spans = store.spans;
+        dirty = store.starts.length >= 10; failures = 0;
+      } catch (e) {
+        console.warn('subtitle sync', e);
+        if (!alive()) return;
+        if (++failures >= 3 && !last) return setSync({ state: 'unsure', text: `Not synced: couldn't read the video's subtitles (${e.message})` });
+        await sleep(Math.min(60000, 5000 * failures));
+      }
+    }
   };
 
   useEffect(() => { if (preview) return; setNativeFullscreen(true); return () => setNativeFullscreen(false); }, [preview]);
@@ -706,8 +747,8 @@ function PlayerCore({ stream, start, announce, sources, pos, onFail, onStarted, 
             {selTrack && selTrack.embedded == null && selTrack.native == null && (
               <div className={'sync-note ' + (sync?.state || '')}>
                 <span>{sync?.text || 'Lined up with the video automatically when it has subtitles of its own'}</span>
-                {['unsure', 'off', 'synced', 'aligned'].includes(sync?.state) && (
-                  <button className="link-btn" onClick={() => { const id = selSub; setCues(origCues.current); syncSubs(origCues.current, () => L.current.selSub === id); }}>Sync again from here</button>
+                {['unsure', 'off'].includes(sync?.state) && (
+                  <button className="link-btn" onClick={() => { setCues(origCues.current); syncSubs(origCues.current); }}>Sync again</button>
                 )}
               </div>
             )}

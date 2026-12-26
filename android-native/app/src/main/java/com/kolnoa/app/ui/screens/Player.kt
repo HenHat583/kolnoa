@@ -200,20 +200,35 @@ fun PlayerScreen(nav: NavHostController, type: String, id: String, videoId: Stri
         cues = runCatching { toCues(Store.subtitleCues(s.url, s.lang)) }.getOrDefault(emptyList())
         if (ref == null && cues.isNotEmpty()) syncNote = "Subtitles not synced: the video has no subtitles of its own to compare with"
         if (ref == null || cues.isEmpty()) return@LaunchedEffect
-        var applied = false
-        for (n in listOf(12, 30, 80)) {
-            while (refCues.size < n) delay(1000)
-            val r = runCatching { Store.alignSubtitles(s.url, s.lang, refCues.distinctBy { (it.first * 10).toLong() }.sortedBy { it.first }) }.getOrNull() ?: continue
+        // The reference keeps coming as the video plays (and what earlier viewing saw of it is remembered per video), so
+        // the match is recomputed all the way through: another cut of the episode changes the shift partway.
+        val orig = cues
+        val fmt = ref.first.getFormat(ref.second)
+        val key = "${stream?.let { it.str("infoHash")?.let { h -> "$h:${it.int("fileIdx") ?: ""}" } ?: it.obj("behaviorHints")?.str("filename") ?: streamKey(it) }}#${fmt.id ?: fmt.language}"
+        refCues.addAll(RefStore.load(ctx, key))
+        var sent = 0; var last: String? = null; var warned = false
+        while (true) {
+            while (refCues.size < maxOf(12, sent + 15)) delay(1000)
+            val list = refCues.distinctBy { (it.first * 10).toLong() }.sortedBy { it.first }
+            sent = refCues.size
+            RefStore.save(ctx, key, list)
+            val r = runCatching { Store.alignSubtitles(s.url, s.lang, list) }.getOrNull() ?: continue
             val sync = r.obj("sync") ?: continue
-            Log.i(PlayerLog.TAG, "subtitle sync $sync")
-            if (sync.bool("confident")) applied = true
-            if (sync.bool("applied")) {
-                cues = toCues(r["cues"] as kotlinx.serialization.json.JsonArray)
-                val o = sync.num("offset") ?: 0.0
-                syncNote = "Subtitles synced to the video (${if (o > 0) "+" else ""}${String.format(java.util.Locale.US, "%.1f", o)} s${if (sync.num("scale") != 1.0) ", frame rate" else ""})"
+            if (!sync.bool("confident")) {
+                if (last == null && !warned && list.size >= 80) { warned = true; syncNote = "Subtitles not synced: no sure match with the video's own subtitles — adjust the delay if needed" }
+                continue
             }
+            val segs = sync.objs("segments")
+            val sig = segs.joinToString { "${(it.num("from") ?: 0.0).toLong()}:${((it.num("offset") ?: 0.0) * 10).toLong()}" } + "x${sync.num("scale")}"
+            if (sig == last) continue
+            val first = last == null
+            last = sig
+            Log.i(PlayerLog.TAG, "subtitle sync $sync")
+            cues = if (sync.bool("applied")) toCues(r["cues"] as kotlinx.serialization.json.JsonArray) else orig
+            fun f(o: Double) = "${if (o > 0) "+" else ""}${String.format(java.util.Locale.US, "%.1f", o)} s"
+            val what = if (segs.size == 1) f(segs[0].num("offset") ?: 0.0) else "${segs.size} parts, ${f(segs.first().num("offset") ?: 0.0)} … ${f(segs.last().num("offset") ?: 0.0)}"
+            if (sync.bool("applied")) syncNote = (if (first) "Subtitles synced to the video" else "Subtitles re-synced") + " ($what${if (sync.num("scale") != 1.0) ", frame rate" else ""})"
         }
-        if (!applied) syncNote = "Subtitles not synced: no sure match with the video's own subtitles — adjust the delay if needed"
     }
     LaunchedEffect(syncNote) { if (syncNote != null) { delay(6000); syncNote = null } }
     DisposableEffect(Unit) {
