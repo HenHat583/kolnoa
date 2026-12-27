@@ -99,20 +99,26 @@ export const savedFor = (first, second) => {
   };
 };
 
-/** --real runs: public addons instead of the fake one. Playback comes only from Public Domain Movies (public-domain
- *  films); details from Cinemeta, Hebrew subtitles from Wizdom / OpenSubtitles. No torrent indexers. */
-export const REAL_ADDONS = [
-  'https://caching.stremio.net/publicdomainmovies.now.sh/manifest.json',
-  'https://v3-cinemeta.strem.io/manifest.json',
-  'https://4b139a4b7f94-wizdom-stremio-v2.baby-beamup.club/manifest.json',
-  'https://opensubtitles-v3.strem.io/manifest.json',
-];
+/** --real runs: Hen's own addons (Torrentio RD, Comet, Cinemeta, Hebrew subtitles…) copied from the desktop app's state —
+ *  read only, his account / library are never touched — into the test engine, and current titles played through them. */
+export const HENS_STATE = path.join(process.env.APPDATA || '', 'kolnoa', 'data', 'state.json');
 export async function realAddons(call) {
-  const list = await Promise.all(REAL_ADDONS.map(async (transportUrl) => ({ transportUrl, manifest: await (await fetch(transportUrl)).json(), flags: {} })));
+  const list = JSON.parse(fs.readFileSync(HENS_STATE, 'utf8')).addons.filter((a) => !/^http:\/\/(127\.0\.0\.1|localhost)/.test(a.transportUrl));
+  assert(list.some((a) => a.manifest?.resources?.some((r) => (r.name || r) === 'stream')), `no stream addon in ${HENS_STATE}`);
   await call('PUT', '/api/addons', list);
+  return list.length;
 }
-/** In the Public Domain Movies row; Wizdom has a Hebrew subtitle for it. */
-export const REAL_FILM = 'Night of the Living Dead';
+/** The test profile half-way through both (Continue watching row): the series resumes mid-episode, like Hen's card. */
+export const REAL_SERIES = { type: 'series', id: 'tt33043892', name: 'Dexter: Resurrection', video: 'tt33043892:2:4', ep: 'S2E4', at: 600 };
+export const REAL_MOVIE = { type: 'movie', id: 'tt12042730', name: 'Project Hail Mary', at: 900 };
+export async function realLibrary(call, pid) {
+  for (const [n, t] of [REAL_MOVIE, REAL_SERIES].entries()) { // the series last: first in the row
+    const m = (await (await fetch(`https://v3-cinemeta.strem.io/meta/${t.type}/${t.id}.json`)).json()).meta;
+    const now = new Date(Date.now() - (1 - n) * 60_000).toISOString();
+    await call('PUT', `/api/p/${pid}/library/${t.id}`, { _id: t.id, type: t.type, name: m.name, poster: m.poster, background: m.background, logo: m.logo, posterShape: 'poster',
+      removed: false, temp: false, _ctime: now, _mtime: now, state: { video_id: t.video || t.id, timeOffset: t.at, duration: 3600, lastWatched: now, watched: [], timesWatched: 0 } });
+  }
+}
 
 /** Id of the seeded test profile (a fresh engine also has a default "Main" profile, so profiles[0] is not it). */
 export const testerId = async (call) => (await call('GET', '/api/state')).profiles.find((p) => p.name === 'Tester').id;

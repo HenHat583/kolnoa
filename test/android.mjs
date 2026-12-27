@@ -7,7 +7,7 @@ import { spawn, execFileSync } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { ROOT, PROVIDER, args, arg, sleep, waitFor, provider, providerLog, seed, addSecond, savedFor, api, testerId, report, assert, REAL_ADDONS, REAL_FILM, realAddons } from './lib.mjs';
+import { ROOT, PROVIDER, args, arg, sleep, waitFor, provider, providerLog, seed, addSecond, savedFor, api, testerId, report, assert, REAL_SERIES, REAL_MOVIE, realAddons, realLibrary } from './lib.mjs';
 
 const TV = !args.has('--phone');
 const FLAVOR = TV ? 'tv' : 'mobile';
@@ -19,7 +19,7 @@ const SERIAL = arg('serial', `emulator-${PORT}`);
 const PKG = TV ? 'com.kolnoa.app.tv' : 'com.kolnoa.app';
 const FWD = TV ? 18787 : 18788;
 const APK = arg('apk', path.join(ROOT, 'android-native', 'app', 'build', 'outputs', 'apk', FLAVOR, 'debug', `app-${FLAVOR}-debug.apk`));
-const REAL = args.has('--real'); // real public addons and a public-domain film instead of the fake world
+const REAL = args.has('--real'); // Hen's real addons and current titles instead of the fake world
 const r = report(`android-${FLAVOR}${REAL ? '-real' : ''}`);
 assert(/^emulator-\d+$/.test(SERIAL), `refusing to wipe app data on ${SERIAL}: this suite only runs on emulators`);
 
@@ -89,16 +89,26 @@ function frame() {
   const hdr = b.length - w * h * 4; // 12 or 16 bytes depending on the Android version
   return { w, h, px: b.subarray(hdr) };
 }
-function changed(a, b) {
+function changed(a, b, [x0, y0, x1, y1] = [0.06, 0.22, 0.38, 0.62]) {
   let diff = 0, n = 0;
-  for (let y = Math.floor(a.h * 0.22); y < a.h * 0.62; y += 7) for (let x = Math.floor(a.w * 0.06); x < a.w * 0.38; x += 7) {
+  for (let y = Math.floor(a.h * y0); y < a.h * y1; y += 7) for (let x = Math.floor(a.w * x0); x < a.w * x1; x += 7) {
     const i = (y * a.w + x) * 4; n++;
     if (Math.abs(a.px[i] - b.px[i]) + Math.abs(a.px[i + 1] - b.px[i + 1]) + Math.abs(a.px[i + 2] - b.px[i + 2]) > 30) diff++;
   }
   return diff / n;
 }
-async function playing(ms = 40_000) {
-  return waitFor(async () => { const a = frame(); await sleep(2500); const c = changed(a, frame()); return c > 0.02 && c; }, ms, 1000);
+async function playing(ms = 40_000, reg) {
+  return waitFor(async () => { const a = frame(); await sleep(2500); const c = changed(a, frame(), reg); return c > 0.02 && c; }, ms, 1000);
+}
+// The player logs to logcat (tag KolnoaPlayer): state=2 is buffering, "discontinuity" a seek / reload.
+const plog = () => sh('logcat -d -s KolnoaPlayer:I').split('\n').filter((l) => l.includes('KolnoaPlayer'));
+// Logcat time "12-03 20:20:08.245" → ms of the day.
+const at = (l) => { const m = / (\d\d):(\d\d):(\d\d)\.(\d{3}) /.exec(l); return m ? ((+m[1] * 60 + +m[2]) * 60 + +m[3]) * 1000 + +m[4] : 0; };
+/** Mean brightness (0-255) of a region (fractions of the screen): an empty black box reads ~0. */
+function brightness(f, [x0, y0, x1, y1]) {
+  let sum = 0, n = 0;
+  for (let y = Math.floor(f.h * y0); y < f.h * y1; y += 5) for (let x = Math.floor(f.w * x0); x < f.w * x1; x += 5) { const i = (y * f.w + x) * 4; sum += (f.px[i] + f.px[i + 1] + f.px[i + 2]) / 3; n++; }
+  return sum / n;
 }
 
 // ---- emulator + app
@@ -141,42 +151,68 @@ await r.step('engine starts on the device and accepts the test world', async () 
 });
 
 if (REAL) {
-  await r.step('real: public addons in place of the fake one; Home shows their rows', async () => {
-    await realAddons(call);
+  await r.step("real: Hen's addons in place of the fake one; a current series and movie half watched", async () => {
+    const n = await realAddons(call);
+    await realLibrary(call, await testerId(call));
     await launch();
     await waitText(/Tester/, 40_000);
     if (TV) { await focus(/Tester/, 'DPAD_RIGHT', 3); await key('DPAD_CENTER'); } else await tap(/^Tester$/);
-    assert(await waitText(new RegExp(REAL_FILM), 60_000), `Home has no "${REAL_FILM}"`);
+    assert(await waitText(/Continue watching/, 60_000), 'Home has no Continue watching row');
     await sleep(3000); shot('r1-home');
-    return `${REAL_ADDONS.length} addons`;
+    return `${n} addons`;
   });
-  await r.step('real: Night of the Living Dead (1968, public domain) → preview card with Cinemeta details', async () => {
-    const name = new RegExp(REAL_FILM);
-    if (TV) { await focus(name, 'DPAD_RIGHT', 8); await key('DPAD_CENTER'); } else await tap(name);
-    assert(await waitText(/^Watch$|^Resume$/, 30_000), 'no preview card');
-    const cast = await waitText(/Starring/, 20_000);
-    await sleep(8000); shot('r2-card');
-    assert(cast, 'card has no cast line');
-    return label(cast).slice(0, 90);
-  });
-  await r.step('real: Watch → the film plays (torrent through the engine on the device)', async () => {
+  // Hen's card (from search, like a catalog row: Continue watching goes straight to the player): the title plays in the
+  // card's top, muted, over its backdrop until the first frame — never a black box; Resume hands the same player on.
+  const card = async (t) => {
+    if (find(/^Browse$/)) { await key('BACK'); await sleep(1000); } // a card left open by a failed step
+    const name = new RegExp(t.name.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'));
+    if (TV) {
+      await key('DPAD_LEFT', 'DPAD_LEFT'); await focus(/^Search$/, 'DPAD_DOWN'); await key('DPAD_CENTER'); await sleep(1500);
+      await key('DPAD_RIGHT'); await focus(/Search movies/, 'DPAD_UP', 4); await key('DPAD_CENTER'); await sleep(800);
+    } else { await tap(/^Search$/); await tap(/Search movies/); }
+    sh('input keyevent KEYCODE_MOVE_END'); for (let i = 0; i < 40; i++) sh('input keyevent KEYCODE_DEL');
+    sh(`input text ${t.name.replace(/[^A-Za-z ]/g, '').replace(/ /g, '%s')}`);
+    await sleep(1000); await key('BACK'); // the keyboard away
+    // The poster picture (its description is the name), not the search field or the label under it.
+    const hit = await waitFor(async () => (dump() || []).find((n) => name.test(n.desc)), 40_000, 800);
+    assert(hit, `no ${t.name} in the search results`);
+    if (TV) { await key('DPAD_DOWN'); await focus(new RegExp('(?<!\\w )' + name.source), 'DPAD_LEFT', 8); /* results start at the left */ await key('DPAD_CENTER'); } else sh(`input tap ${hit.x} ${hit.y}`); // Down first: the field holds the same words
     const t0 = Date.now();
-    if (TV) await key('DPAD_CENTER'); else await tap(/^Watch$|^Resume$/);
-    const c = await playing(180_000);
-    shot('r3-playing');
-    assert(c, 'never played');
-    return `picture moving ${((Date.now() - t0) / 1000).toFixed(1)} s after Watch`;
-  });
-  await r.step('real: Hebrew subtitles from the subtitle addons, shown automatically', async () => {
-    await sleep(12_000); shot('r4-subtitles'); // drawn by the player: check the picture
-    await showControls(/Subtitles/);
-    if (TV) { await focus(/Subtitles/, 'DPAD_RIGHT', 10); await key('DPAD_CENTER'); } else await tap(/Subtitles/);
-    const he = await waitText(/Hebrew/, 15_000);
-    shot('r5-subtitle-menu');
-    await key('BACK');
-    assert(he, 'no Hebrew subtitles listed');
-    return 'listed: ' + label(he);
-  });
+    const btn = await waitText(/^(Watch|Resume)/, 30_000);
+    assert(btn, 'no preview card');
+    await sleep(1200);
+    const nodes = dump(), f0 = frame();
+    // The media box: the card's top, above the logo / title (16:9 of the card's width).
+    const logo = find(name, nodes) || btn;
+    const top = Math.max(0.02, (logo.b[1] - f0.w * (TV ? 0.32 : 0.5)) / f0.h), bot = (logo.b[1] - 8) / f0.h;
+    const reg = TV ? [0.25, top, 0.75, bot] : [0.12, top, 0.88, bot];
+    const early = brightness(f0, reg);
+    shot(`r2-card-${t.type}-start`);
+    assert(early > 12, `the card's top is black (brightness ${early.toFixed(1)}) while the source loads`);
+    sh('logcat -c');
+    const moving = await playing(150_000, reg);
+    const first = (Date.now() - t0) / 1000;
+    shot(`r2-card-${t.type}-playing`);
+    assert(moving, "the title never played in the card's top");
+    assert(label(btn).includes('Resume') && (!t.ep || label(btn).includes(t.ep)), `button says ${label(btn)}`);
+    if (TV) await key('DPAD_CENTER'); else await tap(/^Resume/);
+    const full = await playing(30_000);
+    await sleep(4000);
+    shot(`r3-full-${t.type}`);
+    const log = plog();
+    const h = log.findIndex((l) => / handoff pos=/.test(l)), a = log.findIndex((l) => / adopted pos=/.test(l));
+    assert(h >= 0 && a > h, `the player was not handed over: ${log.slice(-8).join(' / ')}`);
+    const hp = +/handoff pos=(\d+)/.exec(log[h])[1], ap = +/adopted pos=(\d+)/.exec(log[a])[1];
+    const jumps = log.slice(h).filter((l) => /discontinuity| state=1 /.test(l));
+    assert(!jumps.length, `reloaded or jumped after Resume: ${jumps.join(' / ')}`);
+    assert(ap >= hp && ap - hp <= at(log[a]) - at(log[h]) + 1000, `position jumped: ${hp} → ${ap} ms`);
+    assert(hp >= t.at * 1000 - 5000, `the card did not start at the resume point: ${hp} ms`);
+    assert(full, 'not playing full screen after Resume');
+    await key('BACK'); await sleep(1500);
+    return `backdrop ${early.toFixed(0)}/255 at once; picture moving in the card ${first.toFixed(1)} s after the tap; Resume: same player, ${(hp / 1000).toFixed(1)} → ${(ap / 1000).toFixed(1)} s, no reload/seek`;
+  };
+  await r.step(`real: ${REAL_SERIES.name} ${REAL_SERIES.ep} plays in the card; Resume continues it full screen`, () => card(REAL_SERIES));
+  await r.step(`real: ${REAL_MOVIE.name} plays in the card; Resume continues it full screen`, () => card(REAL_MOVIE));
   await finish();
 }
 
@@ -489,14 +525,10 @@ await r.step('movie: Hebrew punctuation, file typed right to left (Subtitle chec
 });
 
 // ---- Languages (ktm3): embedded English flagged default, addon Hebrew tagged "Hebrew", two audio tracks.
-// The player logs to logcat (tag KolnoaPlayer): state=2 is buffering, "discontinuity" a seek / reload.
-const plog = () => sh('logcat -d -s KolnoaPlayer:I').split('\n').filter((l) => l.includes('KolnoaPlayer'));
 async function pickIn(button, item) {
   if (TV) { await key('DPAD_DOWN'); await focus(new RegExp(button), 'DPAD_RIGHT', 10); await key('DPAD_CENTER'); await sleep(800); await focus(item, 'DPAD_DOWN', 12); await key('DPAD_CENTER'); }
   else { await key('MEDIA_PAUSE'); await showControls(new RegExp(button)); await tap(new RegExp(button)); await sleep(800); await tap(item); await key('MEDIA_PLAY'); } // paused, uiautomator can read the screen
 }
-// Logcat time "12-03 20:20:08.245" → ms of the day.
-const at = (l) => { const m = / (\d\d):(\d\d):(\d\d)\.(\d{3}) /.exec(l); return m ? ((+m[1] * 60 + +m[2]) * 60 + +m[3]) * 1000 + +m[4] : 0; };
 const switched = async (what, since, ok) => {
   const got = await waitFor(async () => plog().slice(since).find(ok), 10_000, 700);
   await sleep(4000);

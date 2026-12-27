@@ -54,6 +54,7 @@ import androidx.compose.ui.graphics.BlendMode
 import androidx.compose.ui.graphics.CompositingStrategy
 import androidx.compose.ui.graphics.TransformOrigin
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.input.key.*
 
 /** Where a tile leads: IPTV channels open the live player, everything else its preview card (from the tile's place). */
 fun openMeta(nav: NavHostController, m: J, from: androidx.compose.ui.geometry.Rect? = null) {
@@ -328,7 +329,12 @@ fun SearchScreen(nav: NavHostController) {
     LazyColumn(Modifier.fillMaxSize(), contentPadding = pad) {
         item {
             Spacer(Modifier.windowInsetsTopHeight(WindowInsets.statusBars))
-            OutlinedTextField(q, { q = it }, Modifier.fillMaxWidth(), placeholder = { Text("Search movies, series, channels…") }, singleLine = true,
+            // A remote's Down / Up leave the field (the text field keeps them otherwise: no way to reach the results on TV).
+            val fm = androidx.compose.ui.platform.LocalFocusManager.current
+            OutlinedTextField(q, { q = it }, Modifier.fillMaxWidth().onPreviewKeyEvent { e ->
+                val dir = when (e.key) { Key.DirectionDown -> androidx.compose.ui.focus.FocusDirection.Down; Key.DirectionUp -> androidx.compose.ui.focus.FocusDirection.Up; else -> null }
+                if (dir != null && e.type == KeyEventType.KeyDown) fm.moveFocus(dir) else false
+            }, placeholder = { Text("Search movies, series, channels…") }, singleLine = true,
                 keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search), keyboardActions = KeyboardActions(onSearch = {}))
             if (busy && results.isEmpty()) Loading()
         }

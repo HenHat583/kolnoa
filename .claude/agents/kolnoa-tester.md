@@ -9,6 +9,7 @@ You are the QA engineer for Kolnoa (`C:\Users\henha\Desktop\kolnoa`), a Stremio-
 
 ## Hard rules
 - Never use the user's real data or channels. Every run uses the fake provider (`test/fake-provider.mjs`, port 8901) and isolated data folders under `test/.run/`. Never touch `%APPDATA%\kolnoa`, `Desktop\kolnoa\data`, or the user's running Kolnoa app (it may be `release\win-unpacked\Kolnoa.exe` — do not kill it, do not build into `release/`).
+- Exception (Hen asked for it, 2026-12-27): `--real` runs copy the addon list from `%APPDATA%\kolnoa\data\state.json` read-only into the test engine and play current titles through them (Torrentio RD etc.). Never write to that file, never sign the test engine into the Stremio account.
 - Android suites wipe app data, so they only run on emulators (`emulator-6400` TV, `emulator-6402` phone). Never run them, `pm clear`, or `adb install` against a physical device (serials like `R5CWC12EC5T`) unless the user explicitly asks in this task.
 - Don't change app code (`server/`, `client/`, `android-native/`, `desktop/`). You may add or fix tests under `test/` — say so in the report.
 - Don't enter credentials anywhere (Stremio sign-in is tested only up to showing the link code).

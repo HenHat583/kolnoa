@@ -474,7 +474,7 @@ input[type=range]::-moz-range-thumb { width: 14px; height: 14px; border-radius: 
 .modal.pv { background: rgba(5, 5, 8, .6); backdrop-filter: blur(12px) saturate(115%); -webkit-backdrop-filter: blur(12px) saturate(115%); animation: fade-in .3s var(--ease-out); overflow: auto; }
 .pv-card { position: relative; width: min(940px, 92vw); margin: 4vh auto; border-radius: 18px; overflow: hidden; background: var(--bg-2);
   box-shadow: 0 50px 140px -30px rgba(0,0,0,.95), 0 0 90px -40px rgba(var(--glow), .9), inset 0 0 0 1px rgba(255,255,255,.06); will-change: transform; }
-.pv-media { position: relative; aspect-ratio: 16 / 9; background: #000; overflow: hidden; }
+.pv-media { position: relative; aspect-ratio: 16 / 9; background: radial-gradient(circle at 50% 45%, rgba(143,124,240,.45), var(--bg-2) 75%); overflow: hidden; } /* no artwork: a lit panel, not a black box */
 .pv-bg { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: cover; animation: pv-drift 24s ease-out both; }
 @keyframes pv-drift { from { transform: scale(1.12); } to { transform: scale(1); } }
 .pv-media .player { position: absolute; inset: 0; background: transparent; }
@@ -482,7 +482,6 @@ input[type=range]::-moz-range-thumb { width: 14px; height: 14px; border-radius: 
 .player.preview video { object-fit: cover !important; }
 .player.preview .player-top, .player.preview .player-bottom, .player.preview .source-status, .player.preview .toast,
 .player.preview .player-center, .player.preview .subtitles, .player.preview .menu, .player.preview .loading-hero, .player.preview .source-status { display: none !important; }
-.pv-trailer { position: absolute; left: 0; width: 100%; top: -12%; height: 124%; border: 0; pointer-events: none; animation: fade-in 1.2s .4s var(--ease-out) both; } /* cropped past YouTube's title bar */
 .pv-fade { position: absolute; inset: auto 0 0; height: 60%; pointer-events: none; background: linear-gradient(to top, var(--bg-2) 2%, rgba(18,18,22,.72) 34%, rgba(18,18,22,0)); }
 .pv-hit { position: absolute; inset: 0; background: none; border: 0; cursor: pointer; }
 .pv-close { position: absolute; top: 14px; right: 14px; background: rgba(0,0,0,.45); backdrop-filter: blur(8px); }
@@ -503,9 +502,9 @@ input[type=range]::-moz-range-thumb { width: 14px; height: 14px; border-radius: 
 @keyframes shimmer { to { background-position: -200% 0; } }
 .modal.pv.full { background: #000; backdrop-filter: none; -webkit-backdrop-filter: none; overflow: hidden; }
 .modal.pv.full .pv-card { width: 100vw; height: 100vh; margin: 0; border-radius: 0; box-shadow: none; }
-.modal.pv.full .pv-media { aspect-ratio: auto; height: 100%; }
+.modal.pv.full .pv-media { aspect-ratio: auto; height: 100%; background: #000; }
 .modal.pv.full .pv-bg { display: none; }
-@media (prefers-reduced-motion: reduce) { .pv-bg, .pv-body, .pv-trailer { animation: none; } }
+@media (prefers-reduced-motion: reduce) { .pv-bg, .pv-body { animation: none; } }
 
 /* ---- Player: loading screen (the title's art instead of a bare spinner) */
 .loading-hero { position: absolute; inset: 0; display: grid; place-items: end start; padding: 0 7vw 12vh; pointer-events: none; animation: fade-in .4s var(--ease-out); }

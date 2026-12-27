@@ -181,12 +181,11 @@ export default function Player() {
   }
   const sources = { list, idx, pick, started, left, exhausted, more: list.length > 1 && untried().length > 0, check };
   return <PlayerCore key={idx} stream={list[idx]} start={startAt.current} announce={idx === 0 && !!given.current} sources={sources} pos={pos} onFail={failed} onStarted={() => setStarted(true)}
-    preview={!!embed?.preview} hold={!!embed?.hold} />;
+    preview={!!embed?.preview} />;
 }
 
-// preview: playing small and muted in the preview card (no controls, keys, progress saving); hold: loaded behind the
-// card's trailer, kept on its first frame until Watch.
-function PlayerCore({ stream, start, announce, sources, pos, onFail, onStarted, preview, hold }) {
+// preview: playing small and muted in the preview card (no controls, keys, progress saving).
+function PlayerCore({ stream, start, announce, sources, pos, onFail, onStarted, preview }) {
   const route = useRoute(), embed = usePlayerRoute();
   const query = embed?.query || route.query;
   const type = query.get('type'), id = query.get('id'), videoId = query.get('video') || id;
@@ -248,7 +247,7 @@ function PlayerCore({ stream, start, announce, sources, pos, onFail, onStarted, 
 
   // Latest values for timers / listeners.
   const L = useRef({});
-  L.current = { meta, plan, offset, probe, next, settings, selSub, preview, hold };
+  L.current = { meta, plan, offset, probe, next, settings, selSub, preview };
   const absTime = () => (videoRef.current ? (L.current.plan?.mode === 'transcode' ? L.current.offset : 0) + videoRef.current.currentTime : 0);
   const duration = probe?.duration || (plan?.mode === 'direct' && isFinite(videoRef.current?.duration) ? videoRef.current.duration : 0);
   const finished = useRef(false);
@@ -549,9 +548,6 @@ function PlayerCore({ stream, start, announce, sources, pos, onFail, onStarted, 
   const setVol = (v) => { v = Math.max(0, Math.min(1, v)); setVolume(v); setMuted(false); localStorage.setItem('kolnoa:volume', v); };
   useEffect(() => { if (videoRef.current) { videoRef.current.volume = volume; videoRef.current.muted = muted || preview; } }, [volume, muted, preview]);
   useEffect(() => { if (embed?.panel) { setMenu(embed.panel); setControls(true); } }, [embed?.panel]); // the card's media was clicked
-  // Out of the card's hold (Watch pressed): play on from the first frame.
-  const held = useRef(false);
-  useEffect(() => { if (!hold && held.current) { held.current = false; videoRef.current?.play().catch(() => {}); } }, [hold]);
 
   const keyRef = useRef();
   keyRef.current = (e) => {
@@ -591,7 +587,7 @@ function PlayerCore({ stream, start, announce, sources, pos, onFail, onStarted, 
   if (src.yt) {
     return (
       <div className={'player' + (preview ? ' preview' : '')}>
-        {!hold && <iframe className="yt" title="YouTube" src={`https://www.youtube-nocookie.com/embed/${src.yt}?autoplay=1${preview ? '&mute=1&controls=0' : ''}`} allow="autoplay; fullscreen; picture-in-picture" allowFullScreen />}
+        <iframe className="yt" title="YouTube" src={`https://www.youtube-nocookie.com/embed/${src.yt}?autoplay=1${preview ? '&mute=1&controls=0' : ''}`} allow="autoplay; fullscreen; picture-in-picture" allowFullScreen />
         <button className="icon-btn player-back floating" onClick={back} aria-label="Back"><Icon name="back" /></button>
       </div>
     );
@@ -624,7 +620,7 @@ function PlayerCore({ stream, start, announce, sources, pos, onFail, onStarted, 
         onWaiting={() => setBuffering(true)}
         onLoadStart={(e) => setFrame(!!e.currentTarget.getAttribute('poster'))}
         onLoadedMetadata={() => { const p = L.current.plan; if (p?.mode === 'direct' && p.audio != null) pickAudio(p.audio); }}
-        onPlaying={(e) => { setBuffering(false); setFrame(true); onStarted(); e.currentTarget.removeAttribute?.('poster'); if (L.current.hold) { held.current = true; e.currentTarget.pause(); } }}
+        onPlaying={(e) => { setBuffering(false); setFrame(true); onStarted(); e.currentTarget.removeAttribute?.('poster'); }}
         onCanPlay={() => setBuffering(false)}
         onError={onError}
         onEnded={() => { saveNow(); if (L.current.next && settings.autoplayNext) playNext(); }}

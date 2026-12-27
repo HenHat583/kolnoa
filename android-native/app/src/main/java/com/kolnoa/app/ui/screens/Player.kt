@@ -298,6 +298,7 @@ fun PlayerScreen(nav: NavHostController, type: String, id: String, videoId: Stri
         if (stream == null) return@LaunchedEffect
         if (adopted != null && loadedKey == null && streamKey(stream) == adopted.streamKey) {
             loadedKey = adopted.streamKey
+            Log.i(PlayerLog.TAG, "adopted pos=${player.currentPosition} state=${player.playbackState}")
             player.volume = 1f; player.playWhenReady = true
             started = player.isPlaying // still loading: the 10 s race and warm-ups keep running until it plays
             return@LaunchedEffect

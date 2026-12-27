@@ -1,8 +1,9 @@
 package com.kolnoa.app.ui
 
-import android.annotation.SuppressLint
-import android.view.View
-import android.webkit.WebView
+import android.util.Log
+import android.view.Gravity
+import android.view.TextureView
+import android.widget.FrameLayout
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.CubicBezierEasing
 import androidx.compose.animation.core.tween
@@ -37,6 +38,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
+import androidx.media3.common.VideoSize
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import androidx.media3.common.PlaybackException
@@ -53,9 +55,10 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 
 /**
- * The preview card a poster opens: it grows out of the poster like an app folder; on top the trailer plays (muted), or
- * the title itself when there is none, fading into the synopsis, genres and cast below. Watch hands the card's player,
- * already playing (or held on its first frame behind the trailer), to the full-screen player: nothing loads again.
+ * The preview card a poster opens: it grows out of the poster like an app folder; on top the title itself plays (muted,
+ * from the resume point), over its backdrop until the first frame, fading into the synopsis, genres and cast below.
+ * Watch hands the card's player, already playing, to the full-screen player: nothing loads again. (No YouTube trailer
+ * here: in a WebView it often never plays and its black page covered the backdrop.)
  */
 object Preview {
     data class Req(val meta: J, val from: Rect?)
@@ -103,7 +106,6 @@ fun videoOf(meta: J, item: J?): String? {
     return (videos.firstOrNull { it.str("id") == state?.str("video_id") && it.str("id") !in watched }
         ?: videos.firstOrNull { (it.int("season") ?: 0) != 0 && it.str("id") !in watched && released(it) } ?: videos.firstOrNull())?.str("id")
 }
-private fun trailerOf(m: J) = m.objs("trailerStreams").firstOrNull()?.str("ytId") ?: m.objs("trailers").firstOrNull()?.str("source")
 private val EASE = CubicBezierEasing(0.2f, 0.9f, 0.25f, 1f)
 
 @Composable
@@ -112,8 +114,8 @@ fun PreviewCard(nav: NavHostController) {
     key(req) { Card(nav, req) }
 }
 
-@SuppressLint("SetJavaScriptEnabled")
 @androidx.annotation.OptIn(UnstableApi::class)
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun Card(nav: NavHostController, req: Preview.Req) {
     val ctx = LocalContext.current
@@ -129,12 +131,10 @@ private fun Card(nav: NavHostController, req: Preview.Req) {
     val item = st.library[id]
     val videoId = remember(meta) { videoOf(meta, item) }
     val video = sortVideos(meta.objs("videos")).firstOrNull { it.str("id") == videoId }.takeIf { seriesOf(meta) }
-    val yt = trailerOf(meta)
-    var trailerOk by remember { mutableStateOf(true) }
     val state = item?.obj("state")
     val resume = if (state?.str("video_id") == videoId) state?.num("timeOffset") ?: 0.0 else 0.0
 
-    // ---- the title itself: muted, playing (or held behind the trailer), from the resume point.
+    // ---- the title itself: muted, playing, from the resume point.
     val player = remember { Players.create(ctx).apply { volume = 0f } }
     var handed by remember { mutableStateOf(false) }
     DisposableEffect(Unit) { onDispose { if (!handed) player.release() } }
@@ -159,15 +159,21 @@ private fun Card(nav: NavHostController, req: Preview.Req) {
     }
     LaunchedEffect(streams, at) {
         val s = streams.getOrNull(at) ?: return@LaunchedEffect
+        showing = false // the backdrop again until this source's first frame
         val (url, headers) = streamUrl(s)
         player.setMediaSource(Players.source(ctx, url, headers), (resume * 1000).toLong())
         player.prepare()
-        player.playWhenReady = yt == null || !trailerOk
+        player.playWhenReady = true
+        // Like the full player: a source gets 10 s to show a picture (a 4K remux the device can't decode may hang without
+        // an error), then the next one; the backdrop stays meanwhile.
+        delay(10_000)
+        if (!showing && !handed && at < streams.lastIndex) at++
     }
-    LaunchedEffect(trailerOk) { if (!trailerOk) player.playWhenReady = true }
     DisposableEffect(Unit) {
         val l = object : Player.Listener {
             override fun onPlayerError(error: PlaybackException) { if (!handed) at++ }
+            // A preview never ends: one that does is a short placeholder clip (debrid "not cached" videos), not the title.
+            override fun onPlaybackStateChanged(state: Int) { if (state == Player.STATE_ENDED && !handed) at++ }
             override fun onRenderedFirstFrame() { showing = true }
         }
         player.addListener(l)
@@ -188,6 +194,7 @@ private fun Card(nav: NavHostController, req: Preview.Req) {
             s != null -> {
                 full = true
                 handed = true
+                Log.i(PlayerLog.TAG, "handoff pos=${player.currentPosition} state=${player.playbackState} playing=${player.isPlaying}")
                 Handoff.give(Handoff.Given(player, "$type/$id/$videoId", streamKey(s)))
                 nav.navigate(Routes.player(type, id, videoId, stream = b64(s), panel = p))
             }
@@ -229,24 +236,13 @@ private fun Card(nav: NavHostController, req: Preview.Req) {
                     .clip(RoundedCornerShape(18.dp)).background(K.surface)
                     .clickable(remember { MutableInteractionSource() }, null) {}, // taps on the card don't close it
             ) {
-                Box(Modifier.fillMaxWidth().aspectRatio(16f / 9f).background(Color.Black).clickable(remember { MutableInteractionSource() }, null) { watch(true) }) {
+                // A title without any artwork still gets a lit panel, not a black box, until its picture comes.
+                Box(Modifier.fillMaxWidth().aspectRatio(16f / 9f).background(Brush.radialGradient(listOf(K.accent.copy(alpha = 0.45f), K.surface))).clickable(remember { MutableInteractionSource() }, null) { watch(true) }) {
                     val bg = meta.str("background") ?: meta.str("poster")
-                    // The surface is there from the start (the player needs it to draw a first frame); the artwork covers it until then.
-                    VideoSurface(player, Modifier.fillMaxSize(), resize = AspectRatioFrameLayout.RESIZE_MODE_ZOOM, ownSubs = false)
+                    // The surface is there from the start (the player needs it to draw a first frame); the backdrop covers it until
+                    // then, so a slow source shows artwork, never an empty black box.
+                    CardVideo(player, Modifier.fillMaxSize())
                     if (bg != null && !showing) AsyncImage(bg, null, Modifier.fillMaxSize().graphicsLayer { val z = 1.1f - 0.1f * open.value; scaleX = z; scaleY = z }, contentScale = ContentScale.Crop)
-                    if (yt != null && trailerOk && !full) AndroidView(
-                        factory = { c ->
-                            runCatching {
-                                WebView(c).apply {
-                                    isFocusable = false; isFocusableInTouchMode = false; setBackgroundColor(0)
-                                    settings.javaScriptEnabled = true; settings.mediaPlaybackRequiresUserGesture = false
-                                    val src = "https://www.youtube-nocookie.com/embed/$yt?autoplay=1&mute=1&controls=0&loop=1&playlist=$yt&modestbranding=1&playsinline=1&rel=0&iv_load_policy=3&disablekb=1"
-                                    loadDataWithBaseURL("https://www.youtube-nocookie.com", "<html><body style='margin:0;background:#000;overflow:hidden'><iframe style='position:absolute;left:0;top:-12%;width:100%;height:124%;border:0' src='$src' allow='autoplay; encrypted-media'></iframe></body></html>", "text/html", "utf-8", null)
-                                }
-                            }.getOrElse { trailerOk = false; View(c) } // no WebView on this box: the title itself plays instead
-                        },
-                        modifier = Modifier.fillMaxSize(), onRelease = { (it as? WebView)?.destroy() },
-                    )
                     Box(Modifier.align(Alignment.BottomCenter).fillMaxWidth().fillMaxHeight(0.6f).background(Brush.verticalGradient(listOf(Color.Transparent, K.surface.copy(alpha = 0.75f), K.surface))))
                 }
                 Column(Modifier.offset(y = (-56).dp).padding(horizontal = 28.dp).verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(10.dp)) {
@@ -262,7 +258,8 @@ private fun Card(nav: NavHostController, req: Preview.Req) {
                     meta.str("description")?.let { Text(it, color = K.text.copy(alpha = 0.82f), fontSize = 15.sp, lineHeight = 21.sp, maxLines = 4, overflow = TextOverflow.Ellipsis) }
                     val cast = meta.strs("cast").ifEmpty { meta.objs("links").filter { it.str("category") == "Cast" }.mapNotNull { it.str("name") } }.map(::unescapeHtml)
                     if (cast.isNotEmpty()) Text("Starring " + cast.take(4).joinToString(", "), color = K.muted, fontSize = 13.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                    Row(Modifier.padding(top = 6.dp), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                    // Wraps instead of clipping the second button on a narrow phone ("Brows").
+                    FlowRow(Modifier.padding(top = 6.dp), horizontalArrangement = Arrangement.spacedBy(12.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
                         val label = (if (resume > 0) "Resume" else "Watch") + (video?.let { " " + episodeLabel(it) } ?: "")
                         // Never disabled (TV focus would jump away): it waits for the source instead.
                         KButton(label, { watch(false) }, Modifier.focusRequester(watchFocus), Icons.Filled.PlayArrow, primary = true)
@@ -272,4 +269,29 @@ private fun Card(nav: NavHostController, req: Preview.Req) {
             }
         }
     }
+}
+
+/** The card's picture: a TextureView, not PlayerView's SurfaceView — a SurfaceView in the dialog window sat a status bar
+ *  lower than the card (a black band on top) and ignores the card's open / grow animation. Cropped to fill (zoom). */
+@androidx.annotation.OptIn(UnstableApi::class)
+@Composable
+private fun CardVideo(player: ExoPlayer, modifier: Modifier) {
+    AndroidView(
+        factory = { c ->
+            AspectRatioFrameLayout(c).apply {
+                resizeMode = AspectRatioFrameLayout.RESIZE_MODE_ZOOM
+                val tv = TextureView(c)
+                addView(tv, FrameLayout.LayoutParams(FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT, Gravity.CENTER))
+                player.setVideoTextureView(tv)
+                fun fit(v: VideoSize) { if (v.width > 0 && v.height > 0) setAspectRatio(v.width * v.pixelWidthHeightRatio / v.height) }
+                fit(player.videoSize)
+                val l = object : Player.Listener { override fun onVideoSizeChanged(videoSize: VideoSize) = fit(videoSize) }
+                player.addListener(l)
+                tag = tv to l
+            }
+        },
+        // The full-screen player sets its own surface on the handed-over player; this clears only its own view.
+        onRelease = { @Suppress("UNCHECKED_CAST") (it.tag as Pair<TextureView, Player.Listener>).let { (tv, l) -> player.removeListener(l); player.clearVideoTextureView(tv) } },
+        modifier = modifier,
+    )
 }

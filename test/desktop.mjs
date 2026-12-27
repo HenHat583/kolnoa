@@ -4,7 +4,7 @@
 import { chromium, _electron } from 'playwright-core';
 import fs from 'node:fs';
 import path from 'node:path';
-import { ROOT, RUN, args, arg, sleep, waitFor, provider, providerLog, engine, seed, addSecond, savedFor, api, testerId, report, assert, REAL_ADDONS, REAL_FILM, realAddons, PROVIDER } from './lib.mjs';
+import { ROOT, RUN, args, arg, sleep, waitFor, provider, providerLog, engine, seed, addSecond, savedFor, api, testerId, report, assert, REAL_SERIES, REAL_MOVIE, realAddons, realLibrary, PROVIDER } from './lib.mjs';
 import { execFileSync } from 'node:child_process';
 import { alignPiecewise, retime } from '../server/subsync.js';
 import { cueAt } from './cues.mjs';
@@ -13,7 +13,7 @@ const CHROME = 'C:/Program Files/Google/Chrome/Application/chrome.exe';
 const ELECTRON = typeof arg('electron') === 'string' ? arg('electron') : [path.join(ROOT, 'build-out', 'win-unpacked', 'Kolnoa.exe'), path.join(ROOT, 'release', 'win-unpacked', 'Kolnoa.exe')].find(fs.existsSync);
 const electron = args.has('--electron') || !!arg('electron');
 const slow = args.has('--slow');
-const REAL = args.has('--real'); // real public addons and a public-domain film instead of the fake world
+const REAL = args.has('--real'); // Hen's real addons and current titles instead of the fake world
 const r = report((electron ? 'desktop-electron' : 'desktop-web') + (REAL ? '-real' : ''));
 
 await provider();
@@ -72,49 +72,69 @@ await r.step('profile picker → home', async () => {
 });
 
 if (REAL) {
-  await r.step('real: public addons in place of the fake one; Home shows their rows', async () => {
-    await realAddons(call);
+  await r.step("real: Hen's addons in place of the fake one; Continue watching has a current series and movie", async () => {
+    const n = await realAddons(call);
+    await realLibrary(call, await testerId(call));
     await page.goto(base + '/#/'); await page.reload();
-    await page.waitForSelector(`.poster:has-text("${REAL_FILM}")`, { timeout: 60_000 });
-    await sleep(3000); await shot('r1-home');
-    return `${REAL_ADDONS.length} addons`;
+    await page.waitForSelector(`.poster:has-text("${REAL_SERIES.name}")`, { timeout: 60_000 });
+    await page.locator('.update-card button', { hasText: 'Remind me later' }).click({ timeout: 30_000 }).catch(() => {}); // the fake v99 release
+    await sleep(2000); await shot('r1-home');
+    return `${n} addons`;
   });
-  await r.step('real: Night of the Living Dead (1968, public domain) → preview card with Cinemeta details', async () => {
-    const poster = page.locator('.poster', { hasText: REAL_FILM }).first();
-    await poster.evaluate((el) => el.scrollIntoView({ block: 'center' })); // not under the sticky search bar
-    await poster.hover(); await sleep(500); // let the row settle (hover light, lazy images) before clicking
-    await poster.click();
-    await page.waitForSelector('.pv-body .pv-cast', { timeout: 30_000 });
-    await sleep(8000); await shot('r2-card');
-    const name = await page.locator('.pv-body .pv-logo').getAttribute('alt').catch(() => null) || await page.locator('.pv-body h2').innerText().catch(() => '');
-    assert(name === REAL_FILM, `the card shows ${JSON.stringify(name)}`);
-    const trailer = await page.locator('.pv-trailer').count();
-    return `${(await page.locator('.pv-cast').innerText()).slice(0, 80)}; ${trailer ? 'trailer playing' : 'no trailer: the film itself'}`;
-  });
-  await r.step('real: Watch → the film plays full screen (torrent through the engine)', async () => {
+  // Hen's card: the title plays in the card's top (muted, from the resume point), over its backdrop until the first
+  // frame, never a black box; Watch grows it into the player on the same <video> (no reload), position carried on.
+  const card = async (t) => {
+    // From search, like a catalog row (Continue watching goes straight to the details page).
+    await page.goto(base + '/#/search?q=' + encodeURIComponent(t.name)); await page.waitForSelector(`.poster:has-text("${t.name}")`, { timeout: 30_000 });
+    const poster = page.locator('.poster', { hasText: t.name }).first();
+    await poster.evaluate((el) => el.scrollIntoView({ block: 'center' }));
+    await poster.hover(); await sleep(500);
     const t0 = Date.now();
-    await page.click('.pv-body button:has-text("Watch"), .pv-body button:has-text("Resume")');
-    const v = await advancing('.player:not(.preview) video', 180_000);
-    await shot('r3-playing');
-    assert(v, 'never played');
-    return `playing ${((Date.now() - t0) / 1000).toFixed(1)} s after Watch, ${v.w} px wide`;
-  });
+    await poster.click();
+    await page.waitForSelector('.pv-body .meta-line', { timeout: 30_000 });
+    const bg = await page.waitForFunction(() => { const i = document.querySelector('.pv-media .pv-bg'); return i?.complete && i.naturalWidth > 0; }, null, { timeout: 15_000 }).then(() => true, () => false);
+    await shot(`r2-card-${t.type}-start`);
+    assert(bg, 'no backdrop in the card while the source loads');
+    const v1 = await waitFor(() => page.evaluate(() => { const v = document.querySelector('.pv-media .player.preview video'); return v && !v.paused && v.videoWidth && v.currentTime > 1 && { src: v.currentSrc, t: v.currentTime, muted: v.muted, w: v.videoWidth }; }), 120_000, 500);
+    assert(v1, 'the title never played in the card');
+    const first = (Date.now() - t0) / 1000;
+    await sleep(3000);
+    await shot(`r2-card-${t.type}-playing`);
+    assert(v1.muted, 'the card plays with sound');
+    const label = await page.locator('.pv-body .btn.primary').innerText();
+    if (t.ep) assert(label.includes('Resume') && label.includes(t.ep), `button says ${label}`);
+    await page.evaluate(() => { window.__card = document.querySelector('.pv-media video'); });
+    const before = await page.evaluate(() => [performance.now(), document.querySelector('.pv-media video').currentTime]);
+    await page.click('.pv-body .btn.primary');
+    await page.waitForSelector('.pv.full', { timeout: 5_000 });
+    await sleep(3000);
+    const v2 = await page.evaluate(() => { const v = document.querySelector('.player video'); return { same: v === window.__card, src: v.currentSrc, t: v.currentTime, muted: v.muted, paused: v.paused, now: performance.now(), w: v.getBoundingClientRect().width }; });
+    await shot(`r3-full-${t.type}`);
+    const wall = (v2.now - before[0]) / 1000, moved = v2.t - before[1];
+    assert(v2.same && v2.src === v1.src, 'Watch reloaded the title');
+    assert(!v2.paused && !v2.muted, `full screen: paused ${v2.paused}, muted ${v2.muted}`);
+    assert(moved >= 0 && moved <= wall + 1, `position jumped: ${before[1].toFixed(1)} → ${v2.t.toFixed(1)} s in ${wall.toFixed(1)} s`);
+    assert(v2.w >= 1300, `player is ${v2.w} px wide`);
+    const after = await advancing('.player:not(.preview) video', 20_000);
+    assert(after, 'stopped after Watch');
+    await page.goBack(); await page.waitForSelector('.pv-card', { state: 'detached', timeout: 8_000 });
+    // Where it was saved on the way out: the resume point plus what played, not the file's start.
+    await sleep(1500);
+    const pid = await testerId(call);
+    const saved = (await call('GET', `/api/state?profile=${pid}`)).profileData.library[t.id].state.timeOffset;
+    assert(saved >= t.at && saved <= t.at + 120, `saved at ${saved.toFixed(1)} s, resume point was ${t.at} s`);
+    return `saved at ${saved.toFixed(0)} s (resumed from ${t.at}); first frame in the card ${first.toFixed(1)} s after the tap; Watch: same <video>, ${before[1].toFixed(1)} → ${v2.t.toFixed(1)} s in ${wall.toFixed(1)} s`;
+  };
+  await r.step(`real: ${REAL_SERIES.name} ${REAL_SERIES.ep} plays in the card; Resume continues it full screen`, () => card(REAL_SERIES));
+  await r.step(`real: ${REAL_MOVIE.name} plays in the card; Resume continues it full screen`, () => card(REAL_MOVIE));
   await r.step('real: Hebrew subtitles from the subtitle addons, shown automatically', async () => {
-    const txt = await waitFor(async () => { const t = await page.locator('.subtitles').innerText().catch(() => ''); return /[\u0590-\u05FF]/.test(t) && t; }, 90_000);
+    await page.goto(base + '/#/search?q=' + encodeURIComponent(REAL_SERIES.name)); await page.locator('.poster', { hasText: REAL_SERIES.name }).first().click();
+    await page.waitForSelector('.pv-body .meta-line', { timeout: 30_000 });
+    await page.click('.pv-body .btn.primary', { timeout: 15_000 });
+    const txt = await waitFor(async () => { const t = await page.locator('.subtitles').innerText().catch(() => ''); return /[\u0590-\u05FF]/.test(t) && t; }, 120_000);
     await shot('r4-subtitles');
     assert(txt, 'no Hebrew subtitle on screen');
-    const up = await page.evaluate(() => { const v = document.querySelector('.player video'); return `${v.videoHeight}p, filter ${getComputedStyle(v).filter}`; });
-    return `${txt.split('\n')[0].slice(0, 60)} · ${up}`;
-  });
-  await r.step('real: the subtitles menu says whether the Hebrew file was synced, and why not', async () => {
-    // This film has no subtitles of its own to compare with: the menu must say so instead of failing silently.
-    await page.mouse.move(700, 400); await sleep(300);
-    await page.getByRole('button', { name: 'Subtitles' }).click();
-    const note = await waitFor(async () => { const t = await page.locator('.sync-note').innerText().catch(() => ''); return /^(Not synced|Synced|Already in sync)/.test(t) && t; }, 30_000, 500);
-    await shot('r5-sync-note');
-    await page.keyboard.press('Escape');
-    assert(note, `no sync status: ${await page.locator('.sync-note').innerText().catch(() => 'no .sync-note')}`);
-    return note.split('\n')[0];
+    return txt.split('\n')[0].slice(0, 60);
   });
   await r.step('no uncaught page errors', async () => { assert(!errors.length, errors.slice(0, 5).join(' | ')); });
   await close();

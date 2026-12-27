@@ -5,7 +5,7 @@ import { getState } from './lib/store.js';
 import { href, useRoute, PlayerRoute } from './lib/router.js';
 import { fmtTime, episodeLabel, sortVideos } from './lib/util.js';
 import Player, { sourceOf } from './pages/Player.jsx';
-import { nextEpisode, trailerOf, listOf } from './pages/Detail.jsx';
+import { nextEpisode, listOf } from './pages/Detail.jsx';
 
 // ---- which card is open (one at a time). full: grown into the full-screen player, which owns `hash` then.
 let cur = null;
@@ -99,14 +99,13 @@ function PreviewCard({ p }) {
   const videoId = pin.current;
   const query = useMemo(() => videoId && new URLSearchParams({ type: p.type, id: p.id, video: videoId }), [videoId]);
   const target = videoId && href(['player'], { type: p.type, id: p.id, video: videoId });
-  const yt = meta && trailerOf(meta);
   const ep = meta && hasEpisodes(meta) ? sortVideos(meta.videos).find((v) => v.id === videoId) : null;
   const resume = item?.state.video_id === videoId && item.state.timeOffset > 0 ? item.state.timeOffset : 0;
   const genres = meta ? (listOf(meta, 'genres', 'Genres').length ? listOf(meta, 'genres', 'Genres') : meta.genre || []) : [];
   const cast = meta ? listOf(meta, 'cast', 'Cast') : [];
   const bg = meta?.background || p.item.background || p.item.poster;
 
-  // Watch: the card becomes the player, which is already playing (or held on its first frame behind the trailer).
+  // Watch: the card becomes the player, which is already playing (muted in the card, from the resume point).
   const watch = (withPanel) => {
     if (!target) return;
     before.current = card.current.getBoundingClientRect();
@@ -125,15 +124,11 @@ function PreviewCard({ p }) {
     <div className={'modal pv' + (p.full ? ' full' : '')} onMouseDown={(e) => e.target === e.currentTarget && close()}>
       <div ref={card} className="pv-card" role="dialog" aria-modal="true" aria-label={meta?.name || p.item.name}>
         <div className="pv-media">
-          {bg && <img className="pv-bg" src={bg} alt="" />}
+          {bg && <img className="pv-bg" src={bg} alt="" />}{/* until the title's first frame: never an empty black box */}
           {query && (
-            <PlayerRoute.Provider value={{ query, preview: !p.full, hold: !p.full && !!yt, panel }}>
+            <PlayerRoute.Provider value={{ query, preview: !p.full, panel }}>
               <Player />
             </PlayerRoute.Provider>
-          )}
-          {yt && !p.full && (
-            <iframe className="pv-trailer" title="Trailer" tabIndex={-1} allow="autoplay; encrypted-media"
-              src={`https://www.youtube-nocookie.com/embed/${yt}?autoplay=1&mute=1&controls=0&loop=1&playlist=${yt}&modestbranding=1&playsinline=1&rel=0&iv_load_policy=3&disablekb=1`} />
           )}
           {!p.full && <>
             <div className="pv-fade" />
