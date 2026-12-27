@@ -234,6 +234,34 @@ await r.step('movie: progress saved to continue watching', async () => {
   return `timeOffset ${Math.round(it.state.timeOffset)} s`;
 });
 
+// A transcoded file (MKV) reloads on a seek: the last picture stays, with a ring over it, not the loading screen.
+await r.step('movie: a seek in a transcoded file keeps the last picture with a ring, no loading screen', async () => {
+  const s = Buffer.from(JSON.stringify({ name: 'Test\nMKV', title: 'Good.Test.mkv', url: `${PROVIDER}/good.mkv` })).toString('base64url');
+  await page.goto(base + `/#/player?type=movie&id=ktm1&t=0&s=${s}`);
+  assert(await advancing('.player video', 40_000), 'the MKV did not play');
+  assert((await video('.player video')).src.includes('/transcode'), 'the MKV was not transcoded');
+  await page.evaluate(() => {
+    const w = (window.__seek = { hero: 0, ring: 0, poster: 0, n: 0 });
+    w.iv = setInterval(() => {
+      w.n++;
+      if (document.querySelector('.loading-hero')) w.hero++;
+      if (document.querySelector('.player-center.stall .ring')) w.ring++;
+      if (document.querySelector('.player video').getAttribute('poster')) w.poster++;
+    }, 40);
+  });
+  await page.mouse.move(700, 400); await sleep(300);
+  const bar = await page.locator('.seek input').boundingBox();
+  await page.mouse.click(bar.x + bar.width * 0.7, bar.y + bar.height / 2); // a click on the bar: what a drag ends with
+  await sleep(400);
+  await shot('04b-seek-frozen-frame');
+  const back = await waitFor(async () => { const v = await video('.player video'); return v && !v.paused && v.rs >= 3 && v.t > 1 && v; }, 30_000);
+  const w = await page.evaluate(() => { clearInterval(window.__seek.iv); return window.__seek; });
+  assert(back, 'did not play on after the seek');
+  assert(!w.hero, `the loading screen showed for ${w.hero * 40} ms`);
+  assert(w.poster && w.ring, `frozen frame ${w.poster * 40} ms, ring ${w.ring * 40} ms`);
+  return `frozen frame with a ring for ~${w.poster * 40} ms, no loading screen`;
+});
+
 // ---- Languages (ktm3): embedded English subtitle flagged default, addon English first, Hebrew tagged 'Hebrew'; two audio tracks.
 // A switch must happen in place: same source, no 'waiting' / reload events, the clock keeps running.
 const watch = () => page.evaluate(() => {

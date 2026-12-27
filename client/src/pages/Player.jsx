@@ -289,6 +289,7 @@ function PlayerCore({ stream, start, announce, sources, pos, onFail, onStarted, 
   };
 
   // ---- load media
+  const snapped = useRef(null), [snap, setSnap] = useState(0);
   useEffect(() => {
     const v = videoRef.current;
     if (!plan || !v) return;
@@ -300,15 +301,28 @@ function PlayerCore({ stream, start, announce, sources, pos, onFail, onStarted, 
       v.play();
       return;
     }
+    // A copied picture can only start on a keyframe: start the cut there, not at the time asked for, or the sound and the
+    // clock (which the subtitles follow) run ahead of the picture by the distance to it, up to ~10 s. The time shown
+    // steps back to the keyframe.
+    if (plan.mode === 'transcode' && plan.v === 'copy' && offset > 0 && snapped.current !== offset) {
+      let gone = false;
+      if (v.getAttribute('src')) { v.removeAttribute('src'); v.load(); } // the old stream stops meanwhile (the held frame stays)
+      fetch(engineUrl('/api/keyframe?' + qs({ url: src.url, t: offset, h }))).then((r) => r.json()).catch(() => ({ t: offset })).then((k) => {
+        if (gone) return;
+        snapped.current = k.t;
+        if (k.t === offset) setSnap((n) => n + 1); else setOffset(k.t);
+      });
+      return () => { gone = true; };
+    }
     const direct = src.headers ? '/proxy?' + qs({ url: src.url, h }) : src.url;
     // Start position via media fragment: setting currentTime on loadedmetadata gets reset when autoplay is refused.
     v.src = engineUrl(plan.mode === 'direct'
       ? direct.split('#')[0] + (startRef.current ? `#t=${startRef.current}` : '')
-      : '/transcode?' + qs({ url: src.url, t: Math.floor(offset), v: plan.v, a: plan.a, audio: plan.audio, h }));
+      : '/transcode?' + qs({ url: src.url, t: offset, v: plan.v, a: plan.a, audio: plan.audio, h }));
     if (plan.mode === 'direct') startRef.current = 0;
     v.playbackRate = rate;
     v.play().catch(() => setPaused(true));
-  }, [plan, offset]);
+  }, [plan, offset, snap]);
 
   const onError = () => {
     const p = L.current.plan;
@@ -523,7 +537,7 @@ function PlayerCore({ stream, start, announce, sources, pos, onFail, onStarted, 
     t = Math.max(0, Math.min(t, d - 1));
     if (!plan) return;
     if (plan.mode === 'direct') videoRef.current.currentTime = t;
-    else { setBuffering(true); setOffset(t); }
+    else { holdFrame(videoRef.current); setBuffering(true); setOffset(t); } // the reload keeps the last picture, with a ring over it
     setTime(t);
   };
   // Touch: double-tap the left / right third to skip back / forward.
@@ -608,7 +622,7 @@ function PlayerCore({ stream, start, announce, sources, pos, onFail, onStarted, 
         onPlay={() => { setPaused(false); bump(); }}
         onPause={() => { setPaused(true); saveNow(); setControls(true); }}
         onWaiting={() => setBuffering(true)}
-        onLoadStart={() => setFrame(false)}
+        onLoadStart={(e) => setFrame(!!e.currentTarget.getAttribute('poster'))}
         onLoadedMetadata={() => { const p = L.current.plan; if (p?.mode === 'direct' && p.audio != null) pickAudio(p.audio); }}
         onPlaying={(e) => { setBuffering(false); setFrame(true); onStarted(); e.currentTarget.removeAttribute?.('poster'); if (L.current.hold) { held.current = true; e.currentTarget.pause(); } }}
         onCanPlay={() => setBuffering(false)}

@@ -195,6 +195,7 @@ async function api(req, res, url) {
 
   const headers = q.get('h') ? JSON.parse(q.get('h')) : undefined;
   if (p === '/api/probe') return json(res, await media.probe(media.assertHttp(q.get('url')), headers));
+  if (p === '/api/keyframe') { const url = media.assertHttp(q.get('url')), t = +q.get('t') || 0; return json(res, { t: await media.keyframe(`${url}@${t}`, url, t, headers) }); }
   if (p === '/api/alive') return json(res, await media.alive(media.assertHttp(q.get('url')), headers, Math.min(+q.get('ms') || 10_000, 30_000)));
   if (p === '/api/subtitles') {
     const cues = await media.subtitles(q.get('url'), q.get('lang') || '');

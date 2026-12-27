@@ -83,6 +83,20 @@ export const encoderFor = async (pref) => {
   return (await nvenc) ? 'h264_nvenc' : 'libx264';
 };
 
+// Where a cut at t starts when the picture is copied: the keyframe at or before t. The copied picture starts there
+// whatever t was, so the player's clock (which the subtitles follow) has to start there too. Times relative to the
+// file's start, like ffmpeg's -ss (TS / HLS start far from zero).
+export const keyframe = cache(async (key, url, t, headers) => {
+  if (!(t > 0)) return 0;
+  const j = await run(FFPROBE, ['-v', 'error', ...SAFE, ...ffHeaders(headers), '-read_intervals', `+${t}%+#1`, '-select_streams', 'v:0',
+    '-show_entries', 'packet=pts_time,flags:format=start_time', '-of', 'json', '-i', url], 60000).then((b) => JSON.parse(b.toString())).catch(() => null);
+  const p = j?.packets?.[0], k = +p?.pts_time - (+j?.format?.start_time || 0); // "+t": t after the file's start
+  return isFinite(k) && /K/.test(p.flags) && k <= t + 0.001 && k > t - 30 ? +Math.max(0, k).toFixed(3) : t;
+});
+// ffmpeg seeks 3/23 s before -ss when a stream has B-frames (a dts guess), which lands on the keyframe before the one
+// asked for; +0.15 s keeps it on the asked one.
+const KEY_SEEK = 0.15;
+
 // GET /transcode?url&t&audio&v=copy|enc&a=copy|enc&h={headers}
 export async function transcode(req, res, q, settings) {
   const url = assertHttp(q.get('url'));
@@ -94,8 +108,11 @@ export async function transcode(req, res, q, settings) {
     : venc === 'h264_nvenc' ? ['-c:v', 'h264_nvenc', '-preset', 'p4', '-rc', 'vbr', '-cq', '23', '-b:v', '0', '-profile:v', 'high', '-g', '48', '-vf', 'format=yuv420p']
     : ['-c:v', 'libx264', '-preset', 'veryfast', '-crf', '21', '-profile:v', 'high', '-g', '48', '-pix_fmt', 'yuv420p'];
   const aargs = q.get('a') === 'copy' ? ['-c:a', 'copy'] : ['-c:a', 'aac', '-ac', '2', '-b:a', '192k'];
-  // ponytail: input seek snaps to the previous keyframe in copy mode, so the clock can lead by a few seconds; HLS segments would fix it.
-  const args = ['-hide_banner', '-loglevel', 'error', ...SAFE, ...ffHeaders(headers), ...(t ? ['-ss', String(t)] : []), '-i', url,
+  // Copied picture: the player asks /api/keyframe first and passes that time as t. -noaccurate_seek starts the sound at the
+  // same keyframe: trimmed to t (the default) it began seconds after the picture (ffmpeg 6.1: 4-8 s of nothing, which
+  // browsers close up, so the sound ran ahead of the picture by that much).
+  const seek = !t ? [] : venc === 'copy' ? ['-noaccurate_seek', '-ss', String(t + KEY_SEEK)] : ['-ss', String(t)];
+  const args = ['-hide_banner', '-loglevel', 'error', ...SAFE, ...ffHeaders(headers), ...seek, '-i', url,
     '-map', '0:v:0', '-map', audio ? `0:${+audio}` : '0:a:0?', '-sn', '-dn', '-map_chapters', '-1',
     ...vargs, ...aargs, '-f', 'mp4', '-movflags', 'frag_keyframe+empty_moov+default_base_moof', 'pipe:1'];
   const ff = spawn(FFMPEG, args, { windowsHide: true });

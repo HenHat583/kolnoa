@@ -68,6 +68,9 @@ function createWindow() {
   let b = savedBounds();
   // A window saved on a monitor that is gone would open where nobody can see it.
   if (b.x != null && !screen.getAllDisplays().some(({ workArea: a }) => b.x < a.x + a.width - 100 && b.x + b.width > a.x + 100 && b.y >= a.y - 20 && b.y < a.y + a.height - 100)) b = { width: b.width, height: b.height, maximized: b.maximized };
+  // KOLNOA_SCREEN=<monitor name>: open centred on that monitor (the test suites keep their windows off the main screen).
+  const on = process.env.KOLNOA_SCREEN && screen.getAllDisplays().find((d) => d.label.toLowerCase().includes(process.env.KOLNOA_SCREEN.toLowerCase()));
+  if (on) { const a = on.workArea, w = Math.min(b.width || 1440, a.width), h = Math.min(b.height || 900, a.height); b = { width: w, height: h, x: a.x + ((a.width - w) >> 1), y: a.y + ((a.height - h) >> 1) }; }
   win = new BrowserWindow({
     width: b.width || 1440, height: b.height || 900, x: b.x, y: b.y, minWidth: 900, minHeight: 600, backgroundColor: '#0b0b0e', title: 'Kolnoa', icon: ICON,
     autoHideMenuBar: true, show: false,

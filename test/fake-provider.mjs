@@ -64,6 +64,9 @@ if (!fs.existsSync(path.join(DIR, 'multi.mp4')) || !fs.existsSync(path.join(DIR,
     '-movflags', '+faststart', path.join(DIR, 'multi.mp4'));
 }
 
+// The same clip as MKV: the player transcodes it, so a seek reloads the stream.
+if (!fs.existsSync(path.join(DIR, 'good.mkv'))) ff('-i', path.join(DIR, 'good.mp4'), '-c', 'copy', path.join(DIR, 'good.mkv'));
+
 const GH_SETUP = Buffer.alloc(2_000_000, 'kolnoa fake installer ');
 // Fargo sync test (ktf1), built on request from the subtitle files test/subsync-real.mjs fetched: a black video as long as
 // the episode carrying a BluRay English file as its own track, and an HDTV Hebrew file from the addon. The HDTV copy cut
@@ -185,6 +188,8 @@ http.createServer((req, res) => {
     sendFile(req, res, path.join(DIR, 'multi.mp4'), 'video/mp4');
   } else if (u.pathname === '/hang.mp4') {
     console.log('hang requested'); // never answers
+  } else if (u.pathname === '/good.mkv') {
+    sendFile(req, res, path.join(DIR, 'good.mkv'), 'video/x-matroska');
   } else if (u.pathname === '/good.mp4') {
     sendFile(req, res, path.join(DIR, 'good.mp4'), 'video/mp4');
   } else { res.statusCode = 404; res.end(); }
