@@ -22,7 +22,7 @@ export const DEFAULT_SETTINGS = {
   subtitlesOutline: true,
   audioLanguage: '',
   autoplayNext: true,
-  startOnLive: true, // open on the last channel watched, like a TV box
+  startOnLive: false, // true = open on the last channel watched, like a TV box (Settings)
   seekStep: 10,
   upscale: '1080', // sharpen video below this many lines: 'off' | '1080' | '4k'
   disabledAddons: [],
@@ -61,6 +61,10 @@ export async function load() {
       data: { [id]: { library: state.library || {}, settings } },
       iptv: { sources: [] }, server: { encoder: encoder || 'auto' },
     };
+  }
+  if (state.version < 3) { // v2 → v3: startOnLive was on by default (and saved), so every install opened on Live TV; open on Home once, the toggle stays
+    for (const d of Object.values(state.data)) if (d?.settings) d.settings.startOnLive = false;
+    state.version = 3;
   }
   for (const p of state.profiles) state.data[p.id] = profileData(state.data[p.id]);
   save();

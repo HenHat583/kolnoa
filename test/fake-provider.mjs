@@ -2,7 +2,7 @@
 //   /list.m3u             two live channels with M3U "shift" catch-up (?utc=&lutc=) and an XMLTV guide (/epg.xml)
 //   /list2.m3u            a second playlist ("Second 1/2", group "Second list") with its own guide (/epg2.xml), for multi-source tests
 //   /addon/manifest.json  catalog + meta + streams + subtitles for a test movie (ktm1) and series (kts1)
-//                         streams: a broken link, then a good one (error fallback, fast)
+//                         streams: a debrid error clip on ktm1, a broken link, then a good one
 //                         ktm3 "Languages": two audio tracks (eng, heb) + an embedded English subtitle flagged default,
 //                         addon subtitles English first, then Hebrew tagged 'Hebrew' (the profile wants 'heb')
 //   /slow/manifest.json   same, but a source that never answers comes first (the 90 s start budget)
@@ -34,6 +34,9 @@ if (!fs.existsSync(path.join(DIR, 'seg299.ts'))) {
   ff('-f', 'lavfi', '-i', 'color=c=0x1d3b4f:s=1280x720', '-frames:v', '1', '-vf', label('Kolnoa test'), path.join(DIR, 'bg.png'));
 }
 const N = fs.readdirSync(DIR).filter((f) => /^seg\d+\.ts$/.test(f)).length;
+if (!fs.existsSync(path.join(DIR, 'unavailable.mp4'))) {
+  ff('-f', 'lavfi', '-i', 'color=c=orange:s=640x360:d=30', '-vf', label('Unavailable'), '-c:v', 'libx264', '-movflags', '+faststart', path.join(DIR, 'unavailable.mp4'));
+}
 
 const playlist = (from, to, vod) => {
   let out = `#EXTM3U\n#EXT-X-VERSION:3\n#EXT-X-TARGETDURATION:${SEG}\n#EXT-X-MEDIA-SEQUENCE:${from}\n${vod ? '#EXT-X-PLAYLIST-TYPE:VOD\n' : ''}`;
@@ -100,6 +103,7 @@ const manifest = (slow) => ({
 const streams = (B, slow, id) => id === 'ktf1' ? [{ name: 'Test\nFargo', title: 'Fargo.Sync.Test.mp4', url: `${B}/fargo.mp4`, behaviorHints: { filename: 'Fargo.Sync.Test.mp4' } }]
   : id === 'ktm3' ? [{ name: 'Test\nMulti', title: 'Multi.Lang.mp4', url: `${B}/multi.mp4`, behaviorHints: { filename: 'Multi.Lang.mp4' } }] : [
   ...(slow ? [{ name: 'Test\nHANG', title: 'never answers', url: `${B}/hang.mp4` }] : []),
+  ...(id === 'ktm1' ? [{ name: 'Test Debrid', title: 'error clip', url: `${B}/unavailable.mp4` }] : []),
   { name: 'Test\n404', title: 'broken link', url: `${B}/missing.mp4` },
   { name: 'Test\n360p', title: 'Good.Test.360p.mp4\n💾 4 MB', url: `${B}/good.mp4`, behaviorHints: { bingeGroup: 'kolnoa-test-good', filename: 'Good.Test.360p.mp4' } },
 ];
@@ -190,6 +194,8 @@ http.createServer((req, res) => {
     console.log('hang requested'); // never answers
   } else if (u.pathname === '/good.mkv') {
     sendFile(req, res, path.join(DIR, 'good.mkv'), 'video/x-matroska');
+  } else if (u.pathname === '/unavailable.mp4') {
+    sendFile(req, res, path.join(DIR, 'unavailable.mp4'), 'video/mp4');
   } else if (u.pathname === '/good.mp4') {
     sendFile(req, res, path.join(DIR, 'good.mp4'), 'video/mp4');
   } else { res.statusCode = 404; res.end(); }

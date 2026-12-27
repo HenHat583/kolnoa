@@ -89,7 +89,7 @@ object Preview {
 
 /** The card's player, passed to PlayerScreen for the same title, episode and stream. */
 object Handoff {
-    class Given(val player: ExoPlayer, val key: String, val streamKey: String)
+    class Given(val player: ExoPlayer, val key: String, val streamKey: String, val hasFrame: Boolean)
     private var given: Given? = null
     fun give(g: Given) { given?.player?.release(); given = g }
     /** The next player screen takes it, or it is let go: never left playing muted in the background. */
@@ -107,6 +107,20 @@ fun videoOf(meta: J, item: J?): String? {
         ?: videos.firstOrNull { (it.int("season") ?: 0) != 0 && it.str("id") !in watched && released(it) } ?: videos.firstOrNull())?.str("id")
 }
 private val EASE = CubicBezierEasing(0.2f, 0.9f, 0.25f, 1f)
+
+// After a decoder failure, try a conventional HD stream from that same addon before more 4K / HEVC variants.
+private val hd = Regex("""\b(1080p|720p|[xh][. ]?264|avc)\b""", RegexOption.IGNORE_CASE)
+private val demanding = Regex("""\b(2160p|4k|[xh][. ]?265|hevc|av1|dv|hdr\d*|10bit)\b""", RegexOption.IGNORE_CASE)
+private fun preferHd(streams: List<J>, failed: Int): List<J> {
+    val addon = streams[failed].str("_addon")
+    val rest = streams.drop(failed + 1)
+    val count = rest.takeWhile { it.str("_addon") == addon }.size
+    val alternatives = rest.take(count).sortedByDescending {
+        val label = streamName(it) + " " + streamDetail(it)
+        hd.containsMatchIn(label) && !demanding.containsMatchIn(label)
+    }
+    return streams.take(failed + 1) + alternatives + rest.drop(count)
+}
 
 @Composable
 fun PreviewCard(nav: NavHostController) {
@@ -154,12 +168,18 @@ private fun Card(nav: NavHostController, req: Preview.Req) {
         // The first answers, plus a moment for slower addons higher in the list (the same order the player uses).
         while (got.isEmpty() && job.isActive) delay(150)
         repeat(8) { if (job.isActive) delay(150) }
-        streams = got.sortedWith(compareBy({ it.int("_o") ?: 0 }, { it.int("_i") ?: 0 })).distinctBy(::streamKey)
+        fun ordered() = got.sortedWith(compareBy({ it.int("_o") ?: 0 }, { it.int("_i") ?: 0 }))
+        streams = ordered().distinctBy(::streamKey)
         fetched = true
+        // Keep late answers as fallbacks without changing the index of a source already playing.
+        job.join()
+        streams = (streams + ordered()).distinctBy(::streamKey)
     }
-    LaunchedEffect(streams, at) {
-        val s = streams.getOrNull(at) ?: return@LaunchedEffect
-        showing = false // the backdrop again until this source's first frame
+    val source = streams.getOrNull(at)
+    LaunchedEffect(source) {
+        if (handed) return@LaunchedEffect
+        showing = false
+        val s = source ?: return@LaunchedEffect
         val (url, headers) = streamUrl(s)
         player.setMediaSource(Players.source(ctx, url, headers), (resume * 1000).toLong())
         player.prepare()
@@ -167,14 +187,33 @@ private fun Card(nav: NavHostController, req: Preview.Req) {
         // Like the full player: a source gets 10 s to show a picture (a 4K remux the device can't decode may hang without
         // an error), then the next one; the backdrop stays meanwhile.
         delay(10_000)
+        while (!showing && !handed && at == streams.lastIndex) delay(500)
         if (!showing && !handed && at < streams.lastIndex) at++
     }
-    DisposableEffect(Unit) {
+    DisposableEffect(source) {
+        val index = at
         val l = object : Player.Listener {
-            override fun onPlayerError(error: PlaybackException) { if (!handed) at++ }
-            // A preview never ends: one that does is a short placeholder clip (debrid "not cached" videos), not the title.
-            override fun onPlaybackStateChanged(state: Int) { if (state == Player.STATE_ENDED && !handed) at++ }
-            override fun onRenderedFirstFrame() { showing = true }
+            private fun skip() {
+                if (handed || at != index || source == null) return
+                showing = false
+                player.pause()
+                at++
+            }
+            override fun onPlayerError(error: PlaybackException) {
+                if (!handed && at == index && source != null && error.errorCode in 4000..4999) {
+                    streams = preferHd(streams, index)
+                }
+                skip()
+            }
+            override fun onPlaybackStateChanged(state: Int) {
+                if (state == Player.STATE_ENDED || (state == Player.STATE_READY && debridClip(source, player.duration))) skip()
+            }
+            override fun onRenderedFirstFrame() {
+                if (handed || at != index || source == null) return
+                if (debridClip(source, player.duration)) return skip()
+                showing = true
+                Log.i(PlayerLog.TAG, "preview frame pos=${player.currentPosition} muted=${player.volume == 0f}")
+            }
         }
         player.addListener(l)
         onDispose { player.removeListener(l) }
@@ -195,7 +234,7 @@ private fun Card(nav: NavHostController, req: Preview.Req) {
                 full = true
                 handed = true
                 Log.i(PlayerLog.TAG, "handoff pos=${player.currentPosition} state=${player.playbackState} playing=${player.isPlaying}")
-                Handoff.give(Handoff.Given(player, "$type/$id/$videoId", streamKey(s)))
+                Handoff.give(Handoff.Given(player, "$type/$id/$videoId", streamKey(s), showing))
                 nav.navigate(Routes.player(type, id, videoId, stream = b64(s), panel = p))
             }
             fetched -> { full = true; nav.navigate(Routes.player(type, id, videoId, panel = p)) } // none played here: the player tries / says so
@@ -211,7 +250,7 @@ private fun Card(nav: NavHostController, req: Preview.Req) {
     LaunchedEffect(Unit) { delay(80); runCatching { watchFocus.requestFocus() } }
 
     Dialog(close, DialogProperties(usePlatformDefaultWidth = false, decorFitsSystemWindows = false)) {
-        Box(Modifier.fillMaxSize().background(Color.Black.copy(alpha = 0.62f * open.value)).clickable(remember { MutableInteractionSource() }, null) { close() }, contentAlignment = Alignment.Center) {
+        Box(Modifier.fillMaxSize().background(Color.Black.copy(alpha = 0.62f * open.value * (1 - grow.value))).clickable(remember { MutableInteractionSource() }, null) { close() }, contentAlignment = Alignment.Center) {
             Column(
                 Modifier
                     .widthIn(max = if (tv) 880.dp else 640.dp).fillMaxWidth(if (tv) 0.7f else 0.94f)
@@ -238,10 +277,10 @@ private fun Card(nav: NavHostController, req: Preview.Req) {
             ) {
                 // A title without any artwork still gets a lit panel, not a black box, until its picture comes.
                 Box(Modifier.fillMaxWidth().aspectRatio(16f / 9f).background(Brush.radialGradient(listOf(K.accent.copy(alpha = 0.45f), K.surface))).clickable(remember { MutableInteractionSource() }, null) { watch(true) }) {
-                    val bg = meta.str("background") ?: meta.str("poster")
+                    val bg = meta.str("background") ?: req.meta.str("background") ?: meta.str("poster") ?: req.meta.str("poster")
                     // The surface is there from the start (the player needs it to draw a first frame); the backdrop covers it until
                     // then, so a slow source shows artwork, never an empty black box.
-                    CardVideo(player, Modifier.fillMaxSize())
+                    CardVideo(player, Modifier.fillMaxSize().graphicsLayer { alpha = if (showing) 1f else 0f })
                     if (bg != null && !showing) AsyncImage(bg, null, Modifier.fillMaxSize().graphicsLayer { val z = 1.1f - 0.1f * open.value; scaleX = z; scaleY = z }, contentScale = ContentScale.Crop)
                     Box(Modifier.align(Alignment.BottomCenter).fillMaxWidth().fillMaxHeight(0.6f).background(Brush.verticalGradient(listOf(Color.Transparent, K.surface.copy(alpha = 0.75f), K.surface))))
                 }

@@ -14,6 +14,7 @@ jobs:
         with:
           node-version: 22
           cache: npm
-      # --ignore-scripts: skip the Electron / ffmpeg binary downloads; the unit tests don't need them
+      # Skip Electron and native addons. The media resume test generates an MKV with ffmpeg.
       - run: npm ci --ignore-scripts
+      - run: npm rebuild ffmpeg-static
       - run: npm test

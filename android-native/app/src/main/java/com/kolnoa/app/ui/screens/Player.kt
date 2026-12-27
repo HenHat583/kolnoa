@@ -63,6 +63,9 @@ private data class Check(val ok: Boolean?, val done: Boolean = false, val at: Lo
 
 private fun playable(s: J) = s.str("url") != null || s.str("infoHash") != null
 fun streamPlayable(s: J) = playable(s)
+// Some debrid errors are delivered as playable 30-second videos. Don't discard genuine short videos on other sources.
+fun debridClip(s: J?, durationMs: Long) = durationMs in 29_000L..31_000L && s != null &&
+    listOf("name", "_addonName", "url").any { key -> s.str(key)?.let { it.contains("torrentio", true) || it.contains("debrid", true) } == true }
 fun streamKey(s: J) = s.str("infoHash")?.let { "${it.lowercase()}:${s.int("fileIdx") ?: ""}" } ?: s.str("url") ?: s.str("ytId") ?: s.toString()
 fun streamName(s: J) = (s.str("name") ?: s.str("_addonName") ?: "Stream").replace(Regex("\\s*\\n\\s*"), " ")
 fun streamDetail(s: J) = (s.str("description") ?: s.str("title") ?: if (s.str("infoHash") != null) "Torrent" else "Direct link").lines().filter { it.isNotBlank() }.take(2).joinToString(" · ")
@@ -90,7 +93,7 @@ fun PlayerScreen(nav: NavHostController, type: String, id: String, videoId: Stri
     val ctx = LocalContext.current
     val tv = LocalTv.current
     val scope = rememberCoroutineScope()
-    // From the preview card: its player, already playing this stream (or held on its first frame); nothing loads again.
+    // From the preview card: its player, already playing this stream or still loading it.
     val adopted = remember { Handoff.take("$type/$id/$videoId") }
     val player = remember { adopted?.player ?: Players.create(ctx) }
     DisposableEffect(Unit) { onDispose { player.release() } }
@@ -298,9 +301,9 @@ fun PlayerScreen(nav: NavHostController, type: String, id: String, videoId: Stri
         if (stream == null) return@LaunchedEffect
         if (adopted != null && loadedKey == null && streamKey(stream) == adopted.streamKey) {
             loadedKey = adopted.streamKey
-            Log.i(PlayerLog.TAG, "adopted pos=${player.currentPosition} state=${player.playbackState}")
             player.volume = 1f; player.playWhenReady = true
-            started = player.isPlaying // still loading: the 10 s race and warm-ups keep running until it plays
+            Log.i(PlayerLog.TAG, "adopted pos=${player.currentPosition} state=${player.playbackState} muted=${player.volume == 0f}")
+            started = adopted.hasFrame // audio alone can play even when the decoder can't show this video
             return@LaunchedEffect
         }
         started = false
@@ -337,13 +340,16 @@ fun PlayerScreen(nav: NavHostController, type: String, id: String, videoId: Stri
         return c.filter { checks[streamKey(l[it])]?.ok == true }.minByOrNull { checks[streamKey(l[it])]!!.at } ?: c.firstOrNull() ?: -1
     }
     fun pick(i: Int, auto: Boolean) {
-        if (player.currentPosition > 5000) startAt.doubleValue = player.currentPosition / 1000.0
+        if (player.currentPosition > 5000 && !debridClip(streamNow, player.duration)) startAt.doubleValue = player.currentPosition / 1000.0
         started = false; exhausted = false
         if (!auto) { tried.clear(); checks.entries.removeAll { it.value.ok == false } } // by hand: all get another chance
         val n = list?.size ?: 0
         if (i in 0 until n) idx = i else if (auto) exhausted = true
     }
     fun failed() { tried += idx; pick(nextUp(), true) }
+    LaunchedEffect(list, exhausted) {
+        if (exhausted && untried().isNotEmpty()) pick(nextUp(), true)
+    }
     LaunchedEffect(list, idx, started, checks.values.count { it.done }) {
         val l = list ?: return@LaunchedEffect
         if (started) return@LaunchedEffect
@@ -358,9 +364,20 @@ fun PlayerScreen(nav: NavHostController, type: String, id: String, videoId: Stri
     DisposableEffect(Unit) {
         val l = object : Player.Listener {
             override fun onPlayerError(error: PlaybackException) { if (!started || error.errorCode in 2000..2999) failed() }
-            override fun onIsPlayingChanged(isPlaying: Boolean) { if (isPlaying) started = true }
+            override fun onIsPlayingChanged(isPlaying: Boolean) {
+                if (isPlaying && adopted == null && !debridClip(streamNow, player.duration)) started = true
+            }
+            override fun onRenderedFirstFrame() {
+                if (adopted != null && !debridClip(streamNow, player.duration)) started = true
+            }
             override fun onTracksChanged(tracks: androidx.media3.common.Tracks) { tracksKnown = !tracks.isEmpty }
             override fun onPlaybackStateChanged(state: Int) {
+                // Watch can be pressed before the card has even learned the duration.
+                if ((state == Player.STATE_READY || state == Player.STATE_ENDED) && debridClip(streamNow, player.duration)) {
+                    player.pause()
+                    failed()
+                    return
+                }
                 if (state == Player.STATE_ENDED) {
                     saveNow(player, meta, videoId, given, streamNow, nextNow, finished = true)
                     if (Store.s.settings.str("autoplayNext") != "false") goNext()
@@ -593,7 +610,7 @@ private fun saveNow(player: Player, meta: J?, videoId: String, given: J?, stream
     if (m.str("type") == "tv" || (m.str("id") ?: "").startsWith("iptv:")) return
     val d = player.duration
     val t = player.currentPosition
-    if (d <= 0 || (t < 5000 && !finished)) return
+    if (d <= 0 || debridClip(stream ?: given, d) || (t < 5000 && !finished)) return
     val clean = stream?.let { JsonObject(it.filterKeys { k -> k != "_o" && k != "_i" }) }
     if (finished || t.toDouble() / d > 0.9) Store.finishVideo(m, videoId, next?.str("id"))
     else Store.saveProgress(m, videoId, t / 1000.0, d / 1000.0, clean ?: given)

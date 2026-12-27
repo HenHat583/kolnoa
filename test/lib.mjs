@@ -74,6 +74,7 @@ export const api = (base) => async (method, p, body) => {
 export async function seed(base, { host = PROVIDER.replace('http://', ''), addon = 'addon', profile = 'Tester' } = {}) {
   const call = api(base);
   let st = await call('GET', '/api/state');
+  assert(!st.account, 'refusing to seed a signed-in engine');
   if (!st.profiles.some((p) => p.name === profile)) st = await call('POST', '/api/profiles', { name: profile });
   const manifest = await (await fetch(`${PROVIDER}/${addon}/manifest.json`)).json();
   st = await call('PUT', '/api/addons', [{ transportUrl: `http://${host}/${addon}/manifest.json`, manifest, flags: {} }]);
@@ -103,6 +104,10 @@ export const savedFor = (first, second) => {
  *  read only, his account / library are never touched — into the test engine, and current titles played through them. */
 export const HENS_STATE = path.join(process.env.APPDATA || '', 'kolnoa', 'data', 'state.json');
 export async function realAddons(call) {
+  // The engine writes addon changes through to Stremio whenever it has an account.
+  const st = await call('GET', '/api/state');
+  assert(!st.account && st.profiles.some((p) => p.name === 'Tester') && st.addons.some((a) => /^kolnoa\.test(\.slow)?$/.test(a.manifest?.id)),
+    'real addons require the isolated, signed-out test engine');
   const list = JSON.parse(fs.readFileSync(HENS_STATE, 'utf8')).addons.filter((a) => !/^http:\/\/(127\.0\.0\.1|localhost)/.test(a.transportUrl));
   assert(list.some((a) => a.manifest?.resources?.some((r) => (r.name || r) === 'stream')), `no stream addon in ${HENS_STATE}`);
   await call('PUT', '/api/addons', list);

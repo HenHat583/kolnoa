@@ -17,8 +17,9 @@ const FF = process.env.KOLNOA_FFMPEG, FP = process.env.KOLNOA_FFPROBE;
 // Encoded like a BluRay / WEB release: keyframes every 2 s, B-frames, AC3 sound (which the player re-encodes), MKV.
 const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'kolnoa-media-'));
 const clip = path.join(dir, 'clip.mkv');
-spawnSync(FF, ['-hide_banner', '-loglevel', 'error', '-f', 'lavfi', '-i', 'testsrc2=s=320x180:r=25:d=20', '-f', 'lavfi', '-i', 'sine=f=440:d=20',
+const generated = spawnSync(FF, ['-hide_banner', '-loglevel', 'error', '-f', 'lavfi', '-i', 'testsrc2=s=320x180:r=25:d=20', '-f', 'lavfi', '-i', 'sine=f=440:d=20',
   '-c:v', 'libx264', '-g', '50', '-keyint_min', '50', '-sc_threshold', '0', '-bf', '2', '-c:a', 'ac3', '-y', clip]);
+assert.equal(generated.status, 0, `ffmpeg could not generate the test clip: ${generated.error?.message || generated.stderr}`);
 const size = fs.statSync(clip).size;
 const srv = http.createServer((q, r) => {
   const m = /bytes=(\d+)-(\d*)/.exec(q.headers.range || ''), a = m ? +m[1] : 0, z = m?.[2] ? +m[2] : size - 1;

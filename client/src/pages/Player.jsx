@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useReducer, useRef, useState } from 'react';
+import { useEffect, useLayoutEffect, useMemo, useReducer, useRef, useState } from 'react';
 import { Icon, Spinner, useAddons, useSettings, useAsync } from '../components.jsx';
 import { getMeta, fetchAll } from '../lib/addons.js';
 import { getState, saveProgress, finishVideo, saveSettings } from '../lib/store.js';
@@ -73,6 +73,10 @@ const SWITCH_AFTER = 10; // seconds a source gets to start before the next one i
 const RACE = 3; // sources warmed up (checked, torrents started) while one is loading
 const playable = (s) => s.url || s.infoHash || s.ytId;
 const streamKey = (s) => (s.infoHash ? `${s.infoHash.toLowerCase()}:${s.fileIdx ?? ''}` : s.url || s.ytId);
+const standardHd = (s) => {
+  const label = [s.name, s.description, s.title].join(' ');
+  return /\b(1080p|720p|[xh][. ]?264|avc)\b/i.test(label) && !/\b(2160p|4k|[xh][. ]?265|hevc|av1|dv|hdr\d*|10bit)\b/i.test(label);
+};
 export const streamLabel = (s) => ({
   name: (s.name || s._addonName || 'Stream').replace(/\s*\n\s*/g, ' '),
   detail: (s.description || s.title || (s.infoHash ? 'Torrent' : 'Direct link')).split('\n').filter(Boolean).slice(0, 2).join(' · '),
@@ -132,7 +136,15 @@ export default function Player() {
   const check = (s) => checks.current.get(streamKey(s));
   const untried = () => L.current.list.map((_, j) => j).filter((j) => j !== L.current.idx && !tried.current.has(j) && check(L.current.list[j])?.ok !== false);
   // The warmed source that came up first, else the next one in order.
-  const nextUp = () => { const c = untried(); return c.filter((j) => check(L.current.list[j])?.ok).sort((a, b) => check(L.current.list[a]).at - check(L.current.list[b]).at)[0] ?? c[0] ?? -1; };
+  const nextUp = () => {
+    const c = untried(), { list, idx } = L.current;
+    // After a failed preview avoid trying dozens of consecutive 4K remuxes from the same addon.
+    if (embed?.preview && c.length && list[idx]._addon === list[c[0]]._addon) {
+      const hd = c.find((j) => list[j]._addon === list[idx]._addon && standardHd(list[j]));
+      if (hd != null) return hd;
+    }
+    return c.filter((j) => check(list[j])?.ok).sort((a, b) => check(list[a]).at - check(list[b]).at)[0] ?? c[0] ?? -1;
+  };
   const pick = (i, auto) => {
     if (pos.current > 5) startAt.current = pos.current; // a switch keeps the position
     setStarted(false); setExhausted(false);
@@ -140,6 +152,11 @@ export default function Player() {
     if (i >= 0 && i < L.current.list.length) setIdx(i); else if (auto) setExhausted(true);
   };
   const failed = () => { tried.current.add(L.current.idx); pick(nextUp(), true); };
+
+  // A saved source can fail before any of the addons reply.
+  useEffect(() => {
+    if (exhausted && untried().length) pick(nextUp(), true);
+  }, [exhausted, list]);
 
   useEffect(() => {
     if (!list || started) return;
@@ -251,6 +268,10 @@ function PlayerCore({ stream, start, announce, sources, pos, onFail, onStarted, 
   const absTime = () => (videoRef.current ? (L.current.plan?.mode === 'transcode' ? L.current.offset : 0) + videoRef.current.currentTime : 0);
   const duration = probe?.duration || (plan?.mode === 'direct' && isFinite(videoRef.current?.duration) ? videoRef.current.duration : 0);
   const finished = useRef(false);
+  // Torrentio may deliver a playable 30-second debrid error instead of the movie.
+  // Reject it before starting playback or recording the title as watched.
+  const debridClip = (seconds) => seconds >= 29 && seconds <= 31 &&
+    [stream.name, stream._addonName, stream.url].some((s) => /torrentio|debrid/i.test(s));
 
   // ---- probe → plan
   useEffect(() => {
@@ -266,6 +287,7 @@ function PlayerCore({ stream, start, announce, sources, pos, onFail, onStarted, 
 
   useEffect(() => {
     if (probe === undefined || plan) return;
+    if (debridClip(probe?.duration)) return onFail();
     const pref = settings.audioLanguage && probe?.audio.find((a) => sameLang(a.lang, settings.audioLanguage));
     const p = choosePlan(probe, pref?.index);
     if (p.mode === 'transcode') { setOffset(startRef.current); startRef.current = 0; }
@@ -334,7 +356,11 @@ function PlayerCore({ stream, start, announce, sources, pos, onFail, onStarted, 
 
   // ---- clock, progress saving, finish detection
   useEffect(() => {
-    const iv = setInterval(() => { const t = absTime(); setTime(t); pos.current = t; }, 250);
+    const iv = setInterval(() => {
+      const t = absTime();
+      setTime(t);
+      if (videoRef.current?.readyState >= 2 && !videoRef.current.paused) pos.current = t;
+    }, 250);
     return () => clearInterval(iv);
   }, []);
 
@@ -342,7 +368,7 @@ function PlayerCore({ stream, start, announce, sources, pos, onFail, onStarted, 
     const { meta } = L.current;
     const v = videoRef.current;
     const d = L.current.probe?.duration || (v && isFinite(v.duration) ? v.duration : 0);
-    if (!meta || !v || finished.current || !d || type === 'tv' || L.current.preview) return;
+    if (!meta || !v || finished.current || !d || type === 'tv' || L.current.preview || debridClip(d)) return;
     const t = absTime();
     if (t < 5) return;
     if (t / d > 0.9) {
@@ -350,10 +376,16 @@ function PlayerCore({ stream, start, announce, sources, pos, onFail, onStarted, 
       finishVideo(meta, videoId, L.current.next?.id);
     } else saveProgress(meta, videoId, t, d, stream);
   };
-  useEffect(() => {
+  // Browser Back removes the video ref before passive cleanup. Save while it is still attached.
+  useLayoutEffect(() => {
     const iv = setInterval(() => { if (!videoRef.current?.paused) saveNow(); }, 10000);
     addEventListener('pagehide', saveNow);
-    return () => { clearInterval(iv); removeEventListener('pagehide', saveNow); saveNow(); };
+    return () => {
+      clearInterval(iv); removeEventListener('pagehide', saveNow); saveNow();
+      // Removing the DOM node alone can leave the transcode downloading on a detached video.
+      const v = videoRef.current;
+      if (!NATIVE && v?.hasAttribute('src')) { v.removeAttribute('src'); v.load(); }
+    };
   }, []);
 
   const playNext = () => {
@@ -427,7 +459,11 @@ function PlayerCore({ stream, start, announce, sources, pos, onFail, onStarted, 
 
   const selTrack = allTracks.find((t) => t.id === selSub);
   const origCues = useRef([]);
+  // Failed previews must not fill every connection to the engine with long subtitle scans.
+  // A full player still starts syncing during loading, even on an early Watch.
+  const waitForPreview = preview && !sources.started;
   useEffect(() => {
+    if (waitForPreview) return;
     setCues([]); setSync(null);
     if (NATIVE) videoRef.current?.selectText(selTrack?.native ?? null); // embedded tracks are decoded by the native player
     if (!selTrack || selTrack.native != null) return setSubState({});
@@ -438,7 +474,7 @@ function PlayerCore({ stream, start, announce, sources, pos, onFail, onStarted, 
       : '/api/subtitles?' + qs({ url: selTrack.url, lang: selTrack.lang });
     getJson(url, 600000).then((c) => { if (live) { origCues.current = c; setCues(c); setSubState({}); if (selTrack.embedded == null) syncSubs(c); } }, (e) => live && setSubState({ error: e.message }));
     return () => { live = false; syncRun.current = null; };
-  }, [selSub]);
+  }, [selSub, waitForPreview]);
   // An addon file is often off by seconds, timed for another frame rate, or for another cut of the episode (a broadcast copy
   // cuts the ad breaks elsewhere, so the shift changes partway), while the video's own track is right: line it up with
   // that track (English first, never the same language or a forced one; picture subtitles count, only times are used).
@@ -611,7 +647,7 @@ function PlayerCore({ stream, start, announce, sources, pos, onFail, onStarted, 
       <Video
         ref={videoRef}
         playsInline
-        style={{ objectFit: fit, filter: upscaled ? `url(#kn-sharpen-${upscaled})` : undefined }}
+        style={{ objectFit: fit, visibility: preview && !frame ? 'hidden' : undefined, filter: upscaled ? `url(#kn-sharpen-${upscaled})` : undefined }}
         onResize={(e) => setVh(e.currentTarget.videoHeight)}
         onClick={() => (menu ? setMenu(null) : togglePlay())}
         onDoubleClick={(e) => (document.documentElement.classList.contains('kn-touch') ? touchSeek(e) : toggleFs())}
@@ -619,7 +655,12 @@ function PlayerCore({ stream, start, announce, sources, pos, onFail, onStarted, 
         onPause={() => { setPaused(true); saveNow(); setControls(true); }}
         onWaiting={() => setBuffering(true)}
         onLoadStart={(e) => setFrame(!!e.currentTarget.getAttribute('poster'))}
-        onLoadedMetadata={() => { const p = L.current.plan; if (p?.mode === 'direct' && p.audio != null) pickAudio(p.audio); }}
+        onLoadedMetadata={(e) => {
+          const p = L.current.plan;
+          if (p?.mode !== 'direct') return;
+          if (debridClip(e.currentTarget.duration)) { e.currentTarget.pause(); onFail(); return; }
+          if (p.audio != null) pickAudio(p.audio);
+        }}
         onPlaying={(e) => { setBuffering(false); setFrame(true); onStarted(); e.currentTarget.removeAttribute?.('poster'); }}
         onCanPlay={() => setBuffering(false)}
         onError={onError}

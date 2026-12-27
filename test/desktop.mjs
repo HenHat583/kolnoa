@@ -1,5 +1,5 @@
 // Desktop end-to-end suite: the web UI against an isolated engine in Chrome (default), or the packaged
-// Electron app with its own user-data folder (--electron[=path\to\Kolnoa.exe]). Fake provider only.
+// Electron app with its own user-data folder (--electron[=path\to\Kolnoa.exe]). --real uses a read-only copy of the addons.
 //   node test/desktop.mjs            node test/desktop.mjs --electron            add --slow for a first source that never answers (10 s budget, then the race)
 import { chromium, _electron } from 'playwright-core';
 import fs from 'node:fs';
@@ -30,17 +30,26 @@ if (electron) {
   page = await app.firstWindow();
   await page.waitForLoadState('domcontentloaded');
   base = new URL(page.url()).origin;
-  close = () => app.close();
+  close = async () => {
+    await app.close();
+    if (REAL) fs.rmSync(eud, { recursive: true, force: true, maxRetries: 4 });
+  };
   console.log(`electron ${await app.evaluate(({ app }) => app.getVersion())} → ${base}`);
 } else {
   const e = await engine('desktop');
   base = e.base;
   const browser = await chromium.launch({ executablePath: CHROME, headless: !args.has('--headed'), args: ['--autoplay-policy=no-user-gesture-required', '--enable-blink-features=AudioVideoTracks'] /* like the Electron app */ });
   page = await browser.newPage({ viewport: { width: 1400, height: 850 } });
-  close = () => browser.close();
+  close = async () => {
+    await browser.close();
+    if (REAL) {
+      await e.stop();
+      fs.rmSync(e.data, { recursive: true, force: true, maxRetries: 4 });
+    }
+  };
   console.log(`engine → ${base}`);
 }
-page.on('pageerror', (e) => errors.push(e.message));
+page.on('pageerror', (e) => errors.push(`${new URL(page.url()).hash.split('?')[0]} ${e.message}`));
 const call = api(base);
 const shot = (name) => page.screenshot({ path: path.join(r.dir, name + '.png') }).catch(() => {});
 const video = (sel) => page.evaluate((sel) => {
@@ -95,25 +104,38 @@ if (REAL) {
     const bg = await page.waitForFunction(() => { const i = document.querySelector('.pv-media .pv-bg'); return i?.complete && i.naturalWidth > 0; }, null, { timeout: 15_000 }).then(() => true, () => false);
     await shot(`r2-card-${t.type}-start`);
     assert(bg, 'no backdrop in the card while the source loads');
-    const v1 = await waitFor(() => page.evaluate(() => { const v = document.querySelector('.pv-media .player.preview video'); return v && !v.paused && v.videoWidth && v.currentTime > 1 && { src: v.currentSrc, t: v.currentTime, muted: v.muted, w: v.videoWidth }; }), 120_000, 500);
+    const v1 = await waitFor(() => page.evaluate(() => {
+      const v = document.querySelector('.pv-media .player.preview video');
+      if (!v || v.paused || !v.videoWidth || v.currentTime <= 1 || getComputedStyle(v).visibility !== 'visible') return null;
+      const url = new URL(v.currentSrc);
+      const offset = url.pathname === '/transcode' ? Number(url.searchParams.get('t')) : 0;
+      window.__card = v;
+      window.__reloads = [];
+      for (const event of ['loadstart', 'emptied', 'seeking', 'ended']) v.addEventListener(event, () => window.__reloads.push(event));
+      return { t: offset + v.currentTime, offset, muted: v.muted };
+    }), 120_000, 500);
     assert(v1, 'the title never played in the card');
     const first = (Date.now() - t0) / 1000;
     await sleep(3000);
     await shot(`r2-card-${t.type}-playing`);
     assert(v1.muted, 'the card plays with sound');
+    assert(Math.abs(v1.t - t.at) <= 12, `wrong start or placeholder: ${v1.t.toFixed(1)} s, expected near ${t.at} s`);
     const label = await page.locator('.pv-body .btn.primary').innerText();
     if (t.ep) assert(label.includes('Resume') && label.includes(t.ep), `button says ${label}`);
-    await page.evaluate(() => { window.__card = document.querySelector('.pv-media video'); });
-    const before = await page.evaluate(() => [performance.now(), document.querySelector('.pv-media video').currentTime]);
+    const before = await page.evaluate((offset) => [performance.now(), offset + window.__card.currentTime], v1.offset);
+    assert(before[1] - v1.t >= 1, 'the preview did not advance before Resume');
     await page.click('.pv-body .btn.primary');
     await page.waitForSelector('.pv.full', { timeout: 5_000 });
     await sleep(3000);
-    const v2 = await page.evaluate(() => { const v = document.querySelector('.player video'); return { same: v === window.__card, src: v.currentSrc, t: v.currentTime, muted: v.muted, paused: v.paused, now: performance.now(), w: v.getBoundingClientRect().width }; });
+    const v2 = await page.evaluate((offset) => {
+      const v = document.querySelector('.player video');
+      return { same: v === window.__card, events: window.__reloads, t: offset + v.currentTime, muted: v.muted, paused: v.paused, now: performance.now(), w: v.getBoundingClientRect().width };
+    }, v1.offset);
     await shot(`r3-full-${t.type}`);
     const wall = (v2.now - before[0]) / 1000, moved = v2.t - before[1];
-    assert(v2.same && v2.src === v1.src, 'Watch reloaded the title');
+    assert(v2.same && !v2.events.length, 'Watch changed playback: ' + v2.events.join(', '));
     assert(!v2.paused && !v2.muted, `full screen: paused ${v2.paused}, muted ${v2.muted}`);
-    assert(moved >= 0 && moved <= wall + 1, `position jumped: ${before[1].toFixed(1)} → ${v2.t.toFixed(1)} s in ${wall.toFixed(1)} s`);
+    assert(Math.abs(moved - wall) <= 1, `position jumped or stalled: ${before[1].toFixed(1)} → ${v2.t.toFixed(1)} s in ${wall.toFixed(1)} s`);
     assert(v2.w >= 1300, `player is ${v2.w} px wide`);
     const after = await advancing('.player:not(.preview) video', 20_000);
     assert(after, 'stopped after Watch');
@@ -122,7 +144,7 @@ if (REAL) {
     await sleep(1500);
     const pid = await testerId(call);
     const saved = (await call('GET', `/api/state?profile=${pid}`)).profileData.library[t.id].state.timeOffset;
-    assert(saved >= t.at && saved <= t.at + 120, `saved at ${saved.toFixed(1)} s, resume point was ${t.at} s`);
+    assert(Math.abs(saved - (v1.offset + after.t)) <= 1, `saved at ${saved.toFixed(1)} s, left at ${(v1.offset + after.t).toFixed(1)} s`);
     return `saved at ${saved.toFixed(0)} s (resumed from ${t.at}); first frame in the card ${first.toFixed(1)} s after the tap; Watch: same <video>, ${before[1].toFixed(1)} → ${v2.t.toFixed(1)} s in ${wall.toFixed(1)} s`;
   };
   await r.step(`real: ${REAL_SERIES.name} ${REAL_SERIES.ep} plays in the card; Resume continues it full screen`, () => card(REAL_SERIES));
@@ -167,6 +189,7 @@ await r.step('preview card: plays the movie muted; Watch continues it full scree
   assert(/two-minute test pattern/.test(body) && /Starring/.test(body) && /Kolnoa Tester/.test(body) && /Browse/.test(body), body);
   const v1 = await waitFor(() => page.evaluate(() => { const v = document.querySelector('.pv-media .player.preview video'); return v && v.currentTime > 1 && { src: v.currentSrc, t: v.currentTime, muted: v.muted }; }), 40_000);
   assert(v1, 'the movie did not play in the card');
+  assert(v1.src.endsWith('/good.mp4'), 'the card played the unavailable clip instead of the movie');
   assert(v1.muted, 'the card plays with sound');
   await shot('01c-preview-card');
   await page.evaluate(() => { window.__card = document.querySelector('.pv-media video'); });
@@ -398,11 +421,11 @@ await r.step('subtitle sync, Fargo 1x01: the HDTV Hebrew file follows the BluRay
   assert(a.seen >= 5 && a.ok >= a.seen - 1, `after the resume ${a.ok}/${a.seen} lines on screen were the right ones`);
   // 2. Seek to 52:30: the shift changes at the break near 53:20; the stretch after it must be right too.
   const brk = full.segments.map((g) => full.scale * g.from + g.offset).filter((x) => x > 3000 && x < 3400)[0];
-  await page.locator('.player video').evaluate((v) => { v.currentTime = 3150; v.play(); });
+  await page.locator('.player video').evaluate((v) => { v.currentTime = 3150; return v.play(); });
   const covered = await waitFor(() => page.evaluate((b) => window.kolnoaSync?.spans?.some(([a, z]) => a <= b - 60 && z >= b + 120) && window.kolnoaSync, brk), 90_000, 1000);
   assert(covered, `the stretch round the break at ${(brk / 60).toFixed(1)} min was never read`);
   const near = covered.segments.map((g) => covered.scale * g.from + g.offset).some((x) => Math.abs(x - brk) < 40);
-  await page.locator('.player video').evaluate((v, b) => { v.currentTime = b + 30; v.play(); }, brk);
+  await page.locator('.player video').evaluate((v, b) => { v.currentTime = b + 30; return v.play(); }, brk);
   await sleep(1500);
   const b2 = await shownRight(8);
   await shot('05e-fargo-after-break');
@@ -552,12 +575,26 @@ await r.step('live: own channel number (12) wins and the number keys reach it', 
   return `${ch2} = 12`;
 });
 
-await r.step('live: the app starts on the last channel watched', async () => {
+await r.step('start: the app opens on Home, not Live TV, by default', async () => {
   await sleep(4000); // recent is saved once zapping settles
-  await page.goto(base + '/');
+  const pid = await testerId(call);
+  assert((await call('GET', '/api/state?profile=' + pid)).profileData.settings.startOnLive === false, 'startOnLive is on by default');
+  await page.goto('about:blank'); await page.goto(base + '/');
+  await page.waitForSelector('text=Test movies', { timeout: 15_000 }); await page.waitForTimeout(3000);
+  const h = await page.evaluate(() => location.hash);
+  assert(!h.includes('tv'), 'opened on ' + h);
+  await shot('start-home');
+  return 'Home (' + (h || '#/') + ')';
+});
+
+await r.step('live: with "Start on the last TV channel watched" on, the app starts on the last channel watched', async () => {
+  const pid = await testerId(call);
+  await call('PUT', `/api/p/${pid}/settings`, { startOnLive: true });
+  await page.goto('about:blank'); await page.goto(base + '/');
   const h = await waitFor(async () => { const x = await page.evaluate(() => location.hash); return x.includes('tv/watch') && x; }, 15_000);
   assert(h, 'opened on ' + await page.evaluate(() => location.hash));
   assert(decodeURIComponent(h).includes(ch2), 'not the last channel: ' + decodeURIComponent(h));
+  await call('PUT', `/api/p/${pid}/settings`, { startOnLive: false });
   return decodeURIComponent(h);
 });
 

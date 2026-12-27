@@ -1,6 +1,6 @@
 // Android end-to-end suite on an emulator: installs the native app, seeds its on-device engine through
 // `adb forward`, then drives the real UI — D-pad keys on TV, taps on the phone — and checks playback by
-// comparing screen frames. Fake provider only (the emulator reaches it as 10.0.2.2).
+// comparing screen frames. Fake provider by default. --real adds current titles from a read-only copy of the addons.
 //   node test/android.mjs --tv [--build] [--apk=path] [--keep]       node test/android.mjs --phone …
 // Wipes app data before the run, so it refuses anything but an emulator (emulator-NNNN).
 import { spawn, execFileSync } from 'node:child_process';
@@ -176,6 +176,7 @@ if (REAL) {
     // The poster picture (its description is the name), not the search field or the label under it.
     const hit = await waitFor(async () => (dump() || []).find((n) => name.test(n.desc)), 40_000, 800);
     assert(hit, `no ${t.name} in the search results`);
+    sh('logcat -c');
     if (TV) { await key('DPAD_DOWN'); await focus(new RegExp('(?<!\\w )' + name.source), 'DPAD_LEFT', 8); /* results start at the left */ await key('DPAD_CENTER'); } else sh(`input tap ${hit.x} ${hit.y}`); // Down first: the field holds the same words
     const t0 = Date.now();
     const btn = await waitText(/^(Watch|Resume)/, 30_000);
@@ -189,20 +190,26 @@ if (REAL) {
     const early = brightness(f0, reg);
     shot(`r2-card-${t.type}-start`);
     assert(early > 12, `the card's top is black (brightness ${early.toFixed(1)}) while the source loads`);
-    sh('logcat -c');
-    const moving = await playing(150_000, reg);
+    // A disappearing backdrop or a source change can also change pixels. Compare only after a decoded frame.
+    const decoded = await waitFor(async () => plog().find((l) => /preview frame pos=\d+ muted=true/.test(l)), 150_000);
+    assert(decoded, 'no muted video frame rendered in the card');
+    const moving = await playing(30_000, reg);
     const first = (Date.now() - t0) / 1000;
     shot(`r2-card-${t.type}-playing`);
     assert(moving, "the title never played in the card's top");
     assert(label(btn).includes('Resume') && (!t.ep || label(btn).includes(t.ep)), `button says ${label(btn)}`);
     if (TV) await key('DPAD_CENTER'); else await tap(/^Resume/);
+    await sleep(4500); // wait out rotation and the controls before comparing two landscape frames
     const full = await playing(30_000);
-    await sleep(4000);
     shot(`r3-full-${t.type}`);
     const log = plog();
     const h = log.findIndex((l) => / handoff pos=/.test(l)), a = log.findIndex((l) => / adopted pos=/.test(l));
     assert(h >= 0 && a > h, `the player was not handed over: ${log.slice(-8).join(' / ')}`);
     const hp = +/handoff pos=(\d+)/.exec(log[h])[1], ap = +/adopted pos=(\d+)/.exec(log[a])[1];
+    const picture = log.slice(0, h).findLast((l) => l.includes('preview frame pos='));
+    assert(picture && picture.includes('muted=true') && log[h].includes('playing=true') && log[a].includes('muted=false'), 'expected muted preview playing at handoff and sound enabled after Resume');
+    const fp = +/frame pos=(\d+)/.exec(picture)[1];
+    assert(Math.abs(fp - t.at * 1000) <= 5000 && hp - fp >= 1000, `preview position: ${fp} → ${hp} ms (expected playback from ${t.at} s)`);
     const jumps = log.slice(h).filter((l) => /discontinuity| state=1 /.test(l));
     assert(!jumps.length, `reloaded or jumped after Resume: ${jumps.join(' / ')}`);
     assert(ap >= hp && ap - hp <= at(log[a]) - at(log[h]) + 1000, `position jumped: ${hp} → ${ap} ms`);
@@ -658,7 +665,21 @@ await r.step('settings: Browse addons dialog opens', async () => {
   return list ? (/Couldn't/.test(label(list)) ? 'dialog opens; list failed to load (no internet?)' : 'dialog opens, Official list loaded') : 'dialog opens; list still loading after 20 s';
 });
 
-await r.step('the app starts on the last channel watched', async () => {
+await r.step('start: the app opens on Home, not Live TV, by default', async () => {
+  const pid = await testerId(call);
+  assert((await call('GET', '/api/state?profile=' + pid)).profileData.settings.startOnLive === false, 'startOnLive is on by default');
+  await launch();
+  assert(await waitText(/Test movies/, 30_000), 'Home did not show');
+  await sleep(5000); // the last-channel jump would have happened by now
+  assert(!(dump() || []).some((x) => /other channels/.test(x.text)), 'opened in the player');
+  assert(await waitText(/Test movies/, 5000), 'left Home');
+  shot('14-start-home');
+  return 'Home';
+});
+
+await r.step('with "Start on the last TV channel watched" on, the app starts on the last channel watched', async () => {
+  const pid = await testerId(call);
+  await call('PUT', `/api/p/${pid}/settings`, { startOnLive: true });
   await launch();
   const on = await waitFor(async () => { const d = dump() || []; return d.some((x) => /other channels/.test(x.text)) && (d.find((x) => /^Kolnoa Test \d$/.test(x.text))?.text || '?'); }, 30_000);
   assert(on, 'did not open in the player');
@@ -667,6 +688,7 @@ await r.step('the app starts on the last channel watched', async () => {
   shot('14-resumed');
   await key('BACK');
   assert(await waitText(/Test movies|Kolnoa Test 1/, 10_000), 'Back did not leave the player');
+  await call('PUT', `/api/p/${pid}/settings`, { startOnLive: false });
 });
 
 await r.step('playlists: removing one takes its channels, favourites and numbers out of Live TV at once, and after a restart', async () => {
@@ -754,6 +776,7 @@ async function finish() {
     return `pid ${pid}`;
   });
   if (!args.has('--keep')) {
+    if (REAL) sh(`pm clear ${PKG}`); // discard the test copy of configured addon URLs
     try { execFileSync(ADB, ['-s', SERIAL, 'emu', 'kill'], { timeout: 20_000 }); } catch {} // the console call can hang on a busy emulator
     if (execFileSync(ADB, ['devices']).toString().includes(SERIAL)) try { execFileSync(ADB, ['-s', SERIAL, 'shell', 'reboot', '-p'], { timeout: 20_000 }); } catch {}
   }
