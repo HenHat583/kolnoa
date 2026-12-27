@@ -4,7 +4,7 @@
 import { chromium, _electron } from 'playwright-core';
 import fs from 'node:fs';
 import path from 'node:path';
-import { ROOT, RUN, args, arg, sleep, waitFor, provider, providerLog, engine, seed, addSecond, savedFor, api, testerId, report, assert, REAL_SERIES, REAL_MOVIE, realAddons, realLibrary, PROVIDER } from './lib.mjs';
+import { ROOT, RUN, args, arg, sleep, waitFor, provider, providerLog, engine, seed, addSecond, savedFor, api, testerId, report, assert, REAL_SERIES, REAL_MOVIE, REAL_ANIME, realAddons, realLibrary, PROVIDER } from './lib.mjs';
 import { execFileSync } from 'node:child_process';
 import { alignPiecewise, retime } from '../server/subsync.js';
 import { cueAt } from './cues.mjs';
@@ -94,8 +94,8 @@ if (REAL) {
   // frame, never a black box; Watch grows it into the player on the same <video> (no reload), position carried on.
   const card = async (t) => {
     // From search, like a catalog row (Continue watching goes straight to the details page).
-    await page.goto(base + '/#/search?q=' + encodeURIComponent(t.name)); await page.waitForSelector(`.poster:has-text("${t.name}")`, { timeout: 30_000 });
-    const poster = page.locator('.poster', { hasText: t.name }).first();
+    await page.goto(base + '/#/search?q=' + encodeURIComponent(t.name)); await page.waitForSelector(`.poster[href$="/${t.id}"]`, { timeout: 30_000 });
+    const poster = page.locator(`.poster[href$="/${t.id}"]`).first(); // by id: "Jujutsu Kaisen 0" (the film) is found too
     await poster.evaluate((el) => el.scrollIntoView({ block: 'center' }));
     await poster.hover(); await sleep(500);
     const t0 = Date.now();
@@ -112,9 +112,10 @@ if (REAL) {
       window.__card = v;
       window.__reloads = [];
       for (const event of ['loadstart', 'emptied', 'seeking', 'ended']) v.addEventListener(event, () => window.__reloads.push(event));
-      return { t: offset + v.currentTime, offset, muted: v.muted };
+      return { t: offset + v.currentTime, offset, muted: v.muted, src: decodeURIComponent(v.currentSrc) };
     }), 120_000, 500);
     assert(v1, 'the title never played in the card');
+    if (t.src) assert(t.src.test(v1.src), `not the ${t.addon} stream: ${v1.src.slice(0, 160)}`);
     const first = (Date.now() - t0) / 1000;
     await sleep(3000);
     await shot(`r2-card-${t.type}-playing`);
@@ -149,6 +150,7 @@ if (REAL) {
   };
   await r.step(`real: ${REAL_SERIES.name} ${REAL_SERIES.ep} plays in the card; Resume continues it full screen`, () => card(REAL_SERIES));
   await r.step(`real: ${REAL_MOVIE.name} plays in the card; Resume continues it full screen`, () => card(REAL_MOVIE));
+  await r.step(`real: anime ${REAL_ANIME.name} ${REAL_ANIME.ep}: the automatic source is ${REAL_ANIME.addon}`, () => card(REAL_ANIME));
   await r.step('real: Hebrew subtitles from the subtitle addons, shown automatically', async () => {
     await page.goto(base + '/#/search?q=' + encodeURIComponent(REAL_SERIES.name)); await page.locator('.poster', { hasText: REAL_SERIES.name }).first().click();
     await page.waitForSelector('.pv-body .meta-line', { timeout: 30_000 });

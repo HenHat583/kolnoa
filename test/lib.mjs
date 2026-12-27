@@ -116,10 +116,12 @@ export async function realAddons(call) {
 /** The test profile half-way through both (Continue watching row): the series resumes mid-episode, like Hen's card. */
 export const REAL_SERIES = { type: 'series', id: 'tt33043892', name: 'Dexter: Resurrection', video: 'tt33043892:2:4', ep: 'S2E4', at: 600 };
 export const REAL_MOVIE = { type: 'movie', id: 'tt12042730', name: 'Project Hail Mary', at: 900 };
+// Anime: the automatic pick must be AnimeIL's stream (Hebrew subtitles), ahead of Torrentio's 55 cached ones.
+export const REAL_ANIME = { type: 'series', id: 'tt12343534', name: 'Jujutsu Kaisen', video: 'tt12343534:1:1', ep: 'S1E1', at: 120, addon: 'AnimeIL-TV', src: /output\.m3u8/ };
 export async function realLibrary(call, pid) {
-  for (const [n, t] of [REAL_MOVIE, REAL_SERIES].entries()) { // the series last: first in the row
+  for (const [n, t] of [REAL_ANIME, REAL_MOVIE, REAL_SERIES].entries()) { // the series last: first in the row
     const m = (await (await fetch(`https://v3-cinemeta.strem.io/meta/${t.type}/${t.id}.json`)).json()).meta;
-    const now = new Date(Date.now() - (1 - n) * 60_000).toISOString();
+    const now = new Date(Date.now() - (2 - n) * 60_000).toISOString();
     await call('PUT', `/api/p/${pid}/library/${t.id}`, { _id: t.id, type: t.type, name: m.name, poster: m.poster, background: m.background, logo: m.logo, posterShape: 'poster',
       removed: false, temp: false, _ctime: now, _mtime: now, state: { video_id: t.video || t.id, timeOffset: t.at, duration: 3600, lastWatched: now, watched: [], timesWatched: 0 } });
   }

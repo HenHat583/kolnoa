@@ -229,6 +229,17 @@ object Store {
         "url" to kotlinx.serialization.json.JsonPrimitive(url), "lang" to kotlinx.serialization.json.JsonPrimitive(lang),
         "ref" to JsonArray(ref.map { (a, b) -> JsonObject(mapOf("start" to kotlinx.serialization.json.JsonPrimitive(a), "end" to kotlinx.serialization.json.JsonPrimitive(b))) }),
     ))) as JsonObject
+    /** The order the player tries sources in: server/rank.js (AnimeIL first, binge group, resolution vs seeders).
+     *  Streams in addon order; the same list back unchanged if the engine can't answer. */
+    suspend fun rankStreams(streams: List<J>, bg: String?): List<J> = if (streams.size < 2) streams else runCatching {
+        val body = mutableMapOf<String, kotlinx.serialization.json.JsonElement>("streams" to JsonArray(streams))
+        if (bg != null) body["bg"] = kotlinx.serialization.json.JsonPrimitive(bg)
+        (Http.request("POST", "$E/api/streams/rank", JsonObject(body)) as JsonObject).objs("streams")
+    }.getOrDefault(streams)
+    /** Anime by its meta (genre Anime, Animation from Japan, kitsu/anilist/mal id): server/rank.js isAnime. */
+    suspend fun isAnime(meta: J, id: String): Boolean = runCatching {
+        (Http.request("POST", "$E/api/streams/rank", JsonObject(mapOf("meta" to meta, "id" to kotlinx.serialization.json.JsonPrimitive(id)))) as JsonObject).bool("anime")
+    }.getOrDefault(false)
     /** Whether a source answers: its first bytes within 10 s (a torrent: peers found, data flowing). The player races sources
      *  with it. true = up, false = clearly dead (an error), null = no answer yet (slow, not dead). */
     suspend fun alive(url: String, headers: Map<String, String>): Boolean? = runCatching {

@@ -168,7 +168,7 @@ private fun Card(nav: NavHostController, req: Preview.Req) {
         // The first answers, plus a moment for slower addons higher in the list (the same order the player uses).
         while (got.isEmpty() && job.isActive) delay(150)
         repeat(8) { if (job.isActive) delay(150) }
-        fun ordered() = got.sortedWith(compareBy({ it.int("_o") ?: 0 }, { it.int("_i") ?: 0 }))
+        suspend fun ordered() = Store.rankStreams(got.toList().sortedWith(compareBy({ it.int("_o") ?: 0 }, { it.int("_i") ?: 0 })), null)
         streams = ordered().distinctBy(::streamKey)
         fetched = true
         // Keep late answers as fallbacks without changing the index of a source already playing.
@@ -212,7 +212,7 @@ private fun Card(nav: NavHostController, req: Preview.Req) {
                 if (handed || at != index || source == null) return
                 if (debridClip(source, player.duration)) return skip()
                 showing = true
-                Log.i(PlayerLog.TAG, "preview frame pos=${player.currentPosition} muted=${player.volume == 0f}")
+                Log.i(PlayerLog.TAG, "preview frame pos=${player.currentPosition} muted=${player.volume == 0f} source=${source?.str("_addonName")} #$at")
             }
         }
         player.addListener(l)

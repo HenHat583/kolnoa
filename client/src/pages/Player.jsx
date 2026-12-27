@@ -1,6 +1,7 @@
 import { useEffect, useLayoutEffect, useMemo, useReducer, useRef, useState } from 'react';
 import { Icon, Spinner, useAddons, useSettings, useAsync } from '../components.jsx';
-import { getMeta, fetchAll } from '../lib/addons.js';
+import { getMeta, fetchAll, supports } from '../lib/addons.js';
+import { rankStreams, isAnime, isAnimeIL } from '../../../server/rank.js';
 import { getState, saveProgress, finishVideo, saveSettings } from '../lib/store.js';
 import { useRoute, usePlayerRoute, go, href } from '../lib/router.js';
 import { unb64, fmtTime, fmtBytes, langName, sameLang, episodeLabel, releasedOf, sortVideos, escapeHtml, FITS, usePictureFit } from '../lib/util.js';
@@ -70,6 +71,8 @@ const getJson = async (url, ms = 30000) => {
 };
 
 const SWITCH_AFTER = 10; // seconds a source gets to start before the next one is tried
+// AnimeIL's HLS goes through ffmpeg here (probe + keyframe + cut: ~6-12 s from a resume point); it is the one wanted.
+const budget = (s) => (isAnimeIL(s) ? 25 : SWITCH_AFTER);
 const RACE = 3; // sources warmed up (checked, torrents started) while one is loading
 const playable = (s) => s.url || s.infoHash || s.ytId;
 const streamKey = (s) => (s.infoHash ? `${s.infoHash.toLowerCase()}:${s.fileIdx ?? ''}` : s.url || s.ytId);
@@ -82,7 +85,8 @@ export const streamLabel = (s) => ({
   detail: (s.description || s.title || (s.infoHash ? 'Torrent' : 'Direct link')).split('\n').filter(Boolean).slice(0, 2).join(' · '),
 });
 
-// Picks a source by itself: the given one (resume / catch-up / recording) or the addons' streams in addon order.
+// Picks a source by itself: the given one (resume / catch-up / recording) or the addons' streams in the order of
+// server/rank.js (AnimeIL first, then addon order with seeded torrents weighed by resolution vs seeders).
 // While one loads, the next few are warmed up in the engine; a source that errors, or doesn't start within 10 s, is
 // replaced by the warmed one that answered first (else the next one not known dead). "Source" switches by hand.
 export default function Player() {
@@ -114,17 +118,27 @@ export default function Player() {
     const seen = new Set(given.current ? [streamKey(given.current)] : []);
     const flush = () => {
       ready = true; clearTimeout(timer);
-      const add = got.splice(0)
-        .sort((a, b) => (bg ? (b.behaviorHints?.bingeGroup === bg) - (a.behaviorHints?.bingeGroup === bg) : 0) || a._o - b._o || a._i - b._i)
+      const add = rankStreams(got.splice(0).sort((a, b) => a._o - b._o || a._i - b._i), { bg })
         .filter((x) => !seen.has(streamKey(x)) && seen.add(streamKey(x)));
       if (live) setList((prev) => [...(prev || []), ...add]);
     };
+    // Anime: AnimeIL (Hebrew subtitles) goes first, so its answer is waited for (up to 15 s) before the first pick.
+    const ail = addons.find((a) => /anime\s*il/i.test(a.manifest.name) && supports(a, 'stream', type, videoId));
+    let ailDone = !ail, anime = false;
+    if (ail) getMeta(addons, type, id).then((m) => { anime = isAnime(m, id); }, () => {});
+    const t0 = Date.now();
+    const due = () => {
+      if (ready) return flush();
+      if (anime && !ailDone && Date.now() - t0 < 15000) { clearTimeout(timer); timer = setTimeout(due, 500); return; }
+      flush();
+    };
     fetchAll(addons, 'stream', type, videoId, null, ({ addon, res }) => {
+      if (addon === ail) ailDone = true;
       if (!live || !res?.streams?.length) return;
       const o = addons.indexOf(addon);
       got.push(...res.streams.filter(playable).map((x, i) => ({ ...x, _addon: addon.transportUrl, _addonName: addon.manifest.name, _o: o, _i: i })));
-      if (ready) flush(); else timer ||= setTimeout(flush, 5000); // give slower, higher-priority addons a moment
-    }).finally(flush);
+      if (ready) flush(); else timer ||= setTimeout(due, 5000); // give slower, higher-priority addons a moment
+    }).finally(() => { ailDone = true; flush(); });
     return () => { live = false; clearTimeout(timer); };
   }, []);
 
@@ -173,9 +187,10 @@ export default function Player() {
   useEffect(() => {
     if (started || exhausted || !list?.[idx]) return;
     const t0 = Date.now();
-    setLeft(SWITCH_AFTER);
+    const b = budget(list[idx]);
+    setLeft(b);
     const iv = setInterval(() => {
-      const l = SWITCH_AFTER - Math.round((Date.now() - t0) / 1000);
+      const l = b - Math.round((Date.now() - t0) / 1000);
       setLeft(Math.max(0, l));
       // Out of time: move on, unless nothing else is left to try (then this one gets all the time it needs).
       if (l <= 0 && untried().length) { clearInterval(iv); failed(); }

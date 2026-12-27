@@ -13,6 +13,7 @@ import * as dvr from './dvr.js';
 import * as recorder from './recorder.js';
 import { toSrt } from './subs.js';
 import { alignPiecewise, retime } from './subsync.js';
+import { rankStreams, isAnime } from './rank.js';
 
 const PORT = process.env.PORT != null ? +process.env.PORT : 8787;
 const HOST = process.env.HOST || '0.0.0.0';
@@ -216,6 +217,11 @@ async function api(req, res, url) {
     const sync = alignPiecewise(Array.isArray(ref) ? ref : [], cues);
     const apply = sync.confident && (sync.scale !== 1 || sync.segments.some((g) => Math.abs(g.offset) >= 0.3));
     return json(res, { cues: apply ? retime(cues, sync) : cues, sync: { ...sync, applied: apply } });
+  }
+  // The order the player tries sources in (server/rank.js; the desktop client imports it, Android asks here).
+  if (p === '/api/streams/rank' && M === 'POST') {
+    const { streams, bg, meta, id } = await body(req);
+    return json(res, { streams: rankStreams(Array.isArray(streams) ? streams : [], { bg }), anime: isAnime(meta, id) });
   }
   if (p === '/api/hash') return json(res, await media.videoHash(media.assertHttp(q.get('url')), headers));
   if ((m = p.match(/^\/api\/torrent\/([0-9a-fA-F]{40})\/stats$/))) return json(res, await (await withTorrent()).stats(m[1], q.getAll('tr')));

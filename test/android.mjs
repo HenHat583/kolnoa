@@ -7,7 +7,7 @@ import { spawn, execFileSync } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { ROOT, PROVIDER, args, arg, sleep, waitFor, provider, providerLog, seed, addSecond, savedFor, api, testerId, report, assert, REAL_SERIES, REAL_MOVIE, realAddons, realLibrary } from './lib.mjs';
+import { ROOT, PROVIDER, args, arg, sleep, waitFor, provider, providerLog, seed, addSecond, savedFor, api, testerId, report, assert, REAL_SERIES, REAL_MOVIE, REAL_ANIME, realAddons, realLibrary } from './lib.mjs';
 
 const TV = !args.has('--phone');
 const FLAVOR = TV ? 'tv' : 'mobile';
@@ -165,7 +165,7 @@ if (REAL) {
   // card's top, muted, over its backdrop until the first frame — never a black box; Resume hands the same player on.
   const card = async (t) => {
     if (find(/^Browse$/)) { await key('BACK'); await sleep(1000); } // a card left open by a failed step
-    const name = new RegExp(t.name.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'));
+    const name = new RegExp(t.name.replace(/[.*+?^${}()|[\]\\]/g, '\\$&') + (t.addon ? '$' : '')); // anime: not "Jujutsu Kaisen 0" (the film)
     if (TV) {
       await key('DPAD_LEFT', 'DPAD_LEFT'); await focus(/^Search$/, 'DPAD_DOWN'); await key('DPAD_CENTER'); await sleep(1500);
       await key('DPAD_RIGHT'); await focus(/Search movies/, 'DPAD_UP', 4); await key('DPAD_CENTER'); await sleep(800);
@@ -177,7 +177,12 @@ if (REAL) {
     const hit = await waitFor(async () => (dump() || []).find((n) => name.test(n.desc)), 40_000, 800);
     assert(hit, `no ${t.name} in the search results`);
     sh('logcat -c');
-    if (TV) { await key('DPAD_DOWN'); await focus(new RegExp('(?<!\\w )' + name.source), 'DPAD_LEFT', 8); /* results start at the left */ await key('DPAD_CENTER'); } else sh(`input tap ${hit.x} ${hit.y}`); // Down first: the field holds the same words
+    if (TV) { // results start at the left; a series can be in the row under the films
+      let ok = false;
+      for (let row = 0; row < 3 && !ok; row++) { await key('DPAD_DOWN'); ok = await focus(new RegExp('(?<!\\w )' + name.source), 'DPAD_LEFT', 8).then(() => true, () => false); }
+      assert(ok, `no ${t.name} poster to focus`);
+      await key('DPAD_CENTER');
+    } else sh(`input tap ${hit.x} ${hit.y}`); // Down first: the field holds the same words
     const t0 = Date.now();
     const btn = await waitText(/^(Watch|Resume)/, 30_000);
     assert(btn, 'no preview card');
@@ -193,6 +198,7 @@ if (REAL) {
     // A disappearing backdrop or a source change can also change pixels. Compare only after a decoded frame.
     const decoded = await waitFor(async () => plog().find((l) => /preview frame pos=\d+ muted=true/.test(l)), 150_000);
     assert(decoded, 'no muted video frame rendered in the card');
+    if (t.addon) assert(decoded.includes(`source=${t.addon} `), `the card picked another source: ${decoded}`);
     const moving = await playing(30_000, reg);
     const first = (Date.now() - t0) / 1000;
     shot(`r2-card-${t.type}-playing`);
@@ -220,6 +226,7 @@ if (REAL) {
   };
   await r.step(`real: ${REAL_SERIES.name} ${REAL_SERIES.ep} plays in the card; Resume continues it full screen`, () => card(REAL_SERIES));
   await r.step(`real: ${REAL_MOVIE.name} plays in the card; Resume continues it full screen`, () => card(REAL_MOVIE));
+  await r.step(`real: anime ${REAL_ANIME.name} ${REAL_ANIME.ep}: the automatic source is ${REAL_ANIME.addon}`, () => card(REAL_ANIME));
   await finish();
 }
 

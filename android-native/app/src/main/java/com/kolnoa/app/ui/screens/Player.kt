@@ -83,7 +83,7 @@ fun streamUrl(s: J): Pair<String, Map<String, String>> {
 private data class Sub(val url: String, val lang: String, val origin: String)
 
 /**
- * Movies and episodes. Picks the source by itself — the resumed stream, then the addons' streams in addon order
+ * Movies and episodes. Picks the source by itself — the resumed stream, then the addons' streams in server/rank.js order
  * (same binge group first for the next episode). One that errors or doesn't start within 90 s is replaced by the
  * next; "Source" switches by hand, keeping the position.
  */
@@ -131,16 +131,29 @@ fun PlayerScreen(nav: NavHostController, type: String, id: String, videoId: Stri
         val got = mutableListOf<J>()
         var ready = given != null
         val flushAt = mutableLongStateOf(0L)
-        fun flush() {
+        suspend fun flush() {
             ready = true
-            val add = got.sortedWith(compareBy({ if (bg != null && it.obj("behaviorHints")?.str("bingeGroup") == bg) 0 else 1 }, { it.int("_o") ?: 0 }, { it.int("_i") ?: 0 })).filter { seen.add(streamKey(it)) }
+            val batch = got.sortedWith(compareBy({ it.int("_o") ?: 0 }, { it.int("_i") ?: 0 }))
             got.clear()
+            val add = Store.rankStreams(batch, bg).filter { seen.add(streamKey(it)) }
             list = (list ?: emptyList()) + add
+            Log.i(PlayerLog.TAG, "sources ${list?.size} first=${list?.firstOrNull()?.str("_addonName")}")
         }
+        // Anime: AnimeIL (Hebrew subtitles) goes first (server/rank.js), so its answer is waited for, up to 15 s.
+        val ail = st.addons.firstOrNull { Regex("anime\\s*il", RegexOption.IGNORE_CASE).containsMatchIn(it.name) && it.supports("stream", type, videoId) }
+        var ailDone = ail == null
+        var anime = false
+        if (ail != null) launch { anime = runCatching { Store.isAnime(Addons.meta(st.addons, type, id), id) }.getOrDefault(false) }
+        val t0 = System.currentTimeMillis()
         launch {
-            while (!ready) { delay(250); if (flushAt.longValue in 1..System.currentTimeMillis()) flush() }
+            while (!ready) {
+                delay(250)
+                val waitAil = anime && !ailDone && System.currentTimeMillis() - t0 < 15_000
+                if (flushAt.longValue in 1..System.currentTimeMillis() && !waitAil) flush()
+            }
         }
         Addons.all(st.addons, "stream", type, videoId) { a, res ->
+            if (a == ail) ailDone = true
             val o = st.addons.indexOf(a)
             res?.objs("streams")?.filter(::playable)?.forEachIndexed { i, s -> got += s.with("_addon" to a.transportUrl, "_addonName" to a.name, "_o" to o, "_i" to i) }
             if (ready) flush() else if (got.isNotEmpty() && flushAt.longValue == 0L) flushAt.longValue = System.currentTimeMillis() + 5000 // slower, higher-priority addons get a moment
