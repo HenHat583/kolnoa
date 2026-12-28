@@ -361,3 +361,67 @@ html.kn-tv .topbar { padding-top: 8px; padding-bottom: 8px; }
   .guide-hero .actions { justify-content: flex-start; width: 100%; }
   .guide-row { height: 56px; }
 }
+
+/* ---- the full-screen live player, 0.9.9: the OSD in the Live TV page's language (lit logo tiles, glow, LIVE dot,
+   accent progress), inspired by BobTV like the page. */
+.osd-art { position: relative; flex: none; width: 136px; aspect-ratio: 16 / 10; border-radius: 14px; display: grid; place-items: center; overflow: hidden;
+  background: radial-gradient(120% 90% at 50% 10%, rgba(var(--glow), .5), #17141f 74%); box-shadow: inset 0 0 0 1px rgba(255,255,255,.1), 0 14px 36px -16px rgba(var(--glow), .9); }
+.osd-art .ch-num { position: absolute; top: 6px; inset-inline-start: 9px; font-size: 12px; font-weight: 600; color: rgba(255,255,255,.75); min-width: 0; }
+.osd-art.small { width: 64px; border-radius: 10px; box-shadow: inset 0 0 0 1px rgba(255,255,255,.12); }
+.osd-art.small .tile-logo.fallback { font-size: 15px; }
+.osd-art.mini { width: 58px; border-radius: 9px; background: radial-gradient(120% 90% at 50% 10%, #2a2a34, #15151b 70%); box-shadow: inset 0 0 0 1px rgba(255,255,255,.08); }
+.osd-art.mini .tile-logo.fallback { font-size: 13px; }
+
+.mini-guide.osd { left: 32px; transform: none; bottom: 118px; width: min(780px, calc(100vw - 64px)); gap: 18px; padding: 16px 18px; border-radius: 20px; border: 1px solid rgba(255,255,255,.1);
+  background: linear-gradient(110deg, rgba(var(--glow), .3), rgba(var(--glow), .08) 55%, rgba(14,13,20,.2)), rgba(14,13,20,.84);
+  backdrop-filter: blur(16px) saturate(1.2); box-shadow: 0 24px 60px -20px rgba(0,0,0,.8), 0 0 0 1px rgba(var(--glow), .14);
+  animation: osd-in .32s var(--ease-out); }
+.mini-guide.osd.browsing { border-color: rgba(255,255,255,.55); }
+@keyframes osd-in { from { opacity: 0; transform: translateY(12px); } }
+.mini-guide.osd .mg-text { gap: 3px; }
+.osd-kicker { display: flex; align-items: center; gap: 10px; font-size: 12px; color: #cfcbe0; }
+.osd-live { display: inline-flex; align-items: center; gap: 6px; font-size: 11px; font-weight: 700; letter-spacing: .05em; text-transform: uppercase; color: #fff; }
+.osd-live::before { content: ''; width: 7px; height: 7px; border-radius: 50%; background: #e11d48; box-shadow: 0 0 10px #e11d48; animation: live-pulse 2s ease-in-out infinite; }
+@keyframes live-pulse { 50% { box-shadow: 0 0 2px #e11d48; opacity: .7; } }
+.osd-name b { font-size: 24px; font-weight: 700; letter-spacing: -.01em; }
+.osd-now { font-size: 16px; color: var(--text); }
+.osd-prog { width: min(100%, 360px); margin: 6px 0 4px; height: 4px; }
+.mini-guide.osd .hint { margin-top: 2px; font-size: 12px; }
+.mini-guide.osd .osd-step { width: 40px; height: 40px; border-radius: 50%; font-size: 24px; background: rgba(255,255,255,.06); }
+.mini-guide.osd .osd-step:hover { background: rgba(255,255,255,.14); }
+@media (prefers-reduced-motion: reduce) { .mini-guide.osd, .osd-live::before { animation: none; } }
+
+.live-player.full .player-top { gap: 12px; }
+.live-player.full .player-title { font-size: 18px; font-weight: 650; }
+.live-player.full .live-controls { padding: 70px 26px 18px; gap: 8px; background: linear-gradient(transparent, rgba(8,8,12,.6) 40%, rgba(8,8,12,.92)); }
+.live-player.full .live-controls .buttons { gap: 6px; }
+.live-player.full .live-controls .icon-btn { width: 44px; height: 44px; border-radius: 50%; transition: background .15s, transform .12s var(--ease-out); }
+.live-player.full .live-controls .icon-btn:hover, .live-player.full .live-controls .icon-btn:focus-visible { background: rgba(255,255,255,.14); }
+.live-player.full .live-controls .icon-btn:active { transform: scale(.94); }
+.live-player.full .live-badge { display: inline-flex; align-items: center; gap: 7px; font-size: 12px; padding: 6px 12px; border-radius: 999px; margin-left: 8px; background: rgba(225,29,72,.22); box-shadow: inset 0 0 0 1px rgba(225,29,72,.7); }
+.live-player.full .live-badge::before { content: ''; width: 7px; height: 7px; border-radius: 50%; background: #e11d48; box-shadow: 0 0 10px #e11d48; }
+.live-player.full .live-badge.behind { background: rgba(255,255,255,.1); box-shadow: inset 0 0 0 1px rgba(255,255,255,.25); }
+.live-player.full .live-badge.behind::before { background: #8a8796; box-shadow: none; }
+.live-player.full .seek.dvr span { font-size: 13px; font-variant-numeric: tabular-nums; color: #d8d5e6; }
+.live-player.full .live-controls .small-btn { border-radius: 999px; background: rgba(255,255,255,.08); }
+.live-player.full .paused-badge { top: 86px; right: 32px; padding: 8px 16px; background: rgba(14,13,20,.8); backdrop-filter: blur(10px); border: 1px solid rgba(255,255,255,.1); }
+
+.digits { top: 32px; right: 40px; display: grid; justify-items: end; padding: 12px 22px 14px; border-radius: 18px; font-size: 60px; line-height: 1; text-shadow: none;
+  background: linear-gradient(135deg, rgba(var(--glow), .4), rgba(var(--glow), .1)), rgba(14,13,20,.85); border: 1px solid rgba(var(--glow), .5); box-shadow: 0 18px 50px -18px rgba(var(--glow), .9); }
+.digits small { font-size: 12px; font-weight: 600; letter-spacing: .06em; text-transform: uppercase; color: #d8d3f3; margin-bottom: 6px; }
+
+.ch-picker-panel { border-radius: 0 22px 22px 0; border-right: 1px solid rgba(255,255,255,.08); background: linear-gradient(160deg, rgba(var(--glow), .16), transparent 45%), rgba(14,13,20,.94); backdrop-filter: blur(14px); }
+.ch-picker-groups { padding-top: 18px !important; }
+.ch-picker-groups button { border-radius: 999px; padding: 9px 14px; }
+.ch-picker-list button { padding: 8px 10px; border-radius: 14px; gap: 12px; }
+.ch-picker-list button .ch-num { min-width: 26px; font-size: 13px; color: var(--muted); }
+.ch-picker button.playing { background: linear-gradient(90deg, rgba(var(--glow), .34), rgba(var(--glow), .1)); box-shadow: inset 0 0 0 1px rgba(var(--glow), .55); }
+.ch-picker button.playing b::after { content: ''; display: inline-block; width: 7px; height: 7px; margin-inline-start: 8px; vertical-align: middle; border-radius: 50%; background: #e11d48; box-shadow: 0 0 8px #e11d48; }
+.ch-picker ul.active button.on { box-shadow: 0 0 0 2px var(--text); }
+.ch-picker-list .ch-prog i { background: var(--accent-2); }
+@media (max-width: 760px) {
+  .mini-guide.osd { left: 12px; width: calc(100vw - 24px); bottom: 96px; gap: 12px; padding: 12px; }
+  .mini-guide.osd .osd-art { width: 92px; }
+  .mini-guide.osd .osd-step { display: none; }
+  .osd-name b { font-size: 19px; }
+}

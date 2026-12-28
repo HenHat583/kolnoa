@@ -442,23 +442,26 @@ function Watch({ org, list, chId, g, tv }) {
 
   return (
     <div className="watch">
-      <LivePlayer key={ch.id} ch={ch} full title={`${org.numberOf(ch.id) ?? ''} ${ch.name}`} subtitle={now?.t} onBack={back} onZap={zap} onGuide={() => go(['tv', 'guide'], { g })}
+      <LivePlayer key={ch.id} ch={ch} full art={<div className="osd-art small"><TileLogo ch={ch} /></div>} title={`${org.numberOf(ch.id) ?? ''} ${ch.name}`} subtitle={now?.t} onBack={back} onZap={zap} onGuide={() => go(['tv', 'guide'], { g })}
         onChannels={() => setPicker(true)} onLast={hist.current.last ? last : null}
         recording={!!recNow} onRecord={() => (recNow ? stopRecording(recNow.id) : record(ch, now))}
         epg={epg[ch.id]} archive={ch.archive > 0} />
-      {digits && <div className="digits">{digits}</div>}
+      {digits && <div className="digits"><small>Channel</small>{digits}</div>}
       {banner && !picker && shown && (
-        <div className={'mini-guide' + (browse ? ' browsing' : '')}>
-          <button className="icon-btn" onClick={() => setBrowse((b) => b - 1)} aria-label="What's on the previous channel">‹</button>
-          <Logo ch={shown} size={64} />
+        // The info card, in the Live TV page's language: the logo on its lit tile, LIVE, the name, what's on and its progress.
+        <div className={'mini-guide osd' + (browse ? ' browsing' : '')} key={shown.id}>
+          <button className="icon-btn osd-step" onClick={() => setBrowse((b) => b - 1)} aria-label="What's on the previous channel">‹</button>
+          <div className="osd-art"><TileLogo ch={shown} /><span className="ch-num">{org.numberOf(shown.id)}</span></div>
           <div className="mg-text">
-            <div><span className="ch-num">{org.numberOf(shown.id)}</span> <b>{shown.name}</b> <small className="muted">{groupLabel(g)}</small></div>
-            {sNow ? <div><time>{hm(sNow.s)}–{hm(sNow.e)}</time> {sNow.t}<span className="ch-prog wide"><i style={{ width: pct(sNow) }} /></span></div> : <div className="muted small">No guide for this channel</div>}
+            <div className="osd-kicker"><span className="osd-live">Live</span><small>{groupLabel(g)}</small>{sNow && <small>{hm(sNow.s)}–{hm(sNow.e)}</small>}</div>
+            <div className="osd-name"><b>{shown.name}</b></div>
+            {sNow ? <div className="osd-now">{sNow.t}</div> : <div className="muted small">No guide for this channel</div>}
+            {sNow && <span className="tile-prog osd-prog"><i style={{ width: pct(sNow) }} /></span>}
             {sNext && <div className="muted small">Next {hm(sNext.s)} · {sNext.t}</div>}
             <div className="muted small hint">{browse ? 'Enter: watch this channel · Esc: back' : '◀ ▶ what’s on other channels · Enter: channel list · 0: last channel'}</div>
           </div>
           {browse !== 0 && <button className="btn primary" onClick={() => zapTo(shown)}>Watch</button>}
-          <button className="icon-btn" onClick={() => setBrowse((b) => b + 1)} aria-label="What's on the next channel">›</button>
+          <button className="icon-btn osd-step" onClick={() => setBrowse((b) => b + 1)} aria-label="What's on the next channel">›</button>
         </div>
       )}
       {picker && <ChannelPicker org={org} g={list.includes(ch) ? g : ALL} chId={ch.id} keyRef={pickerKey} onClose={() => setPicker(false)} onPick={(c, grp) => { setPicker(false); zapTo(c, grp); }} />}
@@ -505,7 +508,7 @@ function ChannelPicker({ org, g, chId, keyRef, onPick, onClose }) {
               <li key={c.id}>
                 <button className={(i === sel ? 'on' : '') + (c.id === chId ? ' playing' : '')} onClick={() => onPick(c, grp)}>
                   <span className="ch-num">{org.numberOf(c.id)}</span>
-                  <Logo ch={c} size={36} />
+                  <span className="osd-art mini"><TileLogo ch={c} /></span>
                   <span className="ch-text">
                     <b>{c.name}</b>
                     {now ? <small>{hm(now.s)} {now.t}</small> : <small className="muted">{c.group}</small>}

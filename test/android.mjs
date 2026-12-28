@@ -299,8 +299,12 @@ if (REAL) {
   });
   // Hen's card (from search, like a catalog row: Continue watching goes straight to the player): the title plays in the
   // card's top, muted, over its backdrop until the first frame — never a black box; Resume hands the same player on.
+  // The series card runs the full portal (emulators report 192 MB, so they'd get the weak-device fade), the others the
+  // calm fade; both are screen-recorded around Watch and cut into a frame strip (r3-portal-<kind>-strip.png).
   const card = async (t) => {
     if (find(/^Browse$/)) { await key('BACK'); await settle(1000); } // a card left open by a failed step
+    const motion = t === REAL_SERIES ? 'full' : 'calm';
+    sh(`setprop debug.kolnoa.motion ${motion}`);
     const name = new RegExp(t.name.replace(/[.*+?^${}()|[\]\\]/g, '\\$&') + (t.addon ? '$' : '')); // anime: not "Jujutsu Kaisen 0" (the film)
     if (TV) {
       await key('DPAD_LEFT', 'DPAD_LEFT'); await focus(/^Search$/, 'DPAD_DOWN'); await key('DPAD_CENTER'); await waitText(/Search movies/, 10_000);
@@ -342,11 +346,22 @@ if (REAL) {
     assert(moving, "the title never played in the card's top");
     assert(label(btn).includes('Resume') && (!t.ep || label(btn).includes(t.ep)), `button says ${label(btn)}`);
     // Capture the transition before the usual tap/key helper's settling delay.
+    sh('rm -f /sdcard/portal.mp4');
+    const rec = spawn(ADB, ['-s', SERIAL, 'shell', 'screenrecord', '--time-limit', '4', '--bit-rate', '12000000', '/sdcard/portal.mp4'], { stdio: 'ignore' });
+    // screenrecord takes 0.5-3 s to start on a software-rendered emulator: wait for its file, then a moment more.
+    await waitFor(async () => /portal\.mp4/.test(sh('ls /sdcard/portal.mp4 2>/dev/null; true')), 8000, 100); await sleep(400);
     if (TV) press('DPAD_CENTER');
     else touch(btn.x, btn.y);
     await sleep(130);
     shot(`r3-portal-${kind}`);
     await sleep(4500); // wait out rotation and the controls before comparing two landscape frames
+    await new Promise((res) => (rec.exitCode != null ? res() : rec.once('exit', res)));
+    const strip = path.join(r.dir, `r3-portal-${kind}-strip.png`), mp4 = path.join(r.dir, `r3-portal-${kind}.mp4`);
+    try {
+      fs.writeFileSync(mp4, adb('exec-out', 'cat', '/sdcard/portal.mp4'));
+      // The first 1.5 s, 12 frames a second (the portal is 520 ms, the calm fade 220 ms, then the player).
+      execFileSync((await import('ffmpeg-static')).default, ['-y', '-v', 'error', '-i', mp4, '-vf', `fps=12,scale=${TV ? 480 : 270}:-1:flags=lanczos,format=rgb24,tile=6x3`, '-frames:v', '1', strip]);
+    } catch (e) { console.log('portal strip failed:', e.message); }
     const full = await playing(30_000);
     shot(`r3-full-${kind}`);
     const log = plog();
@@ -364,11 +379,12 @@ if (REAL) {
     assert(hp >= t.at * 1000 - 5000, `the card did not start at the resume point: ${hp} ms`);
     assert(full, 'not playing full screen after Resume');
     await key('BACK'); await settle(1500);
-    return `backdrop ${early.toFixed(0)}/255 at once; picture moving in the card ${first.toFixed(1)} s after the tap; Resume: same player, ${(hp / 1000).toFixed(1)} → ${(ap / 1000).toFixed(1)} s, no reload/seek`;
+    return `${motion} motion (strip r3-portal-${kind}-strip.png); backdrop ${early.toFixed(0)}/255 at once; picture moving in the card ${first.toFixed(1)} s after the tap; Resume: same player, ${(hp / 1000).toFixed(1)} → ${(ap / 1000).toFixed(1)} s, no reload/seek`;
   };
   await step(`real: ${REAL_SERIES.name} ${REAL_SERIES.ep} plays in the card; Resume continues it full screen`, () => card(REAL_SERIES));
   await step(`real: ${REAL_MOVIE.name} plays in the card; Resume continues it full screen`, () => card(REAL_MOVIE));
   await step(`real: anime ${REAL_ANIME.name} ${REAL_ANIME.ep}: the automatic source is ${REAL_ANIME.addon}`, () => card(REAL_ANIME));
+  sh("setprop debug.kolnoa.motion ''");
   await finish();
 }
 

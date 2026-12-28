@@ -1,6 +1,7 @@
 // Live TV with Hen's real playlist (read only: the same public M3U link his desktop app uses, added to an isolated test
 // engine; his own app, account and data are not touched). Screenshots of the channel wall and the TV guide.
-//   node test/live-shots.mjs [--root=<checkout>] [--tag=after] [--phone]
+//   node test/live-shots.mjs [--root=<checkout>] [--tag=after] [--phone] [--watch] (adds the full-screen player: info card,
+//   controls, channel list, browsing; a public iptv-org stream is opened, never Hen's paid provider)
 import fs from 'node:fs';
 import path from 'node:path';
 import { spawn } from 'node:child_process';
@@ -34,6 +35,33 @@ try {
   await page.screenshot({ path: path.join(out, `${tag}-live${phone ? '-phone' : ''}.png`) });
   if (process.argv.includes('--debug')) console.log(await page.evaluate(() => ['.lt-stage', '.lt-stage .preview', '.lt-stage .schedule', '.lt-stage .live-player', '.lt-grid'].map((s) => { const e = document.querySelector(s); if (!e) return s + ' none'; const r = e.getBoundingClientRect(), c = getComputedStyle(e); return `${s} y=${r.y|0} h=${r.height|0} disp=${c.display} gtr=${c.gridTemplateRows}`; }).join('\n') + ' scrollY=' + scrollY));
   await page.screenshot({ path: path.join(out, `${tag}-live-full${phone ? '-phone' : ''}.png`), fullPage: true });
+  if (process.argv.includes('--watch')) {
+    const sfx = phone ? '-phone' : '';
+    // A channel that plays: the first of these whose stream answers (public iptv-org links come and go).
+    let watched = null;
+    for (const c of [kan, ...chans.filter((x) => x !== kan)].slice(0, 12)) {
+      await page.goto(base + '/#/tv/watch?g=__all&ch=' + encodeURIComponent(c.id));
+      const ok = await waitFor(() => page.evaluate(() => { const v = document.querySelector('.live-player video'); return v && v.currentTime > 1 && !v.paused; }), 25_000, 500);
+      if (ok) { watched = c; break; }
+    }
+    if (!watched) throw new Error('no public channel played');
+    console.log(tag, 'watching', watched.name);
+    await page.mouse.move(5, 5); await page.keyboard.press('ArrowUp'); await page.keyboard.press('ArrowDown'); // zap away and back: the info card shows
+    await waitFor(() => page.evaluate(() => { const v = document.querySelector('.live-player video'); return v && v.currentTime > 1; }), 25_000, 500);
+    await page.waitForSelector('.mini-guide', { timeout: 8000 }).catch(() => {}); await sleep(1200);
+    await page.screenshot({ path: path.join(out, `${tag}-watch-info${sfx}.png`) });
+    await page.keyboard.press('ArrowRight'); await sleep(1500);
+    await page.screenshot({ path: path.join(out, `${tag}-watch-browse${sfx}.png`) });
+    await page.keyboard.press('Escape'); await sleep(800);
+    await page.mouse.move(700, 420); await sleep(200); await page.mouse.move(720, 430); await sleep(900);
+    await page.screenshot({ path: path.join(out, `${tag}-watch-controls${sfx}.png`) });
+    await page.mouse.move(5, 5); await sleep(4800);
+    await page.evaluate(() => document.activeElement?.blur()); await page.keyboard.press('Enter'); await sleep(2500);
+    await page.screenshot({ path: path.join(out, `${tag}-watch-list${sfx}.png`) });
+    await page.keyboard.press('Escape'); await sleep(500);
+    const live = (await call('GET', '/api/state')).server?.liveSessions;
+    console.log(tag, 'live sessions while watching', live);
+  }
   await page.goto(base + '/#/tv/guide?g=__all'); await sleep(5000);
   await page.screenshot({ path: path.join(out, `${tag}-guide${phone ? '-phone' : ''}.png`) });
   const progs = await page.locator('.guide-prog:not(.none)').count();

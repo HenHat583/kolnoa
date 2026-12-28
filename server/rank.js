@@ -4,8 +4,9 @@
 // 1. AnimeIL streams first (anime with Hebrew subtitles burned in / attached). That addon only answers for anime, so
 //    "it returned streams" is the anime test here; clients also wait for its answer when the meta says anime.
 // 2. Same binge group as the episode before (next episode keeps the release).
-// 3. Inside each group: sources with a seeder count are re-ordered by resolution vs seeders; the rest (debrid-cached
-//    [RD+] etc., direct links, no count shown) keep their exact place. Ties keep the addon order.
+// 3. Inside each group: sources with a seeder count are re-ordered by resolution vs seeders, debrid-cached ones ([RD+],
+//    [RD⚡], ⚡) too, by the 👤 count the addon shows on them (Hen's Torrentio returns only [RD+]). Sources with no count
+//    (direct links) keep their exact place. Ties keep the addon order.
 
 // ---- the weights, all here.
 // score = RES[tier] + SEED_WEIGHT * log10(seeders), and MIN_SEEDERS_PENALTY off below MIN_SEEDERS.
@@ -21,14 +22,6 @@ export const MIN_SEEDERS_PENALTY = 10;
 const text = (s) => [s.name, s.title, s.description].filter(Boolean).join('\n');
 
 export const isAnimeIL = (s) => /anime\s*il/i.test(s._addonName || '') || /anime\s*il/i.test(s.name || '');
-
-// Debrid / cached: starts from the debrid service, seeders don't matter. Torrentio "[RD+]", Comet "[RD⚡]", MediaFusion
-// "⚡"... Torrentio "[RD download]" / Comet "[RD⬇️]" are not cached: those still need the swarm.
-export function cached(s) {
-  const t = s.name || '';
-  if (/download|⬇/i.test(t)) return false;
-  return /\[(RD|AD|PM|DL|TB|ED|OC|PK|EN|DR|TRB)(\+|⚡|\])/i.test(t) || /⚡/.test(t);
-}
 
 // "👤 427" (Torrentio, Comet), "Seeders: 12", or a seeders / seeds / peers field. null = not shown.
 export function seedersOf(s) {
@@ -48,9 +41,9 @@ export function resolutionOf(s) {
   return 0;
 }
 
-// null = not scored (keeps its place).
+// null = not scored (keeps its place). Cached or not, the same formula: for a cached file the count only says how popular
+// (well seeded, well checked) the release is, which is what the resolution is weighed against.
 export function scoreOf(s) {
-  if (cached(s)) return null;
   const seeders = seedersOf(s);
   if (seeders == null) return null;
   return RES[resolutionOf(s)] + SEED_WEIGHT * Math.log10(Math.max(1, seeders)) - (seeders < MIN_SEEDERS ? MIN_SEEDERS_PENALTY : 0);

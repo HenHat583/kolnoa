@@ -34,7 +34,7 @@ export const toggleFullscreen = () => (document.fullscreenElement ? document.exi
 const cueLines = (texts) => texts.flatMap((t) => t.split('\n'))
   .map((line) => `<div dir="auto">${escapeHtml(line.replace(/<(?!\/?[ibu]>)[^>]*>/g, '')).replace(/&lt;(\/?[ibu])&gt;/g, '<$1>')}</div>`).join('');
 
-export default function LivePlayer({ ch, full, title, subtitle, onBack, onExpand, onZap, onGuide, onChannels, onLast, onRecord, recording, epg = [], archive }) {
+export default function LivePlayer({ ch, full, art, title, subtitle, onBack, onExpand, onZap, onGuide, onChannels, onLast, onRecord, recording, epg = [], archive }) {
   const settings = useSettings();
   const videoRef = useRef();
   const [sel, setSel] = useState({});
@@ -292,6 +292,7 @@ export default function LivePlayer({ ch, full, title, subtitle, onBack, onExpand
       {full && (
         <div className="player-top">
           <button className="icon-btn" onClick={onBack} aria-label="Back"><Icon name="back" /></button>
+          {art}
           <div className="player-title">{title}{(prog?.t || subtitle) && <small> · {prog?.t || subtitle}</small>}</div>
           {recording && <span className="rec-dot">● REC</span>}
         </div>

@@ -52,3 +52,24 @@ test('a resume in a copied picture starts on its keyframe, sound and picture tog
   const hole = Math.max(...a.slice(1).map((x, i) => x - a[i]));
   assert.ok(hole < 0.1, `a ${hole.toFixed(2)} s hole in the sound`);
 });
+
+test('debrid "failed" 30-second clips are caught by the link, before any player', async () => {
+  const { errorClip, alive } = await import('./media.js');
+  const tio = 'https://torrentio.strem.fun/resolve/realdebrid/KEY/abc/null/0/Show.S02E04.mkv';
+  // Torrentio's own clips (addon/crates/addon/src/providers/static_videos.rs), sizes as measured.
+  for (const n of ['downloading_v3', 'download_failed_v3', 'failed_access_v3', 'failed_unavailable_v1', 'limits_exceeded_v2', 'blocked_access_v2'])
+    assert.equal(errorClip(tio, `https://torrentio.strem.fun/videos/${n}.mp4`, 150_000, 'video/mp4'), true, n);
+  assert.equal(errorClip(tio, 'https://x.download.real-debrid.com/d/ABC/Show.S02E04.1080p.mkv', 2.4e9, 'video/x-matroska'), false);
+  assert.equal(errorClip(tio, 'https://x.download.real-debrid.com/d/ABC/Show.S02E04.1080p.mkv', 140_000, 'video/x-matroska'), true); // resolved, but tiny
+  assert.equal(errorClip('https://addon.example/static/trailer.mp4', null, 3e6, 'video/mp4'), false); // not debrid: a short video is fine
+  assert.equal(errorClip('https://a.example/anime/output.m3u8', null, 900, 'application/vnd.apple.mpegurl'), false);
+  // alive() says dead (clip) for a debrid link that redirects to one.
+  const srv = http.createServer((req, res) => {
+    if (req.url.startsWith('/resolve/')) { res.writeHead(302, { Location: '/videos/download_failed_v3.mp4' }); return res.end(); }
+    res.writeHead(206, { 'content-type': 'video/mp4', 'content-range': 'bytes 0-9/133138', 'content-length': '10' }); res.end('0123456789');
+  }).listen(0);
+  try {
+    const r = await alive(`http://127.0.0.1:${srv.address().port}/resolve/realdebrid/KEY/abc`, {});
+    assert.equal(r.ok, false); assert.equal(r.clip, true);
+  } finally { srv.close(); }
+});

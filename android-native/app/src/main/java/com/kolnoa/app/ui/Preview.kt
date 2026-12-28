@@ -52,6 +52,7 @@ import androidx.navigation.NavHostController
 import coil3.compose.AsyncImage
 import com.kolnoa.app.data.*
 import com.kolnoa.app.ui.screens.*
+import kotlinx.coroutines.async
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 
@@ -163,8 +164,14 @@ private fun Card(nav: NavHostController, req: Preview.Req) {
     LaunchedEffect(videoId, metaReady) {
         val v = videoId?.takeIf { metaReady } ?: return@LaunchedEffect
         val got = mutableListOf<J>()
+        // Anime: AnimeIL (Hebrew subtitles) is the first source (server/rank.js), so its answer is waited for, up to 15 s,
+        // like the player does; else a slow AnimeIL loses the card to Torrentio and Watch hands that on.
+        val ail = st.addons.firstOrNull { Regex("anime\\s*il", RegexOption.IGNORE_CASE).containsMatchIn(it.name) && it.supports("stream", type, v) }
+        var ailDone = ail == null
+        val anime = if (ail == null) null else async { runCatching { Store.isAnime(meta, id) }.getOrDefault(false) }
         val job = launch {
             Addons.all(st.addons, "stream", type, v) { a, res ->
+                if (a == ail) ailDone = true
                 val o = st.addons.indexOf(a)
                 res?.objs("streams")?.filter(::streamPlayable)?.forEachIndexed { i, s -> got += s.with("_addon" to a.transportUrl, "_addonName" to a.name, "_o" to o, "_i" to i) }
             }
@@ -172,6 +179,8 @@ private fun Card(nav: NavHostController, req: Preview.Req) {
         // The first answers, plus a moment for slower addons higher in the list (the same order the player uses).
         while (got.isEmpty() && job.isActive) delay(150)
         repeat(8) { if (job.isActive) delay(150) }
+        val t0 = System.currentTimeMillis()
+        if (anime?.await() == true) while (!ailDone && job.isActive && System.currentTimeMillis() - t0 < 15_000) delay(150)
         suspend fun ordered() = Store.rankStreams(got.toList().sortedWith(compareBy({ it.int("_o") ?: 0 }, { it.int("_i") ?: 0 })), null)
         streams = ordered().distinctBy(::streamKey)
         fetched = true
@@ -184,6 +193,8 @@ private fun Card(nav: NavHostController, req: Preview.Req) {
         if (handed) return@LaunchedEffect
         showing = false
         val s = source ?: return@LaunchedEffect
+        streams.drop(at + 1).take(2).forEach { launch { preflight(it) } } // the next two debrid links are checked meanwhile
+        if (!preflight(s)) { Log.i(PlayerLog.TAG, "preview preflight: skipped #$at"); at++; return@LaunchedEffect }
         val (url, headers) = streamUrl(s)
         player.setMediaSource(Players.source(ctx, url, headers), (resume * 1000).toLong())
         player.prepare()

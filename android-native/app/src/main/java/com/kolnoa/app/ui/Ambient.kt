@@ -102,6 +102,10 @@ fun calmMotion(): Boolean {
     val ctx = LocalContext.current
     return remember {
         val am = ctx.getSystemService(android.app.ActivityManager::class.java)
+        // Tests: `adb shell setprop debug.kolnoa.motion full|calm` overrides the guess (emulators report 192 MB: calm).
+        val forced = runCatching { Class.forName("android.os.SystemProperties").getMethod("get", String::class.java).invoke(null, "debug.kolnoa.motion") as String }.getOrDefault("")
+        if (forced == "full") return@remember false
+        if (forced == "calm") return@remember true
         Settings.Global.getFloat(ctx.contentResolver, Settings.Global.ANIMATOR_DURATION_SCALE, 1f) == 0f ||
             android.os.Build.SUPPORTED_64_BIT_ABIS.isEmpty() || am.isLowRamDevice || am.memoryClass <= 192
     }

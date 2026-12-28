@@ -52,3 +52,32 @@ const current = Object.values(schedule).filter((list) => list.length).length;
 console.log(tag, FLAVOR, 'channels with current programmes', current, '/', ids.length, 'live sessions', live);
 assert(!live, 'guide test opened a live session');
 if (tag !== 'before') assert(current && shown, 'no real programmes on the guide');
+
+// --watch: the full-screen live player on a public iptv-org channel (never Hen's provider): info card, browsing another
+// channel, the channel list, the controls.
+if (args.has('--watch')) {
+  sh('input keyevent KEYCODE_BACK'); await sleep(2500); // the guide → the wall
+  let opened = false;
+  // The wall opens on the first channels: Kan 11 & co. if they are in view, else the first tiles with something on now.
+  const tiles = nodes().filter((x) => /, now: /.test(x.d)).map((x) => new RegExp('^' + x.d.split(',')[0].replace(/[.*+?^${}()|[\]\\]/g, '\\$&')));
+  for (const re of [/^Kan 11/, /^Keshet 12/, ...tiles.slice(0, 4)]) {
+    const n = nodes().find((x) => re.test(x.d) || re.test(x.t));
+    if (!n) continue;
+    sh(`input tap ${(n.b[0] + n.b[2]) >> 1} ${(n.b[1] + n.b[3]) >> 1}`); await sleep(1500);
+    if (nodes().some((x) => /Watch|other channels/.test(x.t))) { await tapText(/^Watch$/).catch(() => {}); }
+    opened = await waitFor(async () => (await call('GET', '/api/state')).server.liveSessions > 0 || nodes().some((x) => /other channels|Channel list/.test(x.t + x.d)), 30_000, 1500);
+    if (opened) { console.log(tag, FLAVOR, 'watching', re.source); break; }
+  }
+  assert(opened, 'no public channel opened');
+  await sleep(6000); // the stream starts; the info card shows on opening
+  await key('CHANNEL_DOWN'); await key('CHANNEL_UP'); await sleep(2500); shot('watch-info');
+  if (TV) {
+    await key('DPAD_RIGHT'); await sleep(2000); shot('watch-browse'); await key('BACK'); await sleep(1500);
+    await key('DPAD_CENTER'); await sleep(3500); shot('watch-list'); await key('BACK'); await sleep(1500);
+    await key('DPAD_UP'); await sleep(200); await key('MEDIA_PLAY_PAUSE'); await sleep(200); await key('MEDIA_PLAY_PAUSE'); await sleep(1500); shot('watch-controls');
+  } else {
+    sh('input tap 1700 540'); await sleep(1500); shot('watch-controls');
+    await tapText(/^Channel list$/).catch(() => {}); await sleep(3500); shot('watch-list');
+  }
+  await key('BACK'); await key('BACK');
+}

@@ -102,6 +102,33 @@ internal fun ChannelLogo(c: J, size: androidx.compose.ui.unit.Dp) {
     }
 }
 
+/** The full-screen player's OSD (0.9.9) in the Live TV page's language: the logo on a lit 16:10 tile, the LIVE dot. */
+@Composable
+private fun LogoTile(c: J, width: androidx.compose.ui.unit.Dp, num: Int? = null, lit: Boolean = true) {
+    val shape = RoundedCornerShape(if (width > 80.dp) 14.dp else 9.dp)
+    Box(
+        Modifier.width(width).aspectRatio(16f / 10f).clip(shape)
+            .background(if (lit) Brush.radialGradient(listOf(K.accent.copy(alpha = 0.5f), Color(0xFF17141F))) else Brush.radialGradient(listOf(Color(0xFF2A2A34), Color(0xFF15151B))))
+            .border(1.dp, Color.White.copy(alpha = 0.1f), shape),
+        contentAlignment = Alignment.Center,
+    ) {
+        var bad by remember(c.str("logo")) { mutableStateOf(false) }
+        val logo = c.str("logo")
+        if (!logo.isNullOrBlank() && !bad) AsyncImage(logo, null, Modifier.fillMaxWidth(0.66f).fillMaxHeight(0.6f), contentScale = ContentScale.Fit, onError = { bad = true })
+        else Text((c.str("name") ?: "").substringBefore("(").trim().take(3).uppercase(), color = Color(0xFFB9B6C9), fontSize = if (width > 80.dp) 22.sp else 12.sp, fontWeight = FontWeight.Bold)
+        if (num != null) Text("$num", Modifier.align(Alignment.TopStart).padding(start = 8.dp, top = 5.dp), color = Color.White.copy(alpha = 0.75f), fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+    }
+}
+
+@Composable
+private fun LiveDot(size: androidx.compose.ui.unit.Dp = 7.dp, on: Boolean = true) =
+    Box(Modifier.size(size).clip(RoundedCornerShape(50)).background(if (on) K.live else Color(0xFF8A8796)))
+
+/** A glass panel lit by the accent, like the guide's hero. */
+private fun Modifier.osdGlass(shape: androidx.compose.ui.graphics.Shape, border: Color = Color.White.copy(alpha = 0.1f)) =
+    clip(shape).background(Color(0xE60E0D14)).background(Brush.linearGradient(listOf(K.accent.copy(alpha = 0.3f), K.accent.copy(alpha = 0.08f), Color.Transparent)))
+        .border(1.dp, border, shape)
+
 // ---------------------------------------------------------------- channel browser
 // The channel wall (0.9.8, layout inspired by BobTV's Live TV): the groups as chips, the TV guide one press away beside the
 // title, every channel a logo tile with its programme's progress, its name and what is on under it. OK / tap watches;
@@ -546,10 +573,13 @@ fun LivePlayerScreen(nav: NavHostController, startCh: String, group: String, sta
             }
         }
         if (!playing && !buffering && error == null) Text("❚❚ Paused · ${fmtTime(behind / 1000.0)} behind live", Modifier.align(Alignment.TopCenter).padding(top = 70.dp)
-            .clip(RoundedCornerShape(50)).background(K.surface.copy(alpha = 0.9f)).padding(horizontal = 14.dp, vertical = 6.dp), color = K.text)
-        if (digits.isNotEmpty()) Text(digits, Modifier.align(Alignment.TopEnd).padding(32.dp), color = Color.White, fontSize = 48.sp, fontWeight = FontWeight.Bold)
+            .osdGlass(RoundedCornerShape(50)).padding(horizontal = 16.dp, vertical = 8.dp), color = K.text)
+        if (digits.isNotEmpty()) Column(Modifier.align(Alignment.TopEnd).padding(32.dp).osdGlass(RoundedCornerShape(18.dp), K.accent.copy(alpha = 0.5f)).padding(horizontal = 22.dp, vertical = 12.dp), horizontalAlignment = Alignment.End) {
+            Text("CHANNEL", color = Color(0xFFD8D3F3), fontSize = 11.sp, fontWeight = FontWeight.SemiBold, letterSpacing = 1.sp)
+            Text(digits, color = Color.White, fontSize = 52.sp, fontWeight = FontWeight.Bold)
+        }
 
-        AnimatedVisibility(banner && !controls && menu == null && shown != null, Modifier.align(Alignment.BottomCenter), enter = fadeIn(), exit = fadeOut()) {
+        AnimatedVisibility(banner && !controls && menu == null && shown != null, Modifier.align(Alignment.BottomStart), enter = fadeIn() + androidx.compose.animation.slideInVertically { it / 6 }, exit = fadeOut()) {
             val sc = shown ?: return@AnimatedVisibility
             MiniGuide(sc, org.numberOf(sc.str("id")!!), if (browse != 0) shownGuide else guide, browse != 0, zapGroup,
                 onPrev = { browse-- }, onNext = { browse++ }, onWatch = { tune(sc.str("id")!!) })
@@ -559,12 +589,13 @@ fun LivePlayerScreen(nav: NavHostController, startCh: String, group: String, sta
             Box(Modifier.fillMaxSize()) {
                 Row(Modifier.fillMaxWidth().background(Brush.verticalGradient(listOf(Color(0xCC000000), Color.Transparent))).padding(16.dp), verticalAlignment = Alignment.CenterVertically) {
                     IconBtn(Icons.AutoMirrored.Filled.ArrowBack, "Back", { nav.popBackStack() })
-                    Text("${org.numberOf(chId) ?: ""} ${ch?.str("name") ?: ""}", Modifier.padding(start = 8.dp), color = Color.White, fontSize = 18.sp, fontWeight = FontWeight.SemiBold)
+                    ch?.let { Box(Modifier.padding(start = 6.dp)) { LogoTile(it, 60.dp) } }
+                    Text("${org.numberOf(chId) ?: ""} ${ch?.str("name") ?: ""}", Modifier.padding(start = 12.dp), color = Color.White, fontSize = 18.sp, fontWeight = FontWeight.SemiBold)
                     prog?.let { Text(" · ${it.t}", color = K.muted, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f, fill = false)) }
                     Spacer(Modifier.weight(1f))
                     if (recNow != null) Text("● REC", color = K.live, fontWeight = FontWeight.Bold)
                 }
-                Column(Modifier.align(Alignment.BottomCenter).fillMaxWidth().background(Brush.verticalGradient(listOf(Color.Transparent, Color(0xDD000000)))).padding(horizontal = 20.dp, vertical = 12.dp)) {
+                Column(Modifier.align(Alignment.BottomCenter).fillMaxWidth().background(Brush.verticalGradient(listOf(Color.Transparent, Color(0x9908080C), Color(0xEB08080C)))).padding(start = 24.dp, end = 24.dp, top = 48.dp, bottom = 14.dp)) {
                     // The bar: the programme being watched (else the last 2 h with catch-up, or the buffer).
                     var scrub by remember { mutableStateOf<Float?>(null) }
                     Row(verticalAlignment = Alignment.CenterVertically) {
@@ -574,7 +605,7 @@ fun LivePlayerScreen(nav: NavHostController, startCh: String, group: String, sta
                                 value = scrub ?: ((wall - span.first) / 1000f), valueRange = 0f..((span.second - span.first) / 1000f).coerceAtLeast(1f),
                                 onValueChange = { scrub = minOf(it, (System.currentTimeMillis() - span.first) / 1000f) },
                                 onValueChangeFinished = { scrub?.let { seekWall(span.first + (it * 1000).toLong()) }; scrub = null },
-                                colors = SliderDefaults.colors(thumbColor = Color.White, activeTrackColor = K.accent, inactiveTrackColor = Color(0x55FFFFFF)),
+                                colors = SliderDefaults.colors(thumbColor = Color.White, activeTrackColor = K.accent2, inactiveTrackColor = Color(0x40FFFFFF)),
                             )
                             scrub?.let { Text(hm(span.first + (it * 1000).toLong()), Modifier.align(Alignment.TopCenter).offset(y = (-18).dp), color = Color.White, fontSize = 12.sp) }
                         }
@@ -589,8 +620,14 @@ fun LivePlayerScreen(nav: NavHostController, startCh: String, group: String, sta
                         IconBtn(Icons.Filled.Replay10, "Back 10 seconds", { seekWall(wall - 10_000); bump() })
                         if (!atLive) IconBtn(Icons.Filled.Forward10, "Forward 10 seconds", { seekWall(wall + 10_000); bump() })
                         val li = rememberInteraction()
-                        Text("LIVE", Modifier.focusRing(li, RoundedCornerShape(6.dp)).clip(RoundedCornerShape(6.dp)).background(if (atLive) K.live else K.surface2)
-                            .clickable(interactionSource = li, indication = null) { goLive(); bump() }.padding(horizontal = 10.dp, vertical = 5.dp), color = Color.White, fontWeight = FontWeight.Bold, fontSize = 13.sp)
+                        val pill = RoundedCornerShape(50)
+                        Row(Modifier.focusRing(li, pill).clip(pill).background(if (atLive) K.live.copy(alpha = 0.22f) else Color.White.copy(alpha = 0.1f))
+                            .border(1.dp, if (atLive) K.live.copy(alpha = 0.7f) else Color.White.copy(alpha = 0.25f), pill)
+                            .clickable(interactionSource = li, indication = null) { goLive(); bump() }.padding(horizontal = 12.dp, vertical = 6.dp),
+                            verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(7.dp)) {
+                            LiveDot(on = atLive)
+                            Text("LIVE", color = Color.White, fontWeight = FontWeight.Bold, fontSize = 13.sp)
+                        }
                         if (!atLive) Text("−${fmtTime(behind / 1000.0)}", color = K.muted, fontSize = 13.sp)
                         Spacer(Modifier.weight(1f))
                         if (archive && prog != null) KButton("Start over", { seekWall(prog.s); bump() }, icon = Icons.Filled.Replay)
@@ -614,30 +651,34 @@ fun LivePlayerScreen(nav: NavHostController, startCh: String, group: String, sta
     }
 }
 
-/** YES+-style bar at the bottom: the channel's now / next; while browsing, another channel's, until OK switches to it. */
+/** The info card at the bottom-left: the channel's now / next; while browsing, another channel's, until OK switches to it. */
 @Composable
 private fun MiniGuide(c: J, num: Int?, guide: List<Prog>, browsing: Boolean, group: String, onPrev: () -> Unit, onNext: () -> Unit, onWatch: () -> Unit) {
     val tv = LocalTv.current
     val now = System.currentTimeMillis()
     val cur = guide.firstOrNull { it.s <= now && now < it.e }
     val nxt = guide.firstOrNull { it.s > now }
-    val shape = RoundedCornerShape(16.dp)
+    val shape = RoundedCornerShape(20.dp)
     Row(
-        Modifier.padding(horizontal = 24.dp, vertical = 20.dp).widthIn(max = 920.dp).fillMaxWidth().clip(shape)
-            .background(K.surface.copy(alpha = 0.94f)).border(2.dp, if (browsing) K.accent else Color.Transparent, shape).padding(14.dp),
-        verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(14.dp),
+        Modifier.padding(horizontal = if (tv) 32.dp else 12.dp, vertical = if (tv) 28.dp else 16.dp).widthIn(max = 820.dp).fillMaxWidth()
+            .osdGlass(shape, if (browsing) Color.White.copy(alpha = 0.6f) else Color.White.copy(alpha = 0.1f)).padding(if (tv) 16.dp else 12.dp),
+        verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(if (tv) 18.dp else 12.dp),
     ) {
         if (!tv) IconBtn(Icons.Filled.ChevronLeft, "What's on the previous channel", onPrev)
-        ChannelLogo(c, 64.dp)
-        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-            Row(verticalAlignment = Alignment.Bottom, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                Text(num?.toString() ?: "", color = K.accent2, fontSize = 22.sp, fontWeight = FontWeight.Bold)
-                Text(c.str("name") ?: "", Modifier.weight(1f, fill = false), color = K.text, fontWeight = FontWeight.Bold, fontSize = 18.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                Text(groupLabel(group), color = K.muted, fontSize = 13.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+        LogoTile(c, if (tv) 136.dp else 88.dp, num)
+        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
+            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                LiveDot()
+                Text("LIVE", color = Color.White, fontSize = 11.sp, fontWeight = FontWeight.Bold, letterSpacing = 0.6.sp)
+                Text(groupLabel(group), color = Color(0xFFCFCBE0), fontSize = 12.sp, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f, fill = false))
+                if (cur != null) Text("${hm(cur.s)}–${hm(cur.e)}", color = Color(0xFFCFCBE0), fontSize = 12.sp, maxLines = 1)
             }
+            Text(c.str("name") ?: "", color = K.text, fontWeight = FontWeight.Bold, fontSize = if (tv) 24.sp else 19.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
             if (cur != null) {
-                Text("${hm(cur.s)}–${hm(cur.e)}  ${cur.t}", color = K.text, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                LinearProgressIndicator({ ((now - cur.s).toFloat() / (cur.e - cur.s)).coerceIn(0f, 1f) }, Modifier.fillMaxWidth(0.6f).padding(vertical = 3.dp).height(3.dp), color = K.accent, trackColor = K.surface2, drawStopIndicator = {})
+                Text(cur.t, color = K.text, fontSize = 16.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                Box(Modifier.padding(vertical = 4.dp).fillMaxWidth(0.62f).height(4.dp).clip(RoundedCornerShape(2.dp)).background(Color.White.copy(alpha = 0.12f))) {
+                    Box(Modifier.fillMaxWidth(((now - cur.s).toFloat() / (cur.e - cur.s)).coerceIn(0f, 1f)).fillMaxHeight().background(K.accent2))
+                }
             } else Text("No guide for this channel", color = K.muted, fontSize = 13.sp)
             if (nxt != null) Text("Next ${hm(nxt.s)} · ${nxt.t}", color = K.muted, fontSize = 13.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
             Text(
@@ -674,14 +715,15 @@ private fun ChannelOverlay(org: Organized, chId: String, startGroup: String, onC
     Box(Modifier.fillMaxSize().pointerInput(Unit) { detectTapGestures { onClose() } }) {
         Row(
             swallow.fillMaxHeight().fillMaxWidth(if (tv) 0.62f else 0.9f).widthIn(max = 820.dp)
-                .background(Brush.horizontalGradient(listOf(K.bg.copy(alpha = 0.96f), K.bg.copy(alpha = 0.88f)))).padding(vertical = 16.dp),
+                .clip(RoundedCornerShape(topEnd = 22.dp, bottomEnd = 22.dp)).background(Color(0xF00E0D14))
+                .background(Brush.linearGradient(listOf(K.accent.copy(alpha = 0.16f), Color.Transparent))).padding(vertical = 16.dp),
         ) {
             LazyColumn(Modifier.weight(0.36f).fillMaxHeight(), state = gState, contentPadding = PaddingValues(horizontal = 10.dp), verticalArrangement = Arrangement.spacedBy(2.dp)) {
                 items(groups) { x ->
                     val i = rememberInteraction()
                     Row(
-                        Modifier.fillMaxWidth().onFocusChanged { if (it.isFocused) g = x }.focusRing(i, RoundedCornerShape(10.dp), 1.02f).clip(RoundedCornerShape(10.dp))
-                            .background(if (x == g) K.surface2 else Color.Transparent)
+                        Modifier.fillMaxWidth().onFocusChanged { if (it.isFocused) g = x }.focusRing(i, RoundedCornerShape(50), 1.02f).clip(RoundedCornerShape(50))
+                            .background(if (x == g) Color.White.copy(alpha = 0.1f) else Color.Transparent)
                             .clickable(interactionSource = i, indication = null) { g = x; focusList++ }.padding(horizontal = 12.dp, vertical = 10.dp),
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
@@ -698,21 +740,23 @@ private fun ChannelOverlay(org: Organized, chId: String, startGroup: String, onC
                     val cur = progs(epg, id).firstOrNull { it.s <= now && now < it.e }
                     Row(
                         Modifier.fillMaxWidth().then(if (idx == at) Modifier.focusRequester(target) else Modifier)
-                            .focusRing(i, RoundedCornerShape(10.dp), 1.02f).clip(RoundedCornerShape(10.dp))
-                            .background(if (id == chId) K.accent.copy(alpha = 0.22f) else Color.Transparent)
+                            .focusRing(i, RoundedCornerShape(14.dp), 1.02f).clip(RoundedCornerShape(14.dp))
+                            .background(if (id == chId) Brush.horizontalGradient(listOf(K.accent.copy(alpha = 0.34f), K.accent.copy(alpha = 0.1f))) else Brush.linearGradient(listOf(Color.Transparent, Color.Transparent)))
                             .clickable(interactionSource = i, indication = null) { onPick(id, g) }.padding(horizontal = 10.dp, vertical = 7.dp),
                         verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp),
                     ) {
-                        Text(org.numberOf(id)?.toString() ?: "", Modifier.width(36.dp), color = K.muted, fontSize = 14.sp)
-                        ChannelLogo(c, 40.dp)
+                        Text(org.numberOf(id)?.toString() ?: "", Modifier.width(30.dp), color = K.muted, fontSize = 13.sp)
+                        LogoTile(c, 58.dp, lit = false)
                         Column(Modifier.weight(1f)) {
                             Text(c.str("name") ?: "", color = K.text, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
                             if (cur != null) {
                                 Text("${hm(cur.s)} ${cur.t}", color = K.muted, fontSize = 12.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                                LinearProgressIndicator({ ((now - cur.s).toFloat() / (cur.e - cur.s)).coerceIn(0f, 1f) }, Modifier.fillMaxWidth().padding(top = 3.dp).height(2.dp), color = K.accent, trackColor = K.surface2, drawStopIndicator = {})
+                                LinearProgressIndicator({ ((now - cur.s).toFloat() / (cur.e - cur.s)).coerceIn(0f, 1f) }, Modifier.fillMaxWidth().padding(top = 4.dp).height(3.dp), color = K.accent2, trackColor = Color.White.copy(alpha = 0.1f), drawStopIndicator = {})
                             }
                         }
-                        if (id == chId) Icon(Icons.Filled.PlayArrow, "Playing now", tint = K.accent2, modifier = Modifier.size(18.dp))
+                        if (id == chId) Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp), modifier = Modifier.semantics { contentDescription = "Playing now" }) {
+                            LiveDot(); Text("LIVE", color = Color.White, fontSize = 11.sp, fontWeight = FontWeight.Bold)
+                        }
                     }
                 }
                 if (list.isEmpty()) item { Text("No channels here", Modifier.padding(16.dp), color = K.muted) }

@@ -52,6 +52,7 @@ import coil3.compose.AsyncImage
 import com.kolnoa.app.data.*
 import com.kolnoa.app.engine.Engine
 import com.kolnoa.app.ui.*
+import kotlinx.coroutines.async
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runInterruptible
@@ -69,6 +70,19 @@ fun streamPlayable(s: J) = playable(s)
 // Some debrid errors are delivered as playable 30-second videos. Don't discard genuine short videos on other sources.
 fun debridClip(s: J?, durationMs: Long) = durationMs in 29_000L..31_000L && s != null &&
     listOf("name", "_addonName", "url").any { key -> s.str(key)?.let { it.contains("torrentio", true) || it.contains("debrid", true) } == true }
+/** The engine's check of a source (server/media.js alive), shared by the card and the player for 2 minutes: true = up,
+ *  false = dead or a debrid "failed" 30-second clip (errorClip), null = no answer yet (slow, not dead). */
+private val checkScope = kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.SupervisorJob() + kotlinx.coroutines.Dispatchers.IO)
+private val engineChecks = java.util.concurrent.ConcurrentHashMap<String, Pair<Long, kotlinx.coroutines.Deferred<Boolean?>>>()
+fun engineCheck(s: J): kotlinx.coroutines.Deferred<Boolean?> {
+    val now = System.currentTimeMillis()
+    return engineChecks.compute(streamKey(s)) { _, old ->
+        old?.takeIf { now - it.first < 120_000 } ?: (now to checkScope.async { val (u, h) = streamUrl(s); Store.alive(u, h) })
+    }!!.second
+}
+private val DEBRID = Regex("torrentio|debrid|comet|mediafusion|/resolve/", RegexOption.IGNORE_CASE)
+/** A debrid link reaches a player only after the engine checked it: false = skip it before any frame or sound. */
+suspend fun preflight(s: J): Boolean = s.str("url")?.takeIf { DEBRID.containsMatchIn(it) }?.let { engineCheck(s).await() != false } ?: true
 fun streamKey(s: J) = s.str("infoHash")?.let { "${it.lowercase()}:${s.int("fileIdx") ?: ""}" } ?: s.str("url") ?: s.str("ytId") ?: s.toString()
 fun streamName(s: J) = (s.str("name") ?: s.str("_addonName") ?: "Stream").replace(Regex("\\s*\\n\\s*"), " ")
 fun streamDetail(s: J) = (s.str("description") ?: s.str("title") ?: if (s.str("infoHash") != null) "Torrent" else "Direct link").lines().filter { it.isNotBlank() }.take(2).joinToString(" · ")
@@ -314,19 +328,6 @@ fun PlayerScreen(nav: NavHostController, type: String, id: String, videoId: Stri
         player.playWhenReady = true
         loadedKey = streamKey(s)
     }
-    LaunchedEffect(stream?.let(::streamKey), idx) {
-        if (stream == null) return@LaunchedEffect
-        // (Not a card's player that is idle: not prepared yet, or failed. Play starts nothing there; it loads like any other.)
-        if (adopted != null && loadedKey == null && streamKey(stream) == adopted.streamKey && player.playbackState != Player.STATE_IDLE) {
-            loadedKey = adopted.streamKey
-            player.volume = 1f; player.playWhenReady = true
-            Log.i(PlayerLog.TAG, "adopted pos=${player.currentPosition} state=${player.playbackState} muted=${player.volume == 0f}")
-            started = adopted.hasFrame // audio alone can play even when the decoder can't show this video
-            return@LaunchedEffect
-        }
-        started = false
-        load(false)
-    }
     // Auto subtitles. The player itself starts the file's own track in the default language (Players.create); otherwise
     // the first addon file in it, as soon as one arrives. The fallback language waits until every addon has answered.
     var autoSubDone by remember(idx) { mutableStateOf(false) }
@@ -368,6 +369,22 @@ fun PlayerScreen(nav: NavHostController, type: String, id: String, videoId: Stri
     LaunchedEffect(list, exhausted) {
         if (exhausted && untried().isNotEmpty()) pick(nextUp(), true)
     }
+    LaunchedEffect(stream?.let(::streamKey), idx) {
+        if (stream == null) return@LaunchedEffect
+        // (Not a card's player that is idle: not prepared yet, or failed. Play starts nothing there; it loads like any other.)
+        if (adopted != null && loadedKey == null && streamKey(stream) == adopted.streamKey && player.playbackState != Player.STATE_IDLE) {
+            loadedKey = adopted.streamKey
+            player.volume = 1f; player.playWhenReady = true
+            Log.i(PlayerLog.TAG, "adopted pos=${player.currentPosition} state=${player.playbackState} muted=${player.volume == 0f}")
+            started = adopted.hasFrame // audio alone can play even when the decoder can't show this video
+            return@LaunchedEffect
+        }
+        started = false
+        // Debrid link: the engine checks it first (the race below has mostly done it already), so a "failed" clip or a dead
+        // link is passed over before the player shows or plays anything. The 10 s no-picture swap stays the last resort.
+        if (!preflight(stream)) { Log.i(PlayerLog.TAG, "preflight: skipped #$idx ${streamName(stream)}"); checks[streamKey(stream)] = Check(false, true, System.currentTimeMillis()); failed(); return@LaunchedEffect }
+        load(false)
+    }
     LaunchedEffect(list, idx, started, checks.values.count { it.done }) {
         val l = list ?: return@LaunchedEffect
         if (started) return@LaunchedEffect
@@ -375,8 +392,7 @@ fun PlayerScreen(nav: NavHostController, type: String, id: String, videoId: Stri
             val s = l[j]; val k = streamKey(s)
             if (k in checks || s.str("ytId") != null) continue
             checks[k] = Check(null)
-            val (url, headers) = streamUrl(s)
-            scope.launch { checks[k] = Check(Store.alive(url, headers), done = true, at = System.currentTimeMillis()) }
+            scope.launch { checks[k] = Check(engineCheck(s).await(), done = true, at = System.currentTimeMillis()) }
         }
     }
     DisposableEffect(Unit) {

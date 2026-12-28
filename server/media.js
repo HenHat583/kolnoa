@@ -199,6 +199,22 @@ export async function proxy(req, res, q) {
   Readable.fromWeb(r.body).on('error', () => res.destroy()).pipe(res);
 }
 
+// Debrid addons answer a link they can't serve (not cached any more, RD down, limits, blocked) with a playable 30-second
+// "failed" video instead of an error: Torrentio redirects to /videos/download_failed_v3.mp4, failed_access_v3,
+// limits_exceeded_v2... (all 30.0 s, 120-175 KB, measured 2026-12-28). Caught here, before any player gets the link:
+// the redirect target is such a clip, or a debrid link resolves to a file far too small to be a film or an episode.
+const CLIP_NAME = /\/(downloading|download_failed|failed_[a-z_]+|limits_exceeded|blocked_access)(_v\d+)?\.mp4$/i;
+const CLIP_DIR = /\/(videos|static|exceptions?)\/[^/]+\.mp4$/i;
+const DEBRID = /torrentio|debrid|comet|mediafusion|\/resolve\//i;
+export function errorClip(url, finalUrl, size, type = '') {
+  let path = '';
+  try { path = new URL(finalUrl || url).pathname; } catch {}
+  if (CLIP_NAME.test(path)) return true;
+  if (!DEBRID.test(url)) return false;
+  // ponytail: a size floor, not a duration probe (Android has no ffprobe). 20 MB is ~100x a clip, under any real episode.
+  return CLIP_DIR.test(path) || (size > 0 && size < 20e6 && !/mpegurl|dash|text|json/i.test(type || ''));
+}
+
 // A source is alive once its first bytes arrive (for a torrent: peers found and data flowing). The player warms up the
 // next sources with this while one is loading, and switches to whichever answered first.
 export async function alive(url, headers, ms = 10_000) {
@@ -208,6 +224,8 @@ export async function alive(url, headers, ms = 10_000) {
     let r = await get(true);
     if (!r.ok) { r.body?.cancel().catch(() => {}); r = await get(false); } // some servers refuse a Range (416) yet play fine
     if (!r.ok) { r.body?.cancel().catch(() => {}); return { ok: false, status: r.status }; }
+    const size = +(r.headers.get('content-range')?.split('/')[1] || r.headers.get('content-length') || 0);
+    if (errorClip(url, r.url, size, r.headers.get('content-type'))) { r.body?.cancel().catch(() => {}); return { ok: false, clip: true, ms: Date.now() - t0 }; }
     const rd = r.body.getReader();
     const { value } = await rd.read();
     rd.cancel().catch(() => {});
