@@ -13,7 +13,7 @@ const FF = createRequire(import.meta.url)('ffmpeg-static');
 // Run from the app's font folder: drawtext takes a relative font path (a Windows drive letter breaks its option parsing).
 const FONTS = path.join(import.meta.dirname, '..', 'android-native', 'app', 'src', 'main', 'res', 'font');
 const ff = (...a) => execFileSync(FF, ['-y', '-hide_banner', '-loglevel', 'error', ...a], { cwd: FONTS, stdio: ['ignore', 'ignore', 'inherit'] });
-const text = (t, size, y = '(h-th)/2', font = 'rubik_bold.ttf', color = 'white') => `drawtext=fontfile=${font}:text='${t.replace(/'/g, '’')}':fontsize=${size}:fontcolor=${color}:x=(w-tw)/2:y=${y}`;
+const text = (t, size, y = '(h-th)/2', font = 'google_sans_bold.ttf', color = 'white') => `drawtext=fontfile=${font}:text='${t.replace(/'/g, '’')}':fontsize=${size}:fontcolor=${color}:x=(w-tw)/2:y=${y}`;
 
 const CHANNELS = [
   ['News', 'Kolnoa News', 'KN', '0xb91c1c', ['Morning Briefing', 'World Today', 'Business Hour', 'Live Desk', 'Evening Report', 'Night Edition']],
@@ -52,7 +52,7 @@ if (!fs.existsSync(path.join(DIR, 'ready'))) {
   for (const [id, name, year, , genres, , c0, c1] of [...MOVIES, ...SERIES.map(([id, n, y, g, r, a, b, d]) => [id, n, y, '', g, r, a, b, d])]) {
     const words = name.split(' ');
     const [l1, l2] = words.length > 1 ? [words.slice(0, -1).join(' '), words.at(-1)] : [name, ''];
-    const sub = text(`${genres[0].toUpperCase()}  ·  ${year}`, 26, 'h*0.86', 'rubik_medium.ttf', 'white@0.75');
+    const sub = text(`${genres[0].toUpperCase()}  ·  ${year}`, 26, 'h*0.86', 'google_sans_medium.ttf', 'white@0.75');
     ff('-f', 'lavfi', '-i', `gradients=s=600x900:c0=${c0}:c1=${c1}:x0=300:y0=0:x1=300:y1=760:n=2`, '-frames:v', '1',
       '-vf', `${l2 ? `${text(l1, 70, 'h*0.60')},${text(l2.toUpperCase(), 96, 'h*0.60+84')}` : text(l1.toUpperCase(), 96, 'h*0.66')},${sub}`, path.join(DIR, `poster-${id}.png`));
     ff('-f', 'lavfi', '-i', `gradients=s=1280x720:c0=${c1}:c1=${c0}:x0=0:y0=720:x1=1280:y1=0:n=2`, '-frames:v', '1', path.join(DIR, `bg-${id}.png`));

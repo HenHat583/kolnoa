@@ -287,14 +287,14 @@ export default function LivePlayer({ ch, full, art, title, subtitle, onBack, onE
           <button className="btn" onClick={() => { setRetry(0); setNonce((n) => n + 1); }}>Try again</button>
         </div>
       )}
-      {full && paused && status !== 'error' && <div className="paused-badge">❚❚ Paused · {fmtTime(behind)} behind live</div>}
+      {full && paused && status !== 'error' && <div className="paused-badge"><Icon name="pause" size={15} />Paused, {fmtTime(behind)} behind live</div>}
 
       {full && (
         <div className="player-top">
           <button className="icon-btn" onClick={onBack} aria-label="Back"><Icon name="back" /></button>
           {art}
-          <div className="player-title">{title}{(prog?.t || subtitle) && <small> · {prog?.t || subtitle}</small>}</div>
-          {recording && <span className="rec-dot">● REC</span>}
+          <div className="player-title">{title}{(prog?.t || subtitle) && <small>{prog?.t || subtitle}</small>}</div>
+          {recording && <span className="rec-dot"><Icon name="dot" size={14} />REC</span>}
         </div>
       )}
 
@@ -331,12 +331,12 @@ export default function LivePlayer({ ch, full, art, title, subtitle, onBack, onE
           <button className={'live-badge' + (atLive ? '' : ' behind')} onClick={goLive} aria-label="Jump to live">LIVE</button>
           {full && !atLive && <span className="behind-label">−{fmtTime(behind)}</span>}
           <div className="spacer" />
-          {full && archive && prog && <button className="btn small-btn" onClick={() => seekWall(prog.s)}>⟲ Start over</button>}
-          {onRecord && <button className={'icon-btn rec-btn' + (recording ? ' on' : '')} onClick={onRecord} aria-label={recording ? 'Recording' : 'Record'} title={recording ? 'Recording — see Recordings' : 'Record this programme'}>●</button>}
+          {full && archive && prog && <button className="btn small-btn" onClick={() => seekWall(prog.s)}><Icon name="restart" size={16} />Start over</button>}
+          {onRecord && <button className={'icon-btn rec-btn' + (recording ? ' on' : '')} onClick={onRecord} aria-label={recording ? 'Recording' : 'Record'} title={recording ? 'Recording: see Recordings' : 'Record this programme'}><Icon name="rec" /></button>}
           {hasSubs && <button className={'icon-btn' + (menu === 'subs' ? ' on' : '')} onClick={() => setMenu(menu === 'subs' ? null : 'subs')} aria-label="Subtitles"><Icon name="subtitles" /></button>}
           {full && audioList.length > 1 && <button className={'icon-btn' + (menu === 'audio' ? ' on' : '')} onClick={() => setMenu(menu === 'audio' ? null : 'audio')} aria-label="Audio track"><Icon name="audio" /></button>}
           {full && onGuide && <button className="icon-btn" onClick={onGuide} aria-label="TV guide"><Icon name="calendar" /></button>}
-          {full && <button className="btn small-btn" onClick={cycleFit} aria-label="Picture" title="Picture: fit / fill / stretch (Z)">▭ {FITS.find(([k]) => k === fit)[1]}</button>}
+          {full && <button className="btn small-btn" onClick={cycleFit} aria-label="Picture" title="Picture: fit / fill / stretch (Z)"><Icon name={fit} size={17} />{FITS.find(([k]) => k === fit)[1]}</button>}
           {full && !NATIVE && document.pictureInPictureEnabled && <button className="icon-btn" onClick={() => videoRef.current.requestPictureInPicture().catch(() => {})} aria-label="Picture in picture"><Icon name="copy" /></button>}
           {!NATIVE && <button className="icon-btn" onClick={full ? toggleFullscreen : onExpand} aria-label="Fullscreen"><Icon name="fullscreen" /></button>}
           {NATIVE && !full && <button className="icon-btn" onClick={onExpand} aria-label="Full screen"><Icon name="fullscreen" /></button>}

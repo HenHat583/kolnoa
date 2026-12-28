@@ -1,5 +1,5 @@
 import { useEffect, useLayoutEffect, useMemo, useReducer, useRef, useState } from 'react';
-import { Icon, Spinner, useAddons, useSettings, useAsync } from '../components.jsx';
+import { Icon, Spinner, Still, TitleLogo, useAddons, useSettings, useAsync } from '../components.jsx';
 import { getMeta, fetchAll, supports } from '../lib/addons.js';
 import { rankStreams, isAnime, isAnimeIL } from '../../../server/rank.js';
 import { getState, saveProgress, finishVideo, saveSettings } from '../lib/store.js';
@@ -73,7 +73,8 @@ const getJson = async (url, ms = 30000) => {
 const SWITCH_AFTER = 10; // seconds a source gets to start before the next one is tried
 // AnimeIL's HLS goes through ffmpeg here (probe + keyframe + cut: ~6-12 s from a resume point); it is the one wanted.
 const budget = (s) => (isAnimeIL(s) ? 25 : SWITCH_AFTER);
-const RACE = 3; // sources warmed up (checked, torrents started) while one is loading
+const RACE = 2; // sources checked in the background while one is loading
+export const isDebrid = (s) => !!s.url && [s.name, s._addonName, s.url].some((x) => /torrentio|debrid|comet|mediafusion|\/resolve\/|\[RD(?:[+⚡]|\])/i.test(x));
 const playable = (s) => s.url || s.infoHash || s.ytId;
 const streamKey = (s) => (s.infoHash ? `${s.infoHash.toLowerCase()}:${s.fileIdx ?? ''}` : s.url || s.ytId);
 const standardHd = (s) => {
@@ -144,10 +145,26 @@ export default function Player() {
 
   const L = useRef();
   L.current = { list, idx };
-  const checks = useRef(new Map()); // streamKey → { ok, at } once the engine's check answered ({} while it runs)
+  const checks = useRef(new Map()); // share in-flight checks between the next candidates and the selected source
   const tried = useRef(new Set());
   const [, bump] = useReducer((x) => x + 1, 0);
   const check = (s) => checks.current.get(streamKey(s));
+  const preflight = (s) => {
+    const key = streamKey(s), prior = check(s);
+    if (prior) return prior.pending;
+    const src = sourceOf(s);
+    const entry = {};
+    checks.current.set(key, entry);
+    entry.pending = getJson('/api/alive?' + qs({ url: src.url, h: src.headers && JSON.stringify(src.headers), debrid: isDebrid(s) ? 1 : undefined }), 15000)
+      .catch(() => ({ ok: false })).then((r) => {
+        // A torrent still finding peers keeps its turn. A debrid link must pass before playback.
+        entry.ok = r.ok ? true : r.error === 'timeout' && !isDebrid(s) ? undefined : false;
+        entry.at = Date.now();
+        bump();
+        return r.ok;
+      });
+    return entry.pending;
+  };
   const untried = () => L.current.list.map((_, j) => j).filter((j) => j !== L.current.idx && !tried.current.has(j) && check(L.current.list[j])?.ok !== false);
   // The warmed source that came up first, else the next one in order.
   const nextUp = () => {
@@ -173,16 +190,11 @@ export default function Player() {
   }, [exhausted, list]);
 
   useEffect(() => {
-    if (!list || started) return;
+    if (!list || started || exhausted) return;
     for (const j of untried().slice(0, RACE)) {
-      const s = list[j], src = sourceOf(s);
-      if (check(s) || !src.url) continue;
-      checks.current.set(streamKey(s), {});
-      getJson('/api/alive?' + qs({ url: src.url, h: src.headers && JSON.stringify(src.headers) }), 15000).catch(() => ({ ok: false }))
-        // Only a clear failure counts as dead; a slow answer (a torrent still finding peers) keeps its turn.
-        .then((r) => { checks.current.set(streamKey(s), { ok: r.ok ? true : r.error === 'timeout' ? undefined : false, at: Date.now() }); bump(); });
+      if (!check(list[j]) && !list[j].ytId) preflight(list[j]);
     }
-  });
+  }, [list, idx, started, exhausted]); // a failed background check must not fan out through the whole list
 
   useEffect(() => {
     if (started || exhausted || !list?.[idx]) return;
@@ -211,7 +223,7 @@ export default function Player() {
       </div>
     );
   }
-  const sources = { list, idx, pick, started, left, exhausted, more: list.length > 1 && untried().length > 0, check };
+  const sources = { list, idx, pick, started, left, exhausted, more: list.length > 1 && untried().length > 0, check, preflight };
   return <PlayerCore key={idx} stream={list[idx]} start={startAt.current} announce={idx === 0 && !!given.current} sources={sources} pos={pos} onFail={failed} onStarted={() => setStarted(true)}
     preview={!!embed?.preview} />;
 }
@@ -285,18 +297,24 @@ function PlayerCore({ stream, start, announce, sources, pos, onFail, onStarted, 
   const finished = useRef(false);
   // Torrentio may deliver a playable 30-second debrid error instead of the movie.
   // Reject it before starting playback or recording the title as watched.
-  const debridClip = (seconds) => seconds >= 29 && seconds <= 31 &&
-    [stream.name, stream._addonName, stream.url].some((s) => /torrentio|debrid/i.test(s));
+  const debridClip = (seconds) => seconds >= 29 && seconds <= 31 && isDebrid(stream);
 
   // ---- probe → plan
   useEffect(() => {
     if (!src.url) return;
-    if (NATIVE) return setProbe(null);
     let live = true;
     // A link that is gone (404/410) or a host that doesn't exist won't play any other way either: next source right away.
     // Anything else (403 to ffprobe, odd servers) still gets a direct try in the browser.
     const DEAD = /Server returned 40[4]|Server returned 410|Connection refused|Name or service not known|No such host|getaddrinfo|ENOTFOUND|ECONNREFUSED/i;
-    getJson('/api/probe?' + qs({ url: src.url, h }), 60000).then((p) => live && setProbe(p), (e) => live && (DEAD.test(e?.message || '') ? onFail() : setProbe(null)));
+    const startProbe = async () => {
+      // The first source was never in the background race. Check it too, even if ffprobe
+      // cannot read the file and would otherwise fall back to direct playback.
+      if (isDebrid(stream) && !await sources.preflight(stream)) return live && onFail();
+      if (!live) return;
+      if (NATIVE) return setProbe(null);
+      getJson('/api/probe?' + qs({ url: src.url, h }), 60000).then((p) => live && setProbe(p), (e) => live && (DEAD.test(e?.message || '') ? onFail() : setProbe(null)));
+    };
+    startProbe();
     return () => { live = false; };
   }, []);
 
@@ -544,7 +562,7 @@ function PlayerCore({ stream, start, announce, sources, pos, onFail, onStarted, 
             }
             applied = r.sync.applied ? r.sync.segments.length : 0;
           }
-        } else if (!last && store.starts.length >= 60) setSync({ state: 'unsure', text: 'Not synced: no sure match with the video\'s subtitles — use Delay if needed' });
+        } else if (!last && store.starts.length >= 60) setSync({ state: 'unsure', text: 'Not synced: no sure match with the video\'s subtitles. Use Delay if needed' });
       }
       // The preview card (muted, while browsing) reads only where it plays; reading ahead starts with Watch.
       const job = nextRead(store.spans, playhead(), { win, ahead: L.current.preview ? 0 : ahead, step, end, boundaries: last ? JSON.parse(last)[1].slice(1).map(([f, o]) => f + o / 10) : [] });
@@ -623,7 +641,7 @@ function PlayerCore({ stream, start, announce, sources, pos, onFail, onStarted, 
     return () => removeEventListener('keydown', on);
   }, []);
 
-  const title = meta ? meta.name + (video ? ` — ${episodeLabel(video)} ${video.title || video.name || ''}` : '') : '';
+  const title = meta ? meta.name + (video ? ` · ${episodeLabel(video)} ${video.title || video.name || ''}` : '') : '';
   useEffect(() => {
     if (meta && 'mediaSession' in navigator) {
       navigator.mediaSession.metadata = new MediaMetadata({ title: video ? `${episodeLabel(video)} ${video.title || video.name || ''}` : meta.name, artist: meta.name, artwork: meta.poster ? [{ src: meta.poster }] : [] });
@@ -709,7 +727,7 @@ function PlayerCore({ stream, start, announce, sources, pos, onFail, onStarted, 
         <div className={'loading-hero' + (heroOn ? '' : ' out')}>
           {meta?.background && <div className="lh-bg" style={{ backgroundImage: `url("${meta.background}")` }} />}
           <div className="lh-info">
-            {meta?.logo ? <img className="lh-logo" src={meta.logo} alt={meta.name} /> : <h2>{meta?.name || ' '}</h2>}
+            <TitleLogo src={meta?.logo} name={meta?.name || ' '} className="lh-logo" tag="h2" />
             {video && <p>{episodeLabel(video)} · {video.title || video.name}</p>}
             <div className="lh-bar"><i /></div>
             <small>{stats?.peers ? `${stats.peers} peers · ${fmtBytes(stats.downloadSpeed)}/s` : !sources.started ? (plan === null ? 'Finding the fastest source…' : 'Starting…') : time > 5 ? `Resuming at ${fmtTime(time)}…` : 'Loading…'}</small>
@@ -883,7 +901,7 @@ function PlayerCore({ stream, start, announce, sources, pos, onFail, onStarted, 
 // Netflix-style panel at the side of the video: the season's episodes (the one playing marked), or for a movie its story.
 function SidePanel({ kind, meta, videos, videoId, onClose, onPick }) {
   const cur = videos.find((v) => v.id === videoId);
-  const seasons = [...new Set(videos.map((v) => v.season ?? 0))];
+  const seasons = [...new Set(videos.map((v) => v.season ?? 0))].sort((a, b) => (a === 0) - (b === 0) || a - b);
   const [picked, setSeason] = useState(null);
   const season = picked ?? cur?.season ?? seasons.find((x) => x !== 0) ?? seasons[0]; // the details may still be loading on first render
   const watched = new Set(getState().library[meta?.id]?.state.watched || []);
@@ -903,7 +921,7 @@ function SidePanel({ kind, meta, videos, videoId, onClose, onPick }) {
         <div className="sp-list">
           {videos.filter((v) => (v.season ?? 0) === season).map((v) => (
             <button key={v.id} className={'ep' + (v.id === videoId ? ' on' : '')} onClick={() => (v.id === videoId ? onClose() : onPick(v))}>
-              <span className="ep-thumb">{v.thumbnail ? <img src={v.thumbnail} alt="" loading="lazy" /> : <Icon name="film" />}{v.id === videoId && <em>Playing</em>}</span>
+              <span className="ep-thumb"><Still v={v} meta={meta} />{v.id === videoId && <em>Playing</em>}</span>
               <span className="ep-text">
                 <b>{v.episode ?? v.number}. {v.title || v.name}{watched.has(v.id) && <Icon name="check" size={14} />}</b>
                 {(v.overview || v.description) && <small>{v.overview || v.description}</small>}
@@ -913,8 +931,8 @@ function SidePanel({ kind, meta, videos, videoId, onClose, onPick }) {
         </div>
       </> : (
         <div className="sp-about">
-          {meta.logo ? <img className="lh-logo" src={meta.logo} alt={meta.name} /> : <h2>{meta.name}</h2>}
-          <div className="meta-line">{[meta.releaseInfo, meta.runtime, meta.imdbRating && `★ ${meta.imdbRating}`].filter(Boolean).map((x) => <span key={x}>{x}</span>)}</div>
+          <TitleLogo src={meta.logo} name={meta.name} className="lh-logo" tag="h2" />
+          <div className="meta-line">{meta.imdbRating && <span className="rating"><Icon name="star" size={14} />{meta.imdbRating}</span>}{[meta.releaseInfo, meta.runtime].filter(Boolean).map((x) => <span key={x}>{x}</span>)}</div>
           {meta.description && <p>{meta.description}</p>}
           {listOf(meta, 'cast', 'Cast').length > 0 && <p className="muted"><b>Starring</b> {listOf(meta, 'cast', 'Cast').slice(0, 6).join(', ')}</p>}
           {listOf(meta, 'genres', 'Genres').length > 0 && <div className="chips">{listOf(meta, 'genres', 'Genres').map((g) => <span key={g} className="chip">{g}</span>)}</div>}
@@ -938,7 +956,7 @@ function InfoMenu({ stream, plan, probe, stats, src, title, upscaled }) {
       <h4>{stream.name || stream._addonName}</h4>
       <p className="pre">{stream.description || stream.title}</p>
       <dl>
-        <dt>Mode</dt><dd>{!plan ? '…' : plan.mode === 'direct' ? 'Direct play' : `Transcoding — video ${plan.v === 'copy' ? 'copied' : 'encoded (H.264)'}, audio ${plan.a === 'copy' ? 'copied' : 'encoded (AAC)'}`}</dd>
+        <dt>Mode</dt><dd>{!plan ? '…' : plan.mode === 'direct' ? 'Direct play' : `Transcoding: video ${plan.v === 'copy' ? 'copied' : 'encoded (H.264)'}, audio ${plan.a === 'copy' ? 'copied' : 'encoded (AAC)'}`}</dd>
         {probe?.video && <><dt>Video</dt><dd>{probe.video.codec} {probe.video.width}×{probe.video.height}{probe.video.hdr ? ' HDR' : ''}</dd></>}
         {upscaled && <><dt>Upscaling</dt><dd>{upscaled}</dd></>}
         {probe?.audio?.[0] && <><dt>Audio</dt><dd>{probe.audio.map((a) => `${langName(a.lang)} ${a.codec}`).join(', ')}</dd></>}

@@ -1,6 +1,6 @@
 package com.kolnoa.app.ui.screens
 
-import androidx.compose.ui.draw.shadow
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.foundation.interaction.collectIsFocusedAsState
 import androidx.compose.foundation.*
 import androidx.compose.foundation.layout.*
@@ -8,14 +8,13 @@ import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.CircleShape
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.Add
-import androidx.compose.material.icons.filled.Check
-import androidx.compose.material.icons.filled.Delete
-import androidx.compose.material.icons.filled.Edit
-import androidx.compose.material.icons.filled.Lock
+import androidx.compose.material.icons.rounded.Add
+import androidx.compose.material.icons.rounded.Check
+import androidx.compose.material.icons.rounded.Delete
+import androidx.compose.material.icons.rounded.Edit
+import androidx.compose.material.icons.rounded.Lock
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
@@ -38,9 +37,9 @@ import kotlinx.coroutines.launch
 
 val AVATARS = listOf("🙂", "😎", "🦊", "🐼", "🦁", "🐸", "🐙", "🦄", "🐱", "🐶", "👾", "🎬", "⚽", "🌸", "🚀", "🍿")
 val COLORS = listOf("#8B5CF6", "#EC4899", "#F59E0B", "#10B981", "#3B82F6", "#EF4444", "#14B8A6", "#6366F1")
-fun parseColor(s: String?) = runCatching { Color(android.graphics.Color.parseColor(s ?: "#8B5CF6")) }.getOrDefault(K.accent)
+fun parseColor(s: String?) = runCatching { Color(android.graphics.Color.parseColor(s ?: "#8B5CF6")) }.getOrDefault(K.surface2)
 
-/** "Who's watching?" — Netflix-style profiles, each with its own library, settings and channel lists. */
+/** "Who's watching?": profiles, each with its own library, settings and channel lists. */
 @Composable
 fun ProfilesScreen() {
     val st by Store.state.collectAsStateWithLifecycle()
@@ -49,16 +48,16 @@ fun ProfilesScreen() {
     var editing by remember { mutableStateOf<J?>(null) } // NEW for a new profile
     var manage by remember { mutableStateOf(false) }
     val first = remember { FocusRequester() }
-    val big = if (com.kolnoa.app.ui.LocalTv.current) 120.dp else 88.dp
+    val big = if (LocalTv.current) 112.dp else 92.dp
     LaunchedEffect(st.profiles.size) { if (st.profiles.isEmpty()) editing = NEW else runCatching { first.requestFocus() } }
 
     Column(Modifier.fillMaxSize().padding(32.dp), horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.Center) {
-        Text(if (manage) "Manage profiles" else "Who's watching?", fontSize = if (big > 100.dp) 34.sp else 26.sp, color = K.text)
+        Text(if (manage) "Manage profiles" else "Who's watching?", fontSize = if (big > 100.dp) 38.sp else 28.sp, fontWeight = FontWeight.SemiBold, letterSpacing = (-0.6).sp, color = K.text)
         Spacer(Modifier.height(32.dp))
         // Wraps instead of scrolling sideways: every profile is visible on a phone too.
         FlowRow(
             Modifier.padding(16.dp).widthIn(max = 1100.dp),
-            horizontalArrangement = Arrangement.spacedBy(if (big > 100.dp) 28.dp else 22.dp, Alignment.CenterHorizontally),
+            horizontalArrangement = Arrangement.spacedBy(if (big > 100.dp) 30.dp else 24.dp, Alignment.CenterHorizontally),
             verticalArrangement = Arrangement.spacedBy(22.dp),
         ) {
             st.profiles.forEach { p ->
@@ -71,14 +70,14 @@ fun ProfilesScreen() {
             run {
                 val i = rememberInteraction()
                 Column(horizontalAlignment = Alignment.CenterHorizontally, modifier = Modifier.clickable(interactionSource = i, indication = null) { editing = NEW }) {
-                    Box(Modifier.size(big).focusRing(i, CircleShape).clip(CircleShape).background(K.surface2), contentAlignment = Alignment.Center) {
-                        Icon(Icons.Filled.Add, null, tint = K.muted, modifier = Modifier.size(big * 0.4f))
+                    Box(Modifier.size(big).focusRing(i, CircleShape, 1.06f).clip(CircleShape).background(K.surface), contentAlignment = Alignment.Center) {
+                        Icon(Icons.Rounded.Add, null, tint = K.muted, modifier = Modifier.size(big * 0.4f))
                     }
-                    Text("Add profile", Modifier.padding(top = 10.dp), color = K.muted)
+                    Text("Add profile", Modifier.padding(top = 14.dp), color = K.dim, fontSize = 16.sp)
                 }
             }
         }
-        if (st.profiles.isNotEmpty()) KButton(if (manage) "Done" else "Manage profiles", { manage = !manage }, Modifier.padding(top = 24.dp), if (manage) Icons.Filled.Check else Icons.Filled.Edit)
+        if (st.profiles.isNotEmpty()) KButton(if (manage) "Done" else "Manage profiles", { manage = !manage }, Modifier.padding(top = 32.dp), if (manage) Icons.Rounded.Check else Icons.Rounded.Edit)
     }
 
     pinFor?.let { p ->
@@ -91,7 +90,7 @@ fun ProfilesScreen() {
                 Column {
                     OutlinedTextField(pin, { pin = it.filter(Char::isDigit).take(8) }, singleLine = true, visualTransformation = PasswordVisualTransformation(),
                         keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.NumberPassword))
-                    err?.let { Text(it, color = K.live) }
+                    err?.let { Text(it, color = K.danger) }
                 }
             },
             confirmButton = { KButton("Open", { scope.launch { runCatching { Store.selectProfile(p.str("id")!!, pin) }.onFailure { err = it.message } } }, primary = true) },
@@ -132,22 +131,16 @@ private fun ProfileEditor(p: J?, canCancel: Boolean, onDone: () -> Unit) {
                             .border(if (c == color) 3.dp else 0.dp, Color.White, CircleShape).clickable(interactionSource = i, indication = null) { color = c })
                     }
                 }
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    Checkbox(kids, { kids = it })
-                    Text("Kids profile (hides adult channels and addons)")
-                }
+                ToggleLine("Kids profile", kids, { kids = it }, Modifier.fillMaxWidth(), "Hides adult channels and addons")
                 OutlinedTextField(pin, { pin = it.filter(Char::isDigit).take(8); if (pin.isNotEmpty()) removePin = false },
                     label = { Text(if (p?.bool("hasPin") == true) "New PIN (leave empty to keep)" else "PIN (optional, 4–8 digits)") }, singleLine = true,
                     visualTransformation = PasswordVisualTransformation(), keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.NumberPassword))
-                if (p?.bool("hasPin") == true) Row(verticalAlignment = Alignment.CenterVertically) {
-                    Checkbox(removePin, { removePin = it; if (it) pin = "" })
-                    Text("Remove the PIN")
-                }
+                if (p?.bool("hasPin") == true) ToggleLine("Remove the PIN", removePin, { removePin = it; if (it) pin = "" }, Modifier.fillMaxWidth())
                 if (p != null) KButton(if (confirmDelete) "Tap again to delete ${p.str("name")}" else "Delete profile", {
                     if (!confirmDelete) confirmDelete = true
                     else scope.launch { runCatching { Store.deleteProfile(p.str("id")!!) }.onSuccess { onDone() }.onFailure { err = it.message } }
-                }, icon = Icons.Filled.Delete)
-                err?.let { Text(it, color = K.live) }
+                }, icon = Icons.Rounded.Delete)
+                err?.let { Text(it, color = K.danger) }
             }
         },
         confirmButton = {
@@ -171,16 +164,14 @@ private fun ProfileTile(p: J, size: androidx.compose.ui.unit.Dp, modifier: Modif
     val i = rememberInteraction()
     val color = parseColor(p.str("color"))
     val focused by i.collectIsFocusedAsState()
-    LaunchedEffect(focused) { if (focused) com.kolnoa.app.ui.Ambient.glow = color }
-    val bloom by androidx.compose.animation.core.animateDpAsState(if (focused) 30.dp else 0.dp, androidx.compose.animation.core.tween(340, easing = com.kolnoa.app.ui.EaseOutStrong), label = "bloom")
     Column(horizontalAlignment = Alignment.CenterHorizontally, modifier = modifier.clickable(interactionSource = i, indication = null, onClick = onClick)) {
-        Box(Modifier.size(size).focusRing(i, CircleShape).shadow(bloom, CircleShape, ambientColor = color, spotColor = color).clip(CircleShape).background(color), contentAlignment = Alignment.Center) {
+        Box(Modifier.size(size).focusRing(i, CircleShape, 1.06f).clip(CircleShape).background(color), contentAlignment = Alignment.Center) {
             Text(p.str("avatar") ?: "🙂", fontSize = (size.value * 0.46f).sp)
-            if (p.bool("hasPin")) Icon(Icons.Filled.Lock, null, tint = Color.White, modifier = Modifier.align(Alignment.BottomEnd).padding(8.dp).size(22.dp))
-            if (manage) Box(Modifier.matchParentSize().background(Color(0x88000000)), contentAlignment = Alignment.Center) {
-                Icon(Icons.Filled.Edit, "Edit", tint = Color.White, modifier = Modifier.size(size * 0.3f))
+            if (p.bool("hasPin")) Icon(Icons.Rounded.Lock, null, tint = K.text, modifier = Modifier.align(Alignment.BottomEnd).background(K.bg, CircleShape).padding(6.dp).size(16.dp))
+            if (manage) Box(Modifier.matchParentSize().background(Color(0x990A0B0E)), contentAlignment = Alignment.Center) {
+                Icon(Icons.Rounded.Edit, "Edit", tint = Color.White, modifier = Modifier.size(size * 0.3f))
             }
         }
-        Text(p.str("name") ?: "", Modifier.padding(top = 10.dp), color = K.text, fontSize = 18.sp)
+        Text(p.str("name") ?: "", Modifier.padding(top = 14.dp), color = if (focused || !LocalTv.current) K.text else K.muted, fontSize = 17.sp, fontWeight = FontWeight.Medium)
     }
 }

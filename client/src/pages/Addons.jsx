@@ -80,10 +80,11 @@ export default function Addons() {
 
   return (
     <div className="page addons">
+      <h1 className="page-title">Addons</h1>
       <div className="sync-banner">
         {account ? (
           <>
-            <span>🔗 Synced with Stremio account <b>{account.email}</b>{account.syncedAt && <small className="muted"> · {new Date(account.syncedAt).toLocaleString()}</small>}</span>
+            <span><Icon name="link" size={17} />Synced with Stremio account <b>{account.email}</b>{account.syncedAt && <small className="muted"> · {new Date(account.syncedAt).toLocaleString()}</small>}</span>
             {account.error && <span className="error small">{account.error}</span>}
             <button className="btn" disabled={syncing} onClick={async () => { setSyncing(true); await accountSync().catch(() => {}); setSyncing(false); }}>{syncing ? 'Syncing…' : 'Sync now'}</button>
           </>

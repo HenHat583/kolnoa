@@ -1,19 +1,15 @@
 package com.kolnoa.app.ui
 
-import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.Close
-import androidx.compose.material.icons.filled.Schedule
-import androidx.compose.material.icons.filled.SystemUpdate
-import androidx.compose.material3.LinearProgressIndicator
+import androidx.compose.material.icons.rounded.Close
+import androidx.compose.material.icons.rounded.Schedule
+import androidx.compose.material.icons.rounded.SystemUpdate
 import androidx.compose.material3.Text
 import androidx.compose.runtime.*
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.platform.LocalContext
@@ -52,20 +48,18 @@ fun UpdatePopup() {
     Dialog({ close(false) }, DialogProperties(usePlatformDefaultWidth = false)) {
         CompositionLocalProvider(LocalLayoutDirection provides if (he) LayoutDirection.Rtl else LayoutDirection.Ltr) {
             Column(
-                Modifier.widthIn(max = 620.dp).fillMaxWidth(0.9f).clip(RoundedCornerShape(20.dp)).background(K.surface).padding(24.dp),
+                Modifier.widthIn(max = 620.dp).fillMaxWidth(0.9f).panel().padding(28.dp),
                 verticalArrangement = Arrangement.spacedBy(12.dp),
             ) {
-                Text(t("עדכון זמין", "Update available"), color = K.accent2, fontWeight = FontWeight.SemiBold, fontSize = 14.sp)
-                Text("Kolnoa $version", color = K.text, fontWeight = FontWeight.Bold, fontSize = 26.sp)
+                Text(t("עדכון זמין", "Update available"), color = K.muted, fontWeight = FontWeight.Medium, fontSize = 14.sp)
+                Text("Kolnoa $version", color = K.text, fontWeight = FontWeight.SemiBold, fontSize = 26.sp, letterSpacing = (-0.4).sp)
                 val notes = info?.notes?.let { Updater.notesFor(it, he) }.orEmpty()
-                if (notes.isNotBlank()) Text(notes, Modifier.heightIn(max = 240.dp).verticalScroll(rememberScrollState()), color = K.muted, fontSize = 15.sp, lineHeight = 22.sp)
+                if (notes.isNotBlank()) Text(notes, Modifier.heightIn(max = 240.dp).verticalScroll(rememberScrollState()), color = K.soft, fontSize = 15.sp, lineHeight = 22.sp)
                 when (val x = s) {
-                    is Updater.S.Downloading -> LinearProgressIndicator(
-                        progress = { if (x.i.size > 0) (x.done.toFloat() / x.i.size).coerceIn(0f, 1f) else 0f },
-                        Modifier.fillMaxWidth(), color = K.accent, trackColor = K.surface2)
+                    is Updater.S.Downloading -> Progress(if (x.i.size > 0) x.done.toFloat() / x.i.size else 0f, Modifier.fillMaxWidth(), 4.dp)
                     is Updater.S.Ready -> if (x.needsPermission) Text(t("אשרו לקולנוע להתקין אפליקציות במסך שנפתח, חזרו ולחצו שוב התקנה.",
                         "Allow Kolnoa to install apps in the screen that opened, come back and press Install again."), color = K.muted, fontSize = 13.sp)
-                    is Updater.S.Failed -> Text(x.msg, color = K.live, fontSize = 13.sp)
+                    is Updater.S.Failed -> Text(x.msg, color = K.danger, fontSize = 13.sp)
                     else -> {}
                 }
                 // One button whose job follows the state, never disabled: on TV a button that goes away or turns off
@@ -79,9 +73,9 @@ fun UpdatePopup() {
                 }
                 // Wraps on a narrow phone, so "Close" is never pushed off the dialog.
                 FlowRow(Modifier.padding(top = 6.dp), horizontalArrangement = Arrangement.spacedBy(10.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                    KButton(label, act, Modifier.focusRequester(update), Icons.Filled.SystemUpdate, primary = true)
-                    KButton(t("הזכר לי מאוחר יותר", "Remind me later"), { close(false) }, icon = Icons.Filled.Schedule)
-                    KButton(t("סגור", "Close"), { close(true) }, icon = Icons.Filled.Close)
+                    KButton(label, act, Modifier.focusRequester(update), Icons.Rounded.SystemUpdate, primary = true)
+                    KButton(t("הזכר לי מאוחר יותר", "Remind me later"), { close(false) }, icon = Icons.Rounded.Schedule)
+                    KButton(t("סגור", "Close"), { close(true) }, icon = Icons.Rounded.Close)
                 }
             }
         }

@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import { setGlowHex } from '../lib/ambient.js';
 import { Icon } from '../components.jsx';
 import { useStore, selectProfile, createProfile, updateProfile, deleteProfile } from '../lib/store.js';
@@ -7,7 +7,7 @@ import { go } from '../lib/router.js';
 const AVATARS = ['🍿', '🎬', '🦊', '🐼', '🦁', '🐸', '🐙', '🦄', '🐯', '🐻', '🚀', '⭐', '🎮', '⚽', '🎧', '🌈', '👾', '🐶', '🐱', '🧸'];
 const COLORS = ['#8f7cf0', '#ef4444', '#f59e0b', '#10b981', '#3b82f6', '#ec4899', '#14b8a6', '#64748b'];
 
-export const Avatar = ({ p, size = 120 }) => (
+export const Avatar = ({ p, size = 136 }) => (
   <div className="avatar" style={{ width: size, height: size, background: p.color, fontSize: size * 0.5, '--pc': p.color }}>{p.avatar}</div>
 );
 
@@ -51,7 +51,7 @@ function Editor({ profile, onDone, canDelete }) {
       </div>
       <div className="emoji-grid">{AVATARS.map((a) => <button type="button" key={a} className={f.avatar === a ? 'on' : ''} onClick={() => setF({ ...f, avatar: a })}>{a}</button>)}</div>
       <div className="swatches">{COLORS.map((c) => <button type="button" key={c} aria-label={c} className={f.color === c ? 'on' : ''} style={{ background: c }} onClick={() => setF({ ...f, color: c })} />)}</div>
-      <label className="toggle"><span>Kids profile <small className="muted">— hides adult channels and adult addons</small></span><input type="checkbox" checked={f.kids} onChange={(e) => setF({ ...f, kids: e.target.checked })} /><i /></label>
+      <label className="toggle"><span>Kids profile <small className="muted">hides adult channels and adult addons</small></span><input type="checkbox" checked={f.kids} onChange={(e) => setF({ ...f, kids: e.target.checked })} /><i /></label>
       <label className="range-row"><span>{profile?.hasPin ? 'Change PIN' : 'PIN lock (optional)'}</span>
         <input className="pin-input" inputMode="numeric" type="password" maxLength={8} value={pin} onChange={(e) => setPin(e.target.value.replace(/\D/g, ''))} placeholder="4–8 digits" aria-label="PIN" />
       </label>
@@ -72,6 +72,7 @@ export default function Profiles() {
   const [manage, setManage] = useState(false);
   const [editing, setEditing] = useState(null); // profile | 'new'
   const [pinFor, setPinFor] = useState(null);
+  useEffect(() => setGlowHex((profiles.find((p) => p.id === active) || profiles[0])?.color), []); // not the light of the last title opened
 
   if (editing) return <div className="profiles-screen"><Editor profile={editing === 'new' ? null : editing} canDelete={profiles.length > 1} onDone={() => setEditing(null)} /></div>;
   if (pinFor) return <div className="profiles-screen"><PinPrompt profile={pinFor} onCancel={() => setPinFor(null)} /></div>;
@@ -91,7 +92,7 @@ export default function Profiles() {
             <div className="avatar-wrap">
               <Avatar p={p} />
               {manage && <span className="edit-badge"><Icon name="gear" size={20} /></span>}
-              {p.hasPin && !manage && <span className="lock-badge" aria-label="PIN protected">🔒</span>}
+              {p.hasPin && !manage && <span className="lock-badge" aria-label="PIN protected"><Icon name="lock" size={16} /></span>}
             </div>
             <span>{p.name}{p.kids && <small className="kids">KIDS</small>}</span>
           </button>

@@ -18,6 +18,14 @@ export const fmtTime = (sec) => {
   return (h ? `${h}:${String(m).padStart(2, '0')}` : `${m}`) + `:${String(s).padStart(2, '0')}`;
 };
 
+/** "20 min left", "1 h 5 min left". */
+export const fmtLeft = (sec) => { const m = Math.max(1, Math.round(sec / 60)); return `${m >= 60 ? `${Math.floor(m / 60)} h ${m % 60 ? `${m % 60} min ` : ''}` : `${m} min `}left`; };
+
+// metahub serves the same art in several sizes; a picture that fills the screen wants the large one.
+export const large = (url) => url?.replace('/background/medium/', '/background/large/');
+/** A title's 16:9 art. Library items saved from a catalog may carry only a poster; IMDb ids have a backdrop at metahub. */
+export const backdropOf = (m) => m.background || (/^tt\d+$/.test(m.id || m._id) ? `https://images.metahub.space/background/medium/${m.id || m._id}/img` : null);
+
 export const fmtBytes = (n) => {
   if (!n) return '0 B';
   const u = ['B', 'KB', 'MB', 'GB', 'TB'];

@@ -72,10 +72,10 @@ function createWindow() {
   const on = process.env.KOLNOA_SCREEN && screen.getAllDisplays().find((d) => d.label.toLowerCase().includes(process.env.KOLNOA_SCREEN.toLowerCase()));
   if (on) { const a = on.workArea, w = Math.min(b.width || 1440, a.width), h = Math.min(b.height || 900, a.height); b = { width: w, height: h, x: a.x + ((a.width - w) >> 1), y: a.y + ((a.height - h) >> 1) }; }
   win = new BrowserWindow({
-    width: b.width || 1440, height: b.height || 900, x: b.x, y: b.y, minWidth: 900, minHeight: 600, backgroundColor: '#0b0b0e', title: 'Kolnoa', icon: ICON,
+    width: b.width || 1440, height: b.height || 900, x: b.x, y: b.y, minWidth: 900, minHeight: 600, backgroundColor: '#0a0b0e', title: 'Kolnoa', icon: ICON,
     autoHideMenuBar: true, show: false,
     // The app draws its own (dark) title area; Windows keeps its real minimize / maximize / close buttons on top of it.
-    titleBarStyle: 'hidden', titleBarOverlay: { color: '#0b0b0e', symbolColor: '#f2f2f5', height: 40 },
+    titleBarStyle: 'hidden', titleBarOverlay: { color: '#00000000', symbolColor: '#f5f1e8', height: 40 },
     webPreferences: { contextIsolation: true, sandbox: true, backgroundThrottling: false },
   });
   if (b.maximized) win.maximize();

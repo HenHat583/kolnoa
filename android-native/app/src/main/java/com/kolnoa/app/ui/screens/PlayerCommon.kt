@@ -1,5 +1,7 @@
 package com.kolnoa.app.ui.screens
 
+import androidx.compose.material.icons.rounded.Check
+import androidx.compose.ui.text.style.TextOverflow
 import android.app.Activity
 import android.content.Context
 import android.content.pm.ActivityInfo
@@ -8,7 +10,6 @@ import android.graphics.Typeface
 import android.view.ViewGroup
 import androidx.annotation.OptIn
 import androidx.compose.foundation.background
-import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
@@ -16,8 +17,8 @@ import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.gestures.detectVerticalDragGestures
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.filled.VolumeUp
-import androidx.compose.material.icons.filled.BrightnessMedium
+import androidx.compose.material.icons.automirrored.rounded.VolumeUp
+import androidx.compose.material.icons.rounded.BrightnessMedium
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.ui.input.pointer.pointerInput
@@ -30,13 +31,11 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
-import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
-import androidx.compose.ui.window.Dialog
 import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.WindowInsetsControllerCompat
@@ -74,10 +73,7 @@ import androidx.media3.ui.CaptionStyleCompat
 import androidx.media3.ui.PlayerView
 import androidx.media3.ui.SubtitleView
 import com.kolnoa.app.data.Http
-import com.kolnoa.app.ui.K
-import com.kolnoa.app.ui.LocalTv
-import com.kolnoa.app.ui.focusRing
-import com.kolnoa.app.ui.rememberInteraction
+import com.kolnoa.app.ui.*
 import java.util.Locale
 
 @OptIn(UnstableApi::class)
@@ -363,9 +359,9 @@ fun BoxScope.SwipeLevelBar(state: SwipeLevel) {
         Modifier.align(Alignment.Center).clip(RoundedCornerShape(50)).background(K.surface.copy(alpha = 0.9f)).padding(horizontal = 18.dp, vertical = 10.dp),
         verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp),
     ) {
-        Icon(if (kind == "volume") Icons.AutoMirrored.Filled.VolumeUp else Icons.Filled.BrightnessMedium, kind, tint = androidx.compose.ui.graphics.Color.White)
+        Icon(if (kind == "volume") Icons.AutoMirrored.Rounded.VolumeUp else Icons.Rounded.BrightnessMedium, kind, tint = androidx.compose.ui.graphics.Color.White)
         Box(Modifier.width(160.dp).height(6.dp).clip(RoundedCornerShape(3.dp)).background(K.surface2)) {
-            Box(Modifier.fillMaxWidth(state.level).fillMaxHeight().background(K.accent))
+            Box(Modifier.fillMaxWidth(state.level).fillMaxHeight().background(K.text))
         }
         Text("${(state.level * 100).roundToInt()}%", color = K.text, fontSize = 14.sp)
     }
@@ -385,7 +381,7 @@ fun langName(code: String?): String {
 }
 fun sameLang(a: String?, b: String?) = langKey(a)?.let { it == langKey(b) } ?: false
 
-data class TrackChoice(val label: String, val detail: String, val selected: Boolean, val apply: () -> Unit)
+data class TrackChoice(val label: String, val detail: String, val selected: Boolean, val icon: androidx.compose.ui.graphics.vector.ImageVector? = null, val apply: () -> Unit)
 
 /** Audio / text tracks the player knows about (embedded, HLS renditions, side-loaded subtitles). */
 @OptIn(UnstableApi::class)
@@ -418,28 +414,26 @@ fun disableText(player: ExoPlayer) {
 @Composable
 fun PickerDialog(title: String, sections: List<Pair<String?, List<TrackChoice>>>, onDismiss: () -> Unit) {
     val first = remember { FocusRequester() }
-    Dialog(onDismissRequest = onDismiss) {
-        Column(Modifier.widthIn(max = 520.dp).heightIn(max = 560.dp).clip(RoundedCornerShape(16.dp)).background(K.surface).padding(16.dp)) {
-            Text(title, fontWeight = FontWeight.Bold, fontSize = 20.sp, color = K.text, modifier = Modifier.padding(bottom = 8.dp))
-            val flat: List<Any> = sections.flatMap { (h, l) -> if (l.isEmpty()) emptyList() else listOfNotNull(h) + l }
-            val firstChoice = flat.indexOfFirst { it is TrackChoice && it.selected }.takeIf { it >= 0 } ?: flat.indexOfFirst { it is TrackChoice }
-            LazyColumn(state = rememberLazyListState((firstChoice - 2).coerceAtLeast(0)), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                itemsIndexed(flat) { idx, e ->
-                    if (e is String) { Text(e.uppercase(), color = K.muted, fontSize = 12.sp, modifier = Modifier.padding(top = 10.dp, bottom = 4.dp)); return@itemsIndexed }
-                    val c = e as TrackChoice
-                    val i = rememberInteraction()
-                    Column(
-                        Modifier.fillMaxWidth().then(if (idx == firstChoice) Modifier.focusRequester(first) else Modifier)
-                            .focusRing(i, RoundedCornerShape(10.dp), 1.02f).clip(RoundedCornerShape(10.dp))
-                            .background(if (c.selected) K.accent else androidx.compose.ui.graphics.Color.Transparent)
-                            .clickable(interactionSource = i, indication = null) { c.apply(); onDismiss() }.padding(horizontal = 12.dp, vertical = 9.dp),
-                    ) {
-                        Text(c.label, color = K.text, fontWeight = FontWeight.SemiBold)
-                        if (c.detail.isNotBlank()) Text(c.detail, color = if (c.selected) K.text else K.muted, fontSize = 12.sp, maxLines = 2)
+    val flat: List<Any> = sections.flatMap { (h, l) -> if (l.isEmpty()) emptyList() else listOfNotNull(h) + l }
+    val at = flat.indexOfFirst { it is TrackChoice && it.selected }.takeIf { it >= 0 } ?: flat.indexOfFirst { it is TrackChoice }
+    val list = rememberLazyListState((at - 2).coerceAtLeast(0))
+    Sheet(onDismiss) { close ->
+        Text(title, fontWeight = FontWeight.SemiBold, fontSize = 21.sp, color = K.text, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.padding(start = 14.dp, end = 14.dp, bottom = 12.dp))
+        LazyColumn(state = list, verticalArrangement = Arrangement.spacedBy(2.dp)) {
+            itemsIndexed(flat) { idx, e ->
+                if (e is String) { Text(e, Modifier.padding(start = 14.dp, top = 14.dp, bottom = 4.dp), color = K.dim, fontSize = 13.sp, fontWeight = FontWeight.Medium); return@itemsIndexed }
+                val c = e as TrackChoice
+                Line({ c.apply(); close() }, if (idx == at) Modifier.focusRequester(first) else Modifier) { fg, dim ->
+                    if (c.icon != null) Icon(c.icon, null, Modifier.size(22.dp), tint = fg)
+                    Column(Modifier.weight(1f)) {
+                        Text(c.label, color = fg, fontSize = 16.sp, fontWeight = FontWeight.Medium, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                        if (c.detail.isNotBlank()) Text(c.detail, color = dim, fontSize = 13.sp, lineHeight = 17.sp, maxLines = 2, overflow = TextOverflow.Ellipsis)
                     }
+                    if (c.selected) Icon(Icons.Rounded.Check, null, Modifier.size(22.dp), tint = fg)
                 }
             }
         }
     }
-    LaunchedEffect(Unit) { kotlinx.coroutines.delay(80); runCatching { first.requestFocus() } }
+    // Again when the list changes under it (a guide that has just loaded): the remote goes to what is on now.
+    LaunchedEffect(flat.size) { list.scrollToItem((at - 2).coerceAtLeast(0)); kotlinx.coroutines.delay(80); runCatching { first.requestFocus() } }
 }

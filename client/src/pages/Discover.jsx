@@ -49,6 +49,7 @@ export default function Discover() {
 
   return (
     <div className="page discover">
+      <h1 className="page-title">Discover</h1>
       <div className="filters">
         <Select label="Type" value={type} options={types} onChange={(t) => nav(t, all.find(({ catalog }) => catalog.type === t), {})} />
         <Select

@@ -254,9 +254,9 @@ object Store {
     }.getOrDefault(false)
     /** Whether a source answers: its first bytes within 10 s (a torrent: peers found, data flowing). The player races sources
      *  with it. true = up, false = clearly dead (an error), null = no answer yet (slow, not dead). */
-    suspend fun alive(url: String, headers: Map<String, String>): Boolean? = runCatching {
+    suspend fun alive(url: String, headers: Map<String, String>, debrid: Boolean = false): Boolean? = runCatching {
         val h = if (headers.isEmpty()) "" else "&h=" + enc(JsonObject(headers.mapValues { kotlinx.serialization.json.JsonPrimitive(it.value) }).toString())
-        val r = Http.getObj("$E/api/alive?url=${enc(url)}$h")
+        val r = Http.getObj("$E/api/alive?url=${enc(url)}$h&debrid=${if (debrid) 1 else 0}")
         if (r.bool("ok")) true else if (r.str("error") == "timeout") null else false
     }.getOrNull()
 }

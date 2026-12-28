@@ -204,32 +204,73 @@ export async function proxy(req, res, q) {
 // limits_exceeded_v2... (all 30.0 s, 120-175 KB, measured 2026-12-28). Caught here, before any player gets the link:
 // the redirect target is such a clip, or a debrid link resolves to a file far too small to be a film or an episode.
 const CLIP_NAME = /\/(downloading|download_failed|failed_[a-z_]+|limits_exceeded|blocked_access)(_v\d+)?\.mp4$/i;
-const CLIP_DIR = /\/(videos|static|exceptions?)\/[^/]+\.mp4$/i;
 const DEBRID = /torrentio|debrid|comet|mediafusion|\/resolve\//i;
-export function errorClip(url, finalUrl, size, type = '') {
+export function errorClip(url, finalUrl, size, type = '', debrid = false) {
   let path = '';
-  try { path = new URL(finalUrl || url).pathname; } catch {}
+  try { path = decodeURIComponent(new URL(finalUrl || url).pathname); } catch {}
   if (CLIP_NAME.test(path)) return true;
-  if (!DEBRID.test(url)) return false;
-  // ponytail: a size floor, not a duration probe (Android has no ffprobe). 20 MB is ~100x a clip, under any real episode.
-  return CLIP_DIR.test(path) || (size > 0 && size < 20e6 && !/mpegurl|dash|text|json/i.test(type || ''));
+  if (!debrid && !DEBRID.test(url) && !DEBRID.test(finalUrl)) return false;
+  // A CDN can also put genuine films under /videos/. Only use a small *total* file size.
+  return size > 0 && size < 1e6 && !/mpegurl|dash|text|json/i.test(type || '') && !/\.(m3u8|mpd)$/i.test(path);
+}
+
+// Torrentio's clips are fast-start MP4s. Read the movie header in the existing range request
+// even on Android (no ffprobe). Never scan video payloads, fetch a second range or buffer a film.
+async function shortMp4(reader, first) {
+  const buf = Buffer.allocUnsafe(65536);
+  let used = 0;
+  const need = async (end) => {
+    if (end > buf.length) return false;
+    while (used < end) {
+      const bytes = used ? (await reader.read()).value : first;
+      if (!bytes?.length) return false;
+      const n = Math.min(bytes.length, buf.length - used);
+      buf.set(bytes.subarray(0, n), used);
+      used += n;
+    }
+    return true;
+  };
+  let moovEnd = 0;
+  for (let i = 0; await need(i + 8);) {
+    const size = buf.readUInt32BE(i), box = buf.toString('latin1', i + 4, i + 8);
+    if (size < 8 || (moovEnd && i + size > moovEnd)) return false;
+    if (!moovEnd && box === 'moov') {
+      moovEnd = i + size;
+      i += 8;
+      continue;
+    }
+    if (moovEnd && box === 'mvhd') {
+      if (size < 28 || !await need(i + 28) || buf[i + 8] > 1) return false;
+      const wide = buf[i + 8] === 1;
+      if (wide && (size < 40 || !await need(i + 40))) return false;
+      const scale = buf.readUInt32BE(i + (wide ? 28 : 20));
+      const ticks = wide ? Number(buf.readBigUInt64BE(i + 32)) : buf.readUInt32BE(i + 24);
+      return scale > 0 && ticks >= 29 * scale && ticks <= 31 * scale;
+    }
+    if (!moovEnd && !['ftyp', 'free', 'skip', 'wide'].includes(box)) return false;
+    i += size;
+  }
+  return false;
 }
 
 // A source is alive once its first bytes arrive (for a torrent: peers found and data flowing). The player warms up the
 // next sources with this while one is loading, and switches to whichever answered first.
-export async function alive(url, headers, ms = 10_000) {
+export async function alive(url, headers, ms = 10_000, debrid = false) {
   const t0 = Date.now(), ctrl = new AbortController(), timer = setTimeout(() => ctrl.abort(), ms);
   try {
     const get = (range) => fetch(url, { headers: range ? { ...headers, Range: 'bytes=0-65535' } : headers, signal: ctrl.signal });
     let r = await get(true);
     if (!r.ok) { r.body?.cancel().catch(() => {}); r = await get(false); } // some servers refuse a Range (416) yet play fine
     if (!r.ok) { r.body?.cancel().catch(() => {}); return { ok: false, status: r.status }; }
-    const size = +(r.headers.get('content-range')?.split('/')[1] || r.headers.get('content-length') || 0);
-    if (errorClip(url, r.url, size, r.headers.get('content-type'))) { r.body?.cancel().catch(() => {}); return { ok: false, clip: true, ms: Date.now() - t0 }; }
+    const size = r.status === 206 ? Number(r.headers.get('content-range')?.split('/')[1]) : Number(r.headers.get('content-length'));
+    const check = debrid || DEBRID.test(url) || DEBRID.test(r.url);
+    if (errorClip(url, r.url, size, r.headers.get('content-type'), check)) { r.body?.cancel().catch(() => {}); return { ok: false, clip: true, ms: Date.now() - t0 }; }
     const rd = r.body.getReader();
-    const { value } = await rd.read();
-    rd.cancel().catch(() => {});
-    return { ok: !!value?.length, ms: Date.now() - t0 };
+    try {
+      const { value } = await rd.read();
+      if (check && await shortMp4(rd, value)) return { ok: false, clip: true, ms: Date.now() - t0 };
+      return { ok: !!value?.length, ms: Date.now() - t0 };
+    } finally { rd.cancel().catch(() => {}); }
   } catch (e) {
     return { ok: false, error: ctrl.signal.aborted ? 'timeout' : e.message };
   } finally { clearTimeout(timer); }

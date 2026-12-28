@@ -1,8 +1,21 @@
 package com.kolnoa.app.ui.screens
 
+import coil3.toBitmap
+import coil3.request.SuccessResult
+import coil3.request.ImageRequest
+import coil3.imageLoader
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.graphics.ImageBitmap
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
+import androidx.compose.foundation.lazy.LazyListState
+import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.unit.LayoutDirection
+import kotlin.math.roundToInt
 import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items
@@ -20,16 +33,17 @@ import androidx.navigation.NavHostController
 import com.kolnoa.app.data.*
 import com.kolnoa.app.ui.*
 import androidx.compose.animation.AnimatedContent
-import androidx.compose.animation.Crossfade
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.lazy.LazyListScope
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.Info
-import androidx.compose.material.icons.filled.PlayArrow
-import androidx.compose.material.icons.filled.Star
+import androidx.compose.material.icons.outlined.Info
+import androidx.compose.material.icons.rounded.Search
+import androidx.compose.material.icons.rounded.VideoLibrary
+import androidx.compose.material.icons.rounded.PlayArrow
+import androidx.compose.material.icons.rounded.Star
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import kotlinx.coroutines.async
@@ -46,13 +60,13 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.sp
 import coil3.compose.AsyncImage
 import androidx.compose.animation.EnterTransition
+import androidx.compose.animation.ExitTransition
 import androidx.compose.foundation.gestures.BringIntoViewSpec
 import androidx.compose.foundation.gestures.LocalBringIntoViewSpec
 import androidx.compose.animation.slideInVertically
 import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.graphics.BlendMode
 import androidx.compose.ui.graphics.CompositingStrategy
-import androidx.compose.ui.graphics.TransformOrigin
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.key.*
 
@@ -66,17 +80,39 @@ private val KIND = mapOf("movie" to "Movies", "series" to "Series", "tv" to "Cha
 fun kindOf(type: String?) = KIND[type] ?: type?.replaceFirstChar { it.uppercase() }
 private fun catalogName(a: Addon, c: J) = "${c.str("name") ?: c.str("id")} · ${kindOf(c.str("type"))}"
 // metahub serves art in several sizes; a backdrop that fills the screen wants the large one.
-private fun large(url: String?) = url?.replace("/background/medium/", "/background/large/")
+fun large(url: String?) = url?.replace("/background/medium/", "/background/large/")
+/** A title's own art or, for a library item saved with a poster only, the art its IMDb id has at metahub. */
+private fun artOf(m: J, kind: String) = m.str(kind) ?: (m.str("id") ?: m.str("_id"))?.takeIf { Regex("tt\\d+").matches(it) }?.let { "https://images.metahub.space/$kind/medium/$it/img" }
+fun backdropOf(m: J) = artOf(m, "background")
+fun fmtLeft(sec: Double): String { val m = (sec / 60).roundToInt().coerceAtLeast(1); return if (m >= 60) "${m / 60} h ${if (m % 60 > 0) "${m % 60} min " else ""}left" else "$m min left" }
 
 @Composable
-fun pagePadding(): PaddingValues = if (LocalTv.current) PaddingValues(horizontal = 40.dp, vertical = 24.dp) else PaddingValues(horizontal = 16.dp, vertical = 12.dp)
+fun pagePadding(): PaddingValues = if (LocalTv.current) PaddingValues(start = 16.dp, end = 40.dp, top = 24.dp, bottom = 32.dp) else PaddingValues(horizontal = 20.dp, vertical = 12.dp)
 
 @Composable
-fun posterWidth() = if (LocalTv.current) 132.dp else 112.dp
+fun posterWidth() = if (LocalTv.current) 132.dp else 128.dp
+
+/** Console-style: what the remote is on stays in one place and the content slides under it. */
+@OptIn(androidx.compose.foundation.ExperimentalFoundationApi::class)
+@Composable
+private fun pivot(lead: androidx.compose.ui.unit.Dp): BringIntoViewSpec {
+    val px = with(LocalDensity.current) { lead.toPx() }
+    return remember(px) { object : BringIntoViewSpec { override fun calculateScrollDistance(offset: Float, size: Float, containerSize: Float) = offset - px } }
+}
+
+/** A row of tiles, from the page's edge out past the other one. Its start padding is inside it, so the first tile has room to grow. */
+@OptIn(androidx.compose.foundation.ExperimentalFoundationApi::class)
+@Composable
+fun Shelf(start: androidx.compose.ui.unit.Dp, state: LazyListState = rememberLazyListState(), content: LazyListScope.() -> Unit) {
+    val spec = if (LocalTv.current) pivot(start) else LocalBringIntoViewSpec.current
+    CompositionLocalProvider(LocalBringIntoViewSpec provides spec) {
+        LazyRow(Modifier.bleed(28.dp), state, horizontalArrangement = Arrangement.spacedBy(16.dp), contentPadding = PaddingValues(start = start, end = 40.dp, top = 34.dp, bottom = 34.dp), content = content)
+    }
+}
 
 /**
- * Home. TV: the top of the screen belongs to whatever poster the remote is on — its backdrop, logo and a few facts —
- * and the rows sit underneath (Google TV / Netflix style). Phone: a featured title at the top, then the rows.
+ * Home. TV: the top of the screen belongs to whatever tile the remote is on (its backdrop, logo and a few facts)
+ * and the rows sit underneath. Phone: a featured title at the top, then the rows.
  */
 @OptIn(androidx.compose.foundation.ExperimentalFoundationApi::class)
 @Composable
@@ -87,43 +123,45 @@ fun HomeScreen(nav: NavHostController) {
         st.addons.flatMap { a -> a.catalogs.filter { requiredExtras(it).isEmpty() }.map { a to it } }.take(16)
     }
     var featured by remember { mutableStateOf<J?>(null) }
-    val feature = { m: J -> featured = m; Ambient.art = large(m.str("background")) ?: m.str("poster") }
-    val pad = pagePadding()
-    val start = pad.calculateLeftPadding(androidx.compose.ui.unit.LayoutDirection.Ltr)
+    val feature = { m: J -> featured = m; Ambient.art = backdropOf(m) ?: m.str("poster") }
+    val place = rememberPlace()
+    val start = pagePadding().calculateLeftPadding(LayoutDirection.Ltr)
+    val cont = st.continueWatching
     val rows: LazyListScope.() -> Unit = {
-        val cont = st.continueWatching
         if (cont.isNotEmpty()) item(key = "continue") {
             Column {
                 SectionTitle("Continue watching", Modifier.padding(start = start))
-                LazyRow(Modifier.bleed(28.dp), horizontalArrangement = Arrangement.spacedBy(14.dp), contentPadding = PaddingValues(start = start, end = 24.dp, top = 34.dp, bottom = 38.dp)) {
+                Shelf(start) {
                     items(cont, key = { it.str("_id")!! }) { item ->
                         val s = item.obj("state")!!
                         val dur = s.num("duration") ?: 0.0
-                        PosterCard(item.str("name"), item.str("poster"), {
-                            val type = item.str("type") ?: "movie"
-                            val id = item.str("_id")!!
-                            nav.navigate(Routes.player(type, id, s.str("video_id") ?: id))
-                        }, posterWidth(), progress = if (dur > 0) ((s.num("timeOffset") ?: 0.0) / dur).toFloat() else null, onFocus = { feature(item) })
+                        val at = s.num("timeOffset") ?: 0.0
+                        val id = item.str("_id")!!
+                        val video = s.str("video_id") ?: id
+                        val ep = Regex(":(\\d+):(\\d+)$").find(video)?.let { "S${it.groupValues[1]} E${it.groupValues[2]}" }
+                        // Its details (cached by Addons) bring the logo, the facts and the story for the top of the screen.
+                        var full by remember(id) { mutableStateOf(item) }
+                        LaunchedEffect(id, st.addons) { runCatching { Addons.meta(st.addons, item.str("type") ?: "movie", id) }.getOrNull()?.let { full = it; if (featured?.str("_id") == id) feature(it) } }
+                        WatchingCard(item.str("name") ?: "", ep, backdropOf(full), item.str("poster"), artOf(full, "logo"), if (dur > 0) (at / dur).toFloat() else null, if (dur > at && at > 0) fmtLeft(dur - at) else null,
+                            { nav.navigate(Routes.player(item.str("type") ?: "movie", id, video)) }, if (tv) 240.dp else 264.dp, place.tile("c/$id")) { feature(full); place.on("c/$id") }
                     }
                 }
             }
         }
         items(catalogs, key = { (a, c) -> a.transportUrl + c.str("type") + c.str("id") }) { (a, c) ->
-            CatalogRow(nav, a, c, start, onFocus = feature, onLoaded = { if (featured == null) it.firstOrNull { m -> m.str("background") != null }?.let(feature) })
+            CatalogRow(nav, a, c, start, place, onFocus = feature, onLoaded = { if (featured == null) it.firstOrNull { m -> m.str("background") != null }?.let(feature) })
         }
         if (catalogs.isEmpty()) item { Empty("No catalogs yet", "Sign in with your Stremio account in Settings, or install addons.") }
     }
     if (tv) {
-        // Console-style pivot: the row the remote is on slides up to the top of the list, and the tile it's on
-        // slides to the start of its row, so focus stays in one place and the content moves around it.
-        val lead = with(androidx.compose.ui.platform.LocalDensity.current) { start.toPx() }
-        val pivot = remember(lead) { object : BringIntoViewSpec { override fun calculateScrollDistance(offset: Float, size: Float, containerSize: Float) = offset - lead } }
+        // The row the remote is on slides up under the featured title, its own name still showing above it.
+        val spec = pivot(46.dp)
         Box(Modifier.fillMaxSize()) {
-            Backdrop(featured, Modifier.fillMaxWidth().fillMaxHeight(0.72f).align(Alignment.TopEnd))
+            Backdrop(featured, Modifier.fillMaxWidth(0.94f).fillMaxHeight(0.8f).align(Alignment.TopEnd))
             Column(Modifier.fillMaxSize()) {
-                FeaturedInfo(featured, Modifier.fillMaxHeight(0.4f).padding(start = start, top = 28.dp, end = 360.dp))
-                CompositionLocalProvider(LocalBringIntoViewSpec provides pivot) {
-                    LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(bottom = 40.dp), content = rows)
+                FeaturedInfo(featured, Modifier.fillMaxHeight(0.45f).padding(start = start, top = 28.dp, bottom = 14.dp).width(440.dp))
+                CompositionLocalProvider(LocalBringIntoViewSpec provides spec) {
+                    LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(bottom = 120.dp), content = rows)
                 }
             }
         }
@@ -134,116 +172,118 @@ fun HomeScreen(nav: NavHostController) {
                 rows()
             }
             // Rows scroll under the status bar: a soft band keeps the clock readable over posters.
-            Box(Modifier.fillMaxWidth().windowInsetsTopHeight(WindowInsets.statusBars).background(Brush.verticalGradient(listOf(K.bg.copy(alpha = 0.75f), K.bg.copy(alpha = 0.35f)))))
         }
     }
 }
 
-/**
- * The featured title's backdrop. Its edges fade to transparent (not to a colour), so it melts into the room light;
- * it drifts slowly closer while it's on screen and crossfades when the title changes.
- */
+/** The featured title's backdrop. Its edges fade to transparent (not to a colour), so it melts into the room light. */
 @Composable
-private fun Backdrop(m: J?, modifier: Modifier) {
-    // A title without artwork keeps the last backdrop rather than flashing to black.
-    var art by remember { mutableStateOf<String?>(null) }
-    large(m?.str("background"))?.let { art = it }
+fun Backdrop(m: J?, modifier: Modifier) {
+    // The last picture stays until the next one is here (or for good, when a title has none), then dissolves into it.
+    val ctx = LocalContext.current
+    var art by remember { mutableStateOf<ImageBitmap?>(null) }
+    val now = m?.let { large(backdropOf(it)) }
+    LaunchedEffect(now) {
+        if (now == null) return@LaunchedEffect
+        if (art != null) delay(140) // moving along a row changes the title several times a second: wait for the remote to stop
+        val screen = ctx.resources.displayMetrics
+        val req = ImageRequest.Builder(ctx).data(now).size(screen.widthPixels, screen.heightPixels).build()
+        (ctx.imageLoader.execute(req) as? SuccessResult)?.let { art = it.image.toBitmap().asImageBitmap() }
+    }
     Box(modifier.graphicsLayer { compositingStrategy = CompositingStrategy.Offscreen }.drawWithContent {
         drawContent()
-        drawRect(Brush.horizontalGradient(0f to Color.Transparent, 0.3f to Color.Black.copy(alpha = 0.3f), 0.66f to Color.Black), blendMode = BlendMode.DstIn)
-        drawRect(Brush.verticalGradient(0.4f to Color.Black, 1f to Color.Transparent), blendMode = BlendMode.DstIn)
+        drawRect(Brush.horizontalGradient(0f to Color.Transparent, 0.28f to Color.Black.copy(alpha = 0.16f), 0.66f to Color.Black), blendMode = BlendMode.DstIn)
+        drawRect(Brush.verticalGradient(0.42f to Color.Black, 1f to Color.Transparent), blendMode = BlendMode.DstIn)
     }) {
-        Crossfade(art, animationSpec = tween(900, easing = EaseOutStrong), label = "backdrop") { url ->
-            if (url == null) return@Crossfade
-            val drift = remember(url) { androidx.compose.animation.core.Animatable(1f) }
-            val calm = calmMotion()
-            LaunchedEffect(url) { if (!calm) drift.animateTo(1.07f, tween(24_000, easing = androidx.compose.animation.core.LinearEasing)) }
-            AsyncImage(url, null, Modifier.fillMaxSize().graphicsLayer { scaleX = drift.value; scaleY = drift.value; transformOrigin = TransformOrigin(0.7f, 0.3f) },
-                contentScale = ContentScale.Crop, alignment = Alignment.TopCenter)
+        AnimatedContent(art, transitionSpec = { (fadeIn(tween(600, easing = EaseOutStrong)) togetherWith ExitTransition.KeepUntilTransitionsFinished) using null }, label = "backdrop") { b ->
+            if (b != null) Image(b, null, Modifier.fillMaxSize(), contentScale = ContentScale.Crop, alignment = Alignment.TopCenter)
         }
     }
+}
+
+/** A title's logo; its name in type when it has none. */
+@Composable
+fun TitleLogo(m: J, height: androidx.compose.ui.unit.Dp, modifier: Modifier = Modifier, size: Int = 34) {
+    val logo = artOf(m, "logo")
+    var ok by remember(logo) { mutableStateOf(logo != null) }
+    if (ok) LogoImage(logo, m.str("name"), modifier.height(height).widthIn(max = height * 4), Alignment.BottomStart) { ok = false }
+    else Text(m.str("name") ?: "", modifier, fontSize = size.sp, lineHeight = (size * 1.08f).sp, fontWeight = FontWeight.Bold, color = K.text, maxLines = 2, overflow = TextOverflow.Ellipsis, letterSpacing = (-0.8).sp)
 }
 
 /** Logo (or name), a line of facts and the description of the featured title. */
 @Composable
 private fun FeaturedInfo(m: J?, modifier: Modifier) {
-    Column(modifier, verticalArrangement = Arrangement.spacedBy(10.dp, Alignment.Bottom)) {
-        if (m == null) return@Column
+    Box(modifier, contentAlignment = Alignment.BottomStart) {
+        if (m == null) return@Box
         // Each new title arrives in one movement: logo, facts, story, a beat apart; the old one just fades.
-        AnimatedContent(m, transitionSpec = { EnterTransition.None togetherWith fadeOut(tween(160)) }, label = "featured") { x ->
-            fun Modifier.beat(n: Int) = animateEnterExit(enter = fadeIn(tween(420, delayMillis = 70 * n, easing = EaseOutStrong)) +
-                slideInVertically(tween(560, delayMillis = 70 * n, easing = EaseOutStrong)) { it / 5 })
-            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                var logoOk by remember(x.str("logo")) { mutableStateOf(true) }
-                val logo = x.str("logo")
-                if (logo != null && logoOk) AsyncImage(logo, x.str("name"), Modifier.beat(0).height(84.dp).widthIn(max = 380.dp), alignment = Alignment.BottomStart, contentScale = ContentScale.Fit, onError = { logoOk = false })
-                else Text(x.str("name") ?: "", Modifier.beat(0), fontSize = 34.sp, fontWeight = FontWeight.Bold, color = K.text, maxLines = 2, overflow = TextOverflow.Ellipsis, letterSpacing = (-0.5).sp)
+        AnimatedContent(m, contentKey = { it.str("id") ?: it.str("_id") }, contentAlignment = Alignment.BottomStart, transitionSpec = { (EnterTransition.None togetherWith fadeOut(tween(110))) using null }, label = "featured") { x ->
+            fun Modifier.beat(n: Int) = animateEnterExit(enter = fadeIn(tween(300, delayMillis = 60 + 45 * n)) + slideInVertically(Motion.slow()) { 10 + 6 * n }, exit = ExitTransition.None)
+            Column(verticalArrangement = Arrangement.spacedBy(11.dp)) {
+                TitleLogo(x, 76.dp, Modifier.beat(0))
                 Box(Modifier.beat(1)) { Facts(x) }
-                x.str("description")?.let { Text(it, color = Color(0xFFD9D9E1), fontSize = 15.sp, lineHeight = 22.sp, maxLines = 3, overflow = TextOverflow.Ellipsis, modifier = Modifier.beat(2).widthIn(max = 560.dp)) }
+                x.str("description")?.let { Text(it, color = K.soft, fontSize = 14.sp, lineHeight = 20.sp, maxLines = 3, overflow = TextOverflow.Ellipsis, modifier = Modifier.beat(2)) }
             }
         }
     }
 }
 
+/** Rating, year, length and genres on one line. */
 @Composable
-private fun Facts(m: J) {
-    val genres = m.strs("genres").ifEmpty { m.strs("genre") }
-    val facts = listOfNotNull(m.str("releaseInfo"), m.str("runtime")) + genres.take(3)
-    Row(horizontalArrangement = Arrangement.spacedBy(10.dp), verticalAlignment = Alignment.CenterVertically) {
+fun Facts(m: J, genres: Int = 3) {
+    val all = m.strs("genres").ifEmpty { m.strs("genre") }.ifEmpty { m.objs("links").filter { it.str("category") == "Genres" }.mapNotNull { it.str("name") } }
+    val facts = listOfNotNull(m.str("releaseInfo")?.trimEnd('–', '-'), m.str("runtime"), all.take(genres).joinToString(", ").ifBlank { null })
+    Row(horizontalArrangement = Arrangement.spacedBy(5.dp), verticalAlignment = Alignment.CenterVertically) {
         m.str("imdbRating")?.takeIf { it.isNotBlank() }?.let {
-            Icon(Icons.Filled.Star, null, tint = K.star, modifier = Modifier.size(16.dp))
-            Text(it, color = K.text, fontWeight = FontWeight.SemiBold, fontSize = 14.sp)
+            Icon(Icons.Rounded.Star, null, tint = K.star, modifier = Modifier.size(17.dp))
+            Text(it, Modifier.padding(end = 9.dp), color = K.text, fontWeight = FontWeight.SemiBold, fontSize = 14.sp)
         }
-        Text(facts.joinToString("  ·  "), color = Color(0xFFD4D4DC), fontSize = 14.sp, fontWeight = FontWeight.Medium, maxLines = 1, overflow = TextOverflow.Ellipsis)
+        Text(facts.joinToString("   ·   "), color = K.soft, fontSize = 14.sp, fontWeight = FontWeight.Medium, maxLines = 1, overflow = TextOverflow.Ellipsis)
     }
 }
 
-/** Phone: a tall featured card at the top of Home. */
+/** Phone: the featured title fills the top of Home. */
 @Composable
 private fun PhoneHero(nav: NavHostController, m: J?) {
-    if (m == null) { Box(Modifier.fillMaxWidth().height(440.dp).background(K.surface)); return }
-    val type = m.str("type") ?: "movie"
-    val id = m.str("id") ?: m.str("_id") ?: return
-    Box(Modifier.fillMaxWidth().height(520.dp).clickable { nav.navigate(Routes.detail(type, id)) }) {
-        // The art fades out at the bottom into the room light rather than into a flat colour.
-        AsyncImage(large(m.str("background")) ?: m.str("poster"), null, Modifier.fillMaxSize()
-            .graphicsLayer { compositingStrategy = CompositingStrategy.Offscreen }
-            .drawWithContent { drawContent(); drawRect(Brush.verticalGradient(0.45f to Color.Black, 1f to Color.Transparent), blendMode = BlendMode.DstIn) },
-            contentScale = ContentScale.Crop, alignment = Alignment.TopCenter)
-        Box(Modifier.fillMaxSize().background(Brush.verticalGradient(0f to K.bg.copy(alpha = 0.55f), 0.18f to Color.Transparent, 0.55f to Color.Transparent, 0.85f to K.bg.copy(alpha = 0.45f), 1f to Color.Transparent)))
-        Column(Modifier.align(Alignment.BottomStart).padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-            var logoOk by remember(m.str("logo")) { mutableStateOf(true) }
-            val logo = m.str("logo")
-            if (logo != null && logoOk) AsyncImage(logo, m.str("name"), Modifier.height(76.dp).widthIn(max = 300.dp), alignment = Alignment.BottomStart, contentScale = ContentScale.Fit, onError = { logoOk = false })
-            else Text(m.str("name") ?: "", fontSize = 30.sp, fontWeight = FontWeight.Bold, color = K.text, letterSpacing = (-0.5).sp)
-            Facts(m)
-            m.str("description")?.let { Text(it, color = Color(0xFFD9D9E1), fontSize = 14.sp, lineHeight = 20.sp, maxLines = 3, overflow = TextOverflow.Ellipsis) }
-            Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                if (type == "movie") KButton("Play", { nav.navigate(Routes.player(type, id, m.obj("behaviorHints")?.str("defaultVideoId") ?: id)) }, icon = Icons.Filled.PlayArrow, primary = true)
-                KButton(if (type == "movie") "More info" else "Episodes", { nav.navigate(Routes.detail(type, id)) }, icon = if (type == "movie") Icons.Filled.Info else Icons.Filled.PlayArrow, primary = type != "movie")
+    Box(Modifier.fillMaxWidth().height(480.dp)) {
+        if (m != null) {
+            val type = m.str("type") ?: "movie"
+            val id = m.str("id") ?: m.str("_id")!!
+            // The art fades out at the bottom into the room light rather than into a flat colour.
+            FadeImage(large(backdropOf(m)) ?: m.str("poster"), null, Modifier.fillMaxSize().clickable(remember { androidx.compose.foundation.interaction.MutableInteractionSource() }, null) { nav.navigate(Routes.detail(type, id)) }
+                .melt(0.45f), Alignment.TopCenter)
+            Box(Modifier.fillMaxSize().background(Brush.verticalGradient(0f to K.bg.copy(alpha = 0.5f), 0.2f to Color.Transparent, 0.5f to Color.Transparent, 0.85f to K.bg.copy(alpha = 0.5f), 1f to Color.Transparent)))
+            Column(Modifier.align(Alignment.BottomStart).padding(horizontal = 20.dp, vertical = 14.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                TitleLogo(m, 78.dp, size = 32)
+                Facts(m, 2)
+                m.str("description")?.let { Text(it, color = K.soft, fontSize = 14.sp, lineHeight = 20.sp, maxLines = 2, overflow = TextOverflow.Ellipsis) }
+                Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                    if (type == "movie") KButton("Play", { nav.navigate(Routes.player(type, id, m.obj("behaviorHints")?.str("defaultVideoId") ?: id)) }, icon = Icons.Rounded.PlayArrow, primary = true)
+                    KButton(if (type == "movie") "More info" else "Episodes", { nav.navigate(Routes.detail(type, id)) }, icon = if (type == "movie") Icons.Outlined.Info else Icons.Rounded.PlayArrow, primary = type != "movie")
+                }
             }
         }
+        IconBtn(Icons.Rounded.VideoLibrary, "Library", { nav.navigate("library") }, Modifier.align(Alignment.TopEnd).windowInsetsPadding(WindowInsets.statusBars).padding(horizontal = 10.dp, vertical = 4.dp))
     }
 }
 
 @Composable
-private fun CatalogRow(nav: NavHostController, a: Addon, c: J, start: androidx.compose.ui.unit.Dp, onFocus: (J) -> Unit, onLoaded: (List<J>) -> Unit) {
+private fun CatalogRow(nav: NavHostController, a: Addon, c: J, start: androidx.compose.ui.unit.Dp, place: Place, onFocus: (J) -> Unit, onLoaded: (List<J>) -> Unit) {
     var metas by remember { mutableStateOf<List<J>?>(null) }
     LaunchedEffect(a.transportUrl, c.str("id")) {
         metas = runCatching { Addons.fetch(a, "catalog", c.str("type")!!, c.str("id")!!).objs("metas") }.getOrDefault(emptyList())
         metas?.let(onLoaded)
     }
     if (metas?.isEmpty() == true) return
-    // The row's start padding lives inside the LazyRow, so the first tile has room to grow when it's focused.
+    val row = "${a.transportUrl}/${c.str("type")}/${c.str("id")}/"
     Column(Modifier.padding(top = 6.dp)) {
         SectionTitle(c.str("name") ?: c.str("id") ?: "", Modifier.padding(start = start), kind = kindOf(c.str("type")))
         val list = metas
         val landscape = list?.firstOrNull()?.str("posterShape") == "landscape"
         if (list == null) Box(Modifier.padding(start = start)) { SkeletonRow(posterWidth(), landscape = landscape) }
-        else LazyRow(Modifier.bleed(28.dp), horizontalArrangement = Arrangement.spacedBy(14.dp), contentPadding = PaddingValues(start = start, end = 24.dp, top = 34.dp, bottom = 38.dp)) {
+        else Shelf(start) {
             items(list.take(30), key = { it.str("id") ?: it.hashCode().toString() }) { m ->
-                PosterCard(m.str("name"), m.str("poster"), { openMeta(nav, m) }, posterWidth(), landscape = m.str("posterShape") == "landscape", onFocus = { onFocus(m) },
-                    onRest = { Preview.prefetch(Store.s.addons, m) })
+                PosterCard(m.str("name"), m.str("poster"), { openMeta(nav, m) }, posterWidth(), landscape = m.str("posterShape") == "landscape", modifier = place.tile(row + m.str("id")),
+                    onFocus = { onFocus(m); place.on(row + m.str("id")) }, onRest = { Preview.prefetch(Store.s.addons, m) })
             }
         }
     }
@@ -252,17 +292,24 @@ private fun CatalogRow(nav: NavHostController, a: Addon, c: J, start: androidx.c
 @Composable
 private fun MetaGrid(nav: NavHostController, metas: List<J>, onEnd: (() -> Unit)? = null, header: @Composable () -> Unit = {}) {
     val grid = rememberLazyGridState()
-    val w = posterWidth()
-    LazyVerticalGrid(GridCells.Adaptive(w + 8.dp), Modifier.fillMaxSize(), state = grid, contentPadding = pagePadding(),
-        horizontalArrangement = Arrangement.spacedBy(14.dp), verticalArrangement = Arrangement.spacedBy(16.dp)) {
+    val place = rememberPlace()
+    LazyVerticalGrid(GridCells.Adaptive(if (LocalTv.current) 124.dp else 100.dp), Modifier.fillMaxSize(), state = grid, contentPadding = pagePadding(),
+        horizontalArrangement = Arrangement.spacedBy(16.dp), verticalArrangement = Arrangement.spacedBy(20.dp)) {
         item(span = { androidx.compose.foundation.lazy.grid.GridItemSpan(maxLineSpan) }) { header() }
-        items(metas, key = { it.str("id") ?: it.hashCode().toString() }) { m -> PosterCard(m.str("name"), m.str("poster"), { openMeta(nav, m) }, w) }
+        items(metas, key = { it.str("id") ?: it.hashCode().toString() }) { m ->
+            val id = m.str("id") ?: ""
+            BoxWithConstraints { PosterCard(m.str("name"), m.str("poster"), { openMeta(nav, m) }, maxWidth, modifier = place.tile(id), onFocus = { Ambient.art = m.str("poster"); place.on(id) }) }
+        }
     }
     if (onEnd != null) {
         val end by remember { derivedStateOf { grid.layoutInfo.visibleItemsInfo.lastOrNull()?.index ?: 0 } }
         LaunchedEffect(end, metas.size) { if (metas.isNotEmpty() && end >= metas.size - 6) onEnd() }
     }
 }
+
+/** A row of filters. */
+@Composable
+fun Chips(content: LazyListScope.() -> Unit) = LazyRow(horizontalArrangement = Arrangement.spacedBy(4.dp), contentPadding = PaddingValues(vertical = 4.dp), content = content)
 
 @Composable
 fun DiscoverScreen(nav: NavHostController) {
@@ -294,15 +341,16 @@ fun DiscoverScreen(nav: NavHostController) {
     LaunchedEffect(trigger) { if (trigger > 0) page() }
 
     MetaGrid(nav, metas, onEnd = { trigger++ }) {
-        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
             Spacer(Modifier.windowInsetsTopHeight(WindowInsets.statusBars))
-            LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) { items(types) { t -> Chip(t.replaceFirstChar { it.uppercase() }, t == type, { type = t }) } }
-            LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) { items(ofType) { p -> Chip(p.second.str("name") ?: p.second.str("id")!!, p == cat, { cat = p }) } }
-            if (genres.isNotEmpty()) LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            PageTitle("Discover", Modifier.padding(bottom = 8.dp))
+            Chips { items(types) { t -> Chip(t.replaceFirstChar { it.uppercase() }, t == type, { type = t }) } }
+            Chips { items(ofType) { p -> Chip(p.second.str("name") ?: p.second.str("id")!!, p == cat, { cat = p }) } }
+            if (genres.isNotEmpty()) Chips {
                 if (cat?.second?.let { "genre" in requiredExtras(it) } != true) item { Chip("All", genre == null, { genre = null }) }
                 items(genres) { g -> Chip(g, g == genre, { genre = g }) }
             }
-            if (loading && metas.isEmpty()) Loading()
+            if (loading && metas.isEmpty()) Box(Modifier.padding(top = 12.dp)) { SkeletonRow(posterWidth()) }
         }
     }
 }
@@ -326,22 +374,32 @@ fun SearchScreen(nav: NavHostController) {
         busy = false
     }
     val pad = pagePadding()
-    LazyColumn(Modifier.fillMaxSize(), contentPadding = pad) {
+    val start = pad.calculateLeftPadding(LayoutDirection.Ltr)
+    val place = rememberPlace()
+    LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(top = pad.calculateTopPadding(), bottom = 24.dp)) {
         item {
-            Spacer(Modifier.windowInsetsTopHeight(WindowInsets.statusBars))
-            // A remote's Down / Up leave the field (the text field keeps them otherwise: no way to reach the results on TV).
-            val fm = androidx.compose.ui.platform.LocalFocusManager.current
-            OutlinedTextField(q, { q = it }, Modifier.fillMaxWidth().onPreviewKeyEvent { e ->
-                val dir = when (e.key) { Key.DirectionDown -> androidx.compose.ui.focus.FocusDirection.Down; Key.DirectionUp -> androidx.compose.ui.focus.FocusDirection.Up; else -> null }
-                if (dir != null && e.type == KeyEventType.KeyDown) fm.moveFocus(dir) else false
-            }, placeholder = { Text("Search movies, series, channels…") }, singleLine = true,
-                keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search), keyboardActions = KeyboardActions(onSearch = {}))
-            if (busy && results.isEmpty()) Loading()
+            Column(Modifier.padding(start = start, end = pad.calculateRightPadding(LayoutDirection.Ltr), bottom = 10.dp)) {
+                Spacer(Modifier.windowInsetsTopHeight(WindowInsets.statusBars))
+                PageTitle("Search", Modifier.padding(bottom = 14.dp))
+                // A remote's Down / Up leave the field (the text field keeps them otherwise: no way to reach the results on TV).
+                val fm = androidx.compose.ui.platform.LocalFocusManager.current
+                OutlinedTextField(q, { q = it }, Modifier.fillMaxWidth().onPreviewKeyEvent { e ->
+                    val dir = when (e.key) { Key.DirectionDown -> androidx.compose.ui.focus.FocusDirection.Down; Key.DirectionUp -> androidx.compose.ui.focus.FocusDirection.Up; else -> null }
+                    if (dir != null && e.type == KeyEventType.KeyDown) fm.moveFocus(dir) else false
+                }, placeholder = { Text("Search movies, series, channels…") }, singleLine = true, shape = RoundedCornerShape(50), leadingIcon = { Icon(Icons.Rounded.Search, null) },
+                    keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search), keyboardActions = KeyboardActions(onSearch = {}))
+            }
+            if (busy && results.isEmpty()) Box(Modifier.padding(start = start, top = 8.dp)) { SkeletonRow(posterWidth()) }
         }
         items(results, key = { it.first }) { (title, metas) ->
-            SectionTitle(title)
-            LazyRow(horizontalArrangement = Arrangement.spacedBy(14.dp), contentPadding = PaddingValues(vertical = 6.dp)) {
-                items(metas, key = { it.str("id") ?: it.hashCode().toString() }) { m -> PosterCard(m.str("name"), m.str("poster"), { openMeta(nav, m) }, posterWidth()) }
+            Column {
+                SectionTitle(title.substringBeforeLast(" · "), Modifier.padding(start = start), title.substringAfterLast(" · "))
+                Shelf(start) {
+                    items(metas, key = { it.str("id") ?: it.hashCode().toString() }) { m ->
+                        val at = title + m.str("id")
+                        PosterCard(m.str("name"), m.str("poster"), { openMeta(nav, m) }, posterWidth(), modifier = place.tile(at), onFocus = { Ambient.art = m.str("poster"); place.on(at) })
+                    }
+                }
             }
         }
     }
@@ -355,8 +413,8 @@ fun LibraryScreen(nav: NavHostController) {
     MetaGrid(nav, items) {
         Column {
             Spacer(Modifier.windowInsetsTopHeight(WindowInsets.statusBars))
+            PageTitle("Library", Modifier.padding(bottom = 10.dp))
             EpisodeCalendar(nav)
-            SectionTitle("Library")
             if (items.isEmpty()) Empty("Your library is empty", "Add movies and series from their detail page.")
         }
     }
@@ -391,19 +449,19 @@ private fun EpisodeCalendar(nav: NavHostController) {
     if (eps.isEmpty()) return
     val day = remember { java.text.SimpleDateFormat("EEE d MMM", java.util.Locale.getDefault()) }
     val now = System.currentTimeMillis()
-    SectionTitle("New & upcoming episodes")
-    LazyRow(horizontalArrangement = Arrangement.spacedBy(12.dp), contentPadding = PaddingValues(vertical = 6.dp)) {
+    SectionTitle("New and upcoming episodes")
+    LazyRow(Modifier.padding(bottom = 14.dp), horizontalArrangement = Arrangement.spacedBy(14.dp), contentPadding = PaddingValues(8.dp)) {
         items(eps, key = { it.seriesId + (it.video.str("id") ?: "") }) { e ->
             val aired = e.at <= now
             val i = rememberInteraction()
             Row(
-                Modifier.width(300.dp).focusRing(i, RoundedCornerShape(12.dp), 1.03f).clip(RoundedCornerShape(12.dp)).background(K.surface)
+                Modifier.width(300.dp).comesBack(i).focusRing(i, RoundedCornerShape(12.dp), 1.02f).clip(RoundedCornerShape(12.dp)).background(K.surface)
                     .clickable(interactionSource = i, indication = null) { nav.navigate(Routes.detail("series", e.seriesId, e.video.str("id"))) }.padding(8.dp),
                 horizontalArrangement = Arrangement.spacedBy(10.dp), verticalAlignment = Alignment.CenterVertically,
             ) {
                 Box(Modifier.width(54.dp).aspectRatio(2f / 3f).clip(RoundedCornerShape(6.dp)).background(K.surface2)) { e.poster?.let { AsyncImage(it, null, Modifier.fillMaxSize(), contentScale = ContentScale.Crop) } }
                 Column(Modifier.weight(1f)) {
-                    Text(e.series, color = K.text, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    Text(e.series, color = K.text, fontWeight = FontWeight.Medium, maxLines = 1, overflow = TextOverflow.Ellipsis)
                     Text("${episodeLabel(e.video)} ${e.video.str("title") ?: e.video.str("name") ?: ""}", color = K.muted, fontSize = 13.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
                     Text(if (aired) "Out ${day.format(java.util.Date(e.at))}" else "Coming ${day.format(java.util.Date(e.at))}", color = if (aired) K.text else K.muted, fontSize = 12.sp)
                 }

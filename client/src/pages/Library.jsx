@@ -20,6 +20,7 @@ export default function Library() {
 
   return (
     <div className="page">
+      <h1 className="page-title">Library</h1>
       <div className="filters">
         <Select label="Type" value={type} options={[{ value: '', label: 'All' }, ...types.map((t) => ({ value: t, label: t }))]} onChange={(v) => set('type', v)} />
         <Select label="Sort" value={sort.value} options={SORTS} onChange={(v) => set('sort', v)} />

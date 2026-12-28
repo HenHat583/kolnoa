@@ -144,6 +144,8 @@ async function focus(re, dir, max = 14) {
 /** TV: from the side menu into the page, Right until the remote has left the menu. A page that is still fading in (the
  *  screen change takes 0.7 s) does not take the focus yet, so each press is checked, not assumed. */
 const RAIL = /^(Home|Live TV|Discover|Search|Library|Recordings|Settings)$/;
+/** TV: from anywhere in a page to the side menu. A page puts the remote back where it was, so the way there varies. */
+async function toRail() { for (let i = 0; i < 8 && !RAIL.test(focusedLabel() || ''); i++) await key('DPAD_LEFT'); }
 async function intoPage() {
   // Right after a page opens focus moves on its own for a moment (none, then the page, then back to the side menu): from where
   // it holds still (the same element 300 ms apart).
@@ -307,7 +309,7 @@ if (REAL) {
     sh(`setprop debug.kolnoa.motion ${motion}`);
     const name = new RegExp(t.name.replace(/[.*+?^${}()|[\]\\]/g, '\\$&') + (t.addon ? '$' : '')); // anime: not "Jujutsu Kaisen 0" (the film)
     if (TV) {
-      await key('DPAD_LEFT', 'DPAD_LEFT'); await focus(/^Search$/, 'DPAD_DOWN'); await key('DPAD_CENTER'); await waitText(/Search movies/, 10_000);
+      await toRail(); await focus(/^Search$/, 'DPAD_DOWN'); await key('DPAD_CENTER'); await waitText(/Search movies/, 10_000);
       await key('DPAD_RIGHT'); await focus(/Search movies/, 'DPAD_UP', 4); await key('DPAD_CENTER'); await sleep(800);
     } else { await tap(/^Search$/); await tap(/Search movies/); }
     press('MOVE_END'); for (let i = 0; i < 40; i++) press('DEL');
@@ -340,6 +342,9 @@ if (REAL) {
     const decoded = await waitFor(async () => plog().find((l) => /preview frame pos=\d+ muted=true/.test(l)), 150_000, 500);
     assert(decoded, 'no muted video frame rendered in the card');
     if (t.addon) assert(decoded.includes(`source=${t.addon} `), `the card picked another source: ${decoded}`);
+    // Check motion after the 640 ms artwork fade. The handoff must also have a full second
+    // of playback to measure, even when screenrecord starts immediately.
+    await sleep(1100);
     const moving = await playing(30_000, reg);
     const first = (Date.now() - t0) / 1000;
     shot(`r2-card-${kind}-playing`);
@@ -388,6 +393,7 @@ if (REAL) {
   await finish();
 }
 
+const beforeHome = providerLog().length; // resting on a poster can start its preflight
 await step('profile picker → home with the test catalogs', async () => {
   await waitText(/Tester/, 40_000);
   shot('01-profiles');
@@ -397,7 +403,7 @@ await step('profile picker → home with the test catalogs', async () => {
 });
 
 await step('live TV: open a channel', async () => {
-  if (TV) { await key('DPAD_LEFT', 'DPAD_LEFT'); await focus(/Live TV/, 'DPAD_DOWN'); await key('DPAD_CENTER'); }
+  if (TV) { await toRail(); await focus(/Live TV/, 'DPAD_DOWN'); await key('DPAD_CENTER'); }
   else await tap(/^Live TV$/);
   assert(await waitText(/Kolnoa Test 1/, 30_000), 'channel list empty');
   shot('03-channels');
@@ -462,7 +468,7 @@ await step('live TV: the channel list over the video; picking switches', async (
   shot('06c-channel-list');
   assert(open, `no channel list (focus: ${focusedLabel()})`);
   if (TV) assert(await focusIs(/Kolnoa Test 2/), `the remote is on ${focusedLabel()}, not the playing channel`);
-  assert(await playing(15_000), 'the video stopped behind the list');
+  assert(await playing(15_000, [0.62, 0, 1, 1]), 'the video stopped behind the list'); // the part the list and its shade leave clear
   if (TV) { await key('DPAD_UP'); assert(await focusIs(/Kolnoa Test 1/), `focus on ${focusedLabel()}`); await key('DPAD_CENTER'); }
   else await tap(/^Kolnoa Test 1$/);
   assert(await waitFor(async () => { const d = dump(); return d && !d.some((x) => x.desc === 'Playing now'); }, 5000, 100), 'the list stayed open'); // (not "All channels": the mini-guide shows the group too)
@@ -498,8 +504,8 @@ await step('live TV: guide → an earlier programme plays from the archive', asy
   if (TV) { await focus(/^Programmes/, 'DPAD_DOWN', 4); await key('DPAD_CENTER'); } else await tap(/^Programmes$/);
   assert(await waitText(/On now · watch live/, 15_000), 'guide dialog never showed the current programme');
   shot('07-guide');
-  if (TV) { await key('DPAD_UP', 'DPAD_UP'); assert(await focusIs(/⏪/), `focus on ${focusedLabel()}`); await key('DPAD_CENTER'); }
-  else await tap(/⏪/);
+  if (TV) { await key('DPAD_UP', 'DPAD_UP'); assert(await focusIs(/Watch from the start/), `focus on ${focusedLabel()}`); await key('DPAD_CENTER'); }
+  else await tap(/Watch from the start/);
   const used = await waitFor(async () => (providerLog().match(/catchup/g) || []).length > before, 20_000, 200);
   const c = await playing(40_000);
   shot('07b-archive');
@@ -537,8 +543,7 @@ await step('live TV: own channel number 12; the number keys reach it', async () 
 
 await step('live TV: TV guide grid — pages in time; a future programme is set to record', async () => {
   if (TV) { // Back from the player can leave focus in the side menu: from there Right goes to the groups, Up from them to the button
-    if (!/Kolnoa Test|channels|watched|Kolnoa test/.test(focusedLabel() || '')) { await focus(/^Live TV/, 'DPAD_UP', 8); await key('DPAD_RIGHT'); }
-    else await key('DPAD_LEFT');
+    if (!/Kolnoa Test|channels|watched|Kolnoa test/.test(focusedLabel() || '')) { await focus(/^Live TV/, 'DPAD_UP', 8); await intoPage(); }
     await focus(/^TV guide/, 'DPAD_UP', 10); await key('DPAD_CENTER');
   } else await tap(/^TV guide$/);
   assert(await waitText(/^Show 1-/, 15_000), 'the guide shows no programmes');
@@ -563,7 +568,7 @@ await step('live TV: TV guide grid — pages in time; a future programme is set 
 });
 
 await step('movie: preview card → Watch → automatic source (404 skipped)', async () => {
-  if (TV) { await key('DPAD_LEFT', 'DPAD_LEFT'); await focus(/^Home$/, 'DPAD_UP'); await key('DPAD_CENTER'); await waitText(/Test movies/, 15_000); await focus(/Test Movie/, 'DPAD_RIGHT', 3); await sleep(1200); shot('06d-poster-focus'); await key('DPAD_CENTER'); } // Right from the rail lands on the first poster once the rows are there (1.2 s: the picture and the focus glow, for looking at)
+  if (TV) { await toRail(); await focus(/^Home$/, 'DPAD_UP'); await key('DPAD_CENTER'); await waitText(/Test movies/, 15_000); await focus(/Test Movie/, 'DPAD_RIGHT', 3); await sleep(1200); shot('06d-poster-focus'); await key('DPAD_CENTER'); } // Right from the rail lands on the first poster once the rows are there (1.2 s: the picture and the focus glow, for looking at)
   else { // tap the poster picture (its label under it is not part of the tile), not the featured banner's title
     await tap(/^Home$/); await waitText(/Test movies/, 15_000);
     const n = (dump() || []).filter((x) => /^Test Movie$/.test(x.desc)).sort((p, q) => q.y - p.y)[0];
@@ -583,6 +588,8 @@ await step('movie: preview card → Watch → automatic source (404 skipped)', a
   await sleep(3000); // let the first subtitle cue (Hebrew, drawn by the player — not in the UI tree) come up before the screenshot
   shot('08-movie');
   assert(c, 'movie never played');
+  const requests = providerLog().slice(beforeHome);
+  assert(requests.includes('clip: preflight') && !requests.includes('clip: playback'), 'debrid clip must only reach the engine range check');
   return `playing after ${((Date.now() - t0) / 1000).toFixed(1)} s (screenshot 08 should show Hebrew subtitles)`;
 });
 
@@ -675,7 +682,7 @@ await step('movie: progress saved', async () => {
 
 await step('movie: Hebrew punctuation, file typed right to left (Subtitle check)', async () => {
   if (TV) {
-    await key('DPAD_LEFT', 'DPAD_LEFT'); await focus(/^Home$/, 'DPAD_UP'); await key('DPAD_CENTER'); await waitText(/Test movies/, 15_000);
+    await toRail(); await focus(/^Home$/, 'DPAD_UP'); await key('DPAD_CENTER'); await waitText(/Test movies/, 15_000);
     // Continue watching (one tile) sits above Test movies now: Right until a row ends, then Down a row, then Right again.
     for (let i = 0, last = '', prev = ''; i < 10; i++) {
       const l = focusedLabel() || '';
@@ -720,7 +727,7 @@ const switched = async (what, since, ok) => {
 await step('languages: Hebrew addon subtitles start over the default-flagged English', async () => {
   sh('logcat -c');
   if (TV) {
-    await key('DPAD_LEFT', 'DPAD_LEFT'); await focus(/^Home$/, 'DPAD_UP'); await key('DPAD_CENTER'); await waitText(/Test movies/, 15_000);
+    await toRail(); await focus(/^Home$/, 'DPAD_UP'); await key('DPAD_CENTER'); await waitText(/Test movies/, 15_000);
     for (let i = 0, last = '', prev = ''; i < 12; i++) {
       const l = focusedLabel() || '';
       if (/Languages/.test(l)) break;
@@ -798,7 +805,7 @@ await step('recording on the device (no ffmpeg)', async () => {
 });
 
 await step('settings reachable', async () => {
-  if (TV) { await key('DPAD_LEFT', 'DPAD_LEFT'); await focus(/^Settings$/, 'DPAD_DOWN'); await key('DPAD_CENTER'); } else await tap(/^Settings$/);
+  if (TV) { await toRail(); await focus(/^Settings$/, 'DPAD_DOWN'); await key('DPAD_CENTER'); } else await tap(/^Settings$/);
   assert(await waitText(/Sign in with Stremio|Stremio account/, 10_000), 'Settings has no Stremio section');
   shot('10-settings');
 });
@@ -825,7 +832,7 @@ await step('profiles: Switch profile → Manage profiles → edit dialog → pic
 
 await step('settings: Browse addons dialog opens', async () => {
   // Touch-scroll and tap on both flavours: with the D-pad on TV the focused text fields of the "Add a playlist" form swallow Up/Down (see the report).
-  if (TV) { await key('DPAD_LEFT', 'DPAD_LEFT'); await focus(/^Settings$/, 'DPAD_DOWN'); await key('DPAD_CENTER'); } else await tap(/^Settings$/);
+  if (TV) { await toRail(); await focus(/^Settings$/, 'DPAD_DOWN'); await key('DPAD_CENTER'); } else await tap(/^Settings$/);
   assert(await scrollTo(/Browse addons/), 'no "Browse addons" button in Settings');
   await tap(/Browse addons/);
   assert(await waitText(/^Official$/, 10_000), 'the addon browser did not open');
@@ -867,7 +874,7 @@ await step('playlists: removing one takes its channels, favourites and numbers o
   await call('PUT', `/api/p/${pid}/tv`, { ...savedFor(first, second), hidden: [] });
   await call('PUT', `/api/p/${pid}/settings`, { startOnLive: false });
   const openLive = async () => {
-    if (TV) { await key('DPAD_LEFT', 'DPAD_LEFT'); await focus(/^Live TV/, 'DPAD_UP', 8); await key('DPAD_CENTER'); } else await tap(/^Live TV$/);
+    if (TV) { await toRail(); await focus(/^Live TV/, 'DPAD_UP', 8); await key('DPAD_CENTER'); } else await tap(/^Live TV$/);
     assert(await waitText(/^Kolnoa Test 1(,|$)/, 20_000), 'Live TV did not open: ' + focusedLabel());
     // after the tap on Remove (touch mode) focus can stay in the side menu, which then covers the first tiles
     if (TV) await intoPage();
@@ -885,7 +892,7 @@ await step('playlists: removing one takes its channels, favourites and numbers o
   const firstSeen = await openLive();
   assert(firstSeen.includes('Second 1'), 'the second playlist never showed: ' + (dump() || []).map(label).filter(Boolean).join(' | ').slice(0, 600)); // (on a phone its group chip can be off-screen)
   shot('15-two-playlists');
-  if (TV) { await key('DPAD_LEFT', 'DPAD_LEFT'); await focus(/^Settings$/, 'DPAD_DOWN'); await key('DPAD_CENTER'); } else await tap(/^Settings$/);
+  if (TV) { await toRail(); await focus(/^Settings$/, 'DPAD_DOWN'); await key('DPAD_CENTER'); } else await tap(/^Settings$/);
   await waitText(/Stremio account/, 15_000);
   assert(await scrollTo(/^Second$/), 'the playlist is not in Settings');
   const d = dump(), row = d.find((n) => n.text === 'Second');
@@ -906,7 +913,7 @@ await step('playlists: removing one takes its channels, favourites and numbers o
 
 if (TV) await step('playlists (TV): Add playlist with the remote keeps focus on the button and shows "added"', async () => {
   // Bug seen on a real TV: the button turned disabled while adding, focus fell to the side menu, the next OK left Settings.
-  await key('DPAD_LEFT', 'DPAD_LEFT'); await focus(/^Settings$/, 'DPAD_DOWN'); await key('DPAD_CENTER');
+  await toRail(); await focus(/^Settings$/, 'DPAD_DOWN'); await key('DPAD_CENTER');
   await waitText(/Stremio account/, 15_000);
   assert(await scrollTo(/^Playlist URL/), 'no playlist URL field');
   await tap(/^Playlist URL/); await sleep(400); // the keyboard comes up

@@ -1,54 +1,52 @@
 package com.kolnoa.app.ui
 
+import androidx.compose.ui.platform.LocalFocusManager
+import androidx.compose.ui.focus.FocusDirection
 import android.net.Uri
-import androidx.compose.animation.core.animateDpAsState
+import androidx.compose.animation.*
+import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.spring
+import androidx.compose.animation.core.snap
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
-import androidx.compose.foundation.interaction.collectIsFocusedAsState
-import androidx.compose.foundation.layout.Spacer
-import androidx.compose.foundation.layout.height
-import androidx.compose.ui.focus.onFocusChanged
-import androidx.compose.ui.graphics.Brush
-import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.layout.Arrangement
-import androidx.compose.foundation.layout.WindowInsets
-import androidx.compose.foundation.layout.Box
-import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.fillMaxHeight
-import androidx.compose.foundation.layout.fillMaxSize
-import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.focusGroup
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.selection.selectable
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.Explore
-import androidx.compose.material.icons.filled.FiberManualRecord
-import androidx.compose.material.icons.filled.Home
-import androidx.compose.material.icons.filled.LiveTv
-import androidx.compose.material.icons.filled.Search
-import androidx.compose.material.icons.filled.Settings
-import androidx.compose.material.icons.filled.VideoLibrary
+import androidx.compose.material.icons.rounded.Explore
+import androidx.compose.material.icons.rounded.FiberManualRecord
+import androidx.compose.material.icons.rounded.Home
+import androidx.compose.material.icons.rounded.LiveTv
+import androidx.compose.material.icons.rounded.Search
+import androidx.compose.material.icons.rounded.Settings
+import androidx.compose.material.icons.rounded.VideoLibrary
 import androidx.compose.material3.Icon
-import androidx.compose.material3.NavigationBar
-import androidx.compose.material3.NavigationBarItem
-import androidx.compose.material3.NavigationBarItemDefaults
-import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Text
-import androidx.compose.runtime.Composable
-import androidx.compose.runtime.LaunchedEffect
-import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableStateOf
-import androidx.compose.runtime.remember
-import androidx.compose.runtime.setValue
+import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusProperties
+import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.focus.onFocusChanged
+import androidx.compose.ui.geometry.CornerRadius
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.input.key.onPreviewKeyEvent
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
@@ -57,38 +55,19 @@ import androidx.navigation.compose.NavHost
 import androidx.navigation.compose.composable
 import androidx.navigation.compose.currentBackStackEntryAsState
 import androidx.navigation.compose.rememberNavController
-import androidx.compose.foundation.shape.CircleShape
-import androidx.compose.material3.Badge
-import androidx.compose.material3.BadgedBox
-import com.kolnoa.app.data.Store
-import com.kolnoa.app.data.Updater
-import com.kolnoa.app.data.ALL
-import com.kolnoa.app.data.ChannelCache
-import com.kolnoa.app.data.bool
-import com.kolnoa.app.data.str
-import com.kolnoa.app.data.strs
-import com.kolnoa.app.ui.screens.GuideScreen
-import com.kolnoa.app.ui.screens.DetailScreen
-import com.kolnoa.app.ui.screens.DiscoverScreen
-import com.kolnoa.app.ui.screens.HomeScreen
-import com.kolnoa.app.ui.screens.LibraryScreen
-import com.kolnoa.app.ui.screens.LivePlayerScreen
-import com.kolnoa.app.ui.screens.LiveScreen
-import com.kolnoa.app.ui.screens.PlayerScreen
-import com.kolnoa.app.ui.screens.ProfilesScreen
-import com.kolnoa.app.ui.screens.RecordingsScreen
-import com.kolnoa.app.ui.screens.SearchScreen
-import com.kolnoa.app.ui.screens.SettingsScreen
+import com.kolnoa.app.data.*
+import com.kolnoa.app.ui.screens.*
+import kotlinx.coroutines.delay
 
 private data class Tab(val route: String, val label: String, val icon: ImageVector)
 private val TABS = listOf(
-    Tab("home", "Home", Icons.Filled.Home),
-    Tab("live", "Live TV", Icons.Filled.LiveTv),
-    Tab("discover", "Discover", Icons.Filled.Explore),
-    Tab("search", "Search", Icons.Filled.Search),
-    Tab("library", "Library", Icons.Filled.VideoLibrary),
-    Tab("recordings", "Recordings", Icons.Filled.FiberManualRecord),
-    Tab("settings", "Settings", Icons.Filled.Settings),
+    Tab("home", "Home", Icons.Rounded.Home),
+    Tab("live", "Live TV", Icons.Rounded.LiveTv),
+    Tab("discover", "Discover", Icons.Rounded.Explore),
+    Tab("search", "Search", Icons.Rounded.Search),
+    Tab("library", "Library", Icons.Rounded.VideoLibrary),
+    Tab("recordings", "Recordings", Icons.Rounded.FiberManualRecord),
+    Tab("settings", "Settings", Icons.Rounded.Settings),
 )
 
 /** Navigation helpers: every screen gets plain strings; nothing is URL-unsafe. */
@@ -106,28 +85,37 @@ fun Root() {
     val st by Store.state.collectAsStateWithLifecycle()
     var error by remember { mutableStateOf<String?>(null) }
     LaunchedEffect(Unit) { runCatching { Store.load() }.onFailure { error = it.message } }
-    Box(Modifier.fillMaxSize().background(K.bg)) {
-        when {
-            error != null -> Empty("Kolnoa couldn't start", error)
-            !st.loaded -> Loading("Starting Kolnoa…", Modifier.align(Alignment.Center))
-            st.profileId == null -> { AmbientLight(); ProfilesScreen() }
-            else -> AppNav()
+    val stage = when { error != null -> "error"; !st.loaded -> "loading"; st.profileId == null -> "profiles"; else -> "app" }
+    Crossfade(stage, Modifier.fillMaxSize().background(K.bg), tween(260), label = "stage") { s ->
+        Box(Modifier.fillMaxSize()) {
+            when (s) {
+                "error" -> Empty("Kolnoa couldn't start", error, Modifier.align(Alignment.Center))
+                "loading" -> Loading("Starting Kolnoa…", Modifier.align(Alignment.Center))
+                "profiles" -> { AmbientLight(); ProfilesScreen() }
+                else -> AppNav()
+            }
         }
     }
 }
 
 private var resumed = false
+private val RAIL = 84.dp
+private val BAR = 64.dp
+/** Pages without artwork: no light behind them. */
+private val PLAIN = setOf("live", "guide", "recordings", "settings")
 
 @Composable
 private fun AppNav() {
+    DisposableEffect(Unit) { onDispose { enterPage = true } } // back from "Who's watching?" the page takes the remote again, not the side menu
     val nav = rememberNavController()
     val tv = LocalTv.current
+    val focus = LocalFocusManager.current
     val entry by nav.currentBackStackEntryAsState()
     val route = entry?.destination?.route?.substringBefore('?')?.substringBefore('/') ?: "home"
     val shell = TABS.any { it.route == route }
+    val watching = route in PLAYERS
     val upd by Updater.state.collectAsStateWithLifecycle()
     val hasUpdate = upd is Updater.S.Available || upd is Updater.S.Downloading || upd is Updater.S.Ready
-    val host = @Composable { m: Modifier -> Host(nav, m) }
     // Like a TV box: open on the last channel watched (once per app start, not on every profile switch or rotation).
     LaunchedEffect(Unit) {
         if (resumed) return@LaunchedEffect
@@ -137,32 +125,17 @@ private fun AppNav() {
         if (!s.settings.bool("startOnLive") || s.sources.isEmpty()) return@LaunchedEffect
         if (runCatching { ChannelCache.get() }.getOrNull()?.any { it.str("id") == id } == true) nav.navigate(Routes.watch(id, ALL))
     }
-    if (route != "player" && route != "watch") UpdatePopup() // never over something playing
+    if (!watching) UpdatePopup() // never over something playing
     PreviewCard(nav)
-    if (!shell) return host(Modifier.fillMaxSize())
-    if (tv) {
-        Box(Modifier.fillMaxSize()) {
-            AmbientLight()
-            host(Modifier.fillMaxSize().padding(start = RAIL))
-            SideNav(route, hasUpdate) { go(nav, it) }
-        }
-    } else {
-        AmbientLight()
-        Scaffold(
-            containerColor = Color.Transparent,
-            contentWindowInsets = WindowInsets(0, 0, 0, 0), // screens draw under the status bar (the home hero) and pad themselves
-            bottomBar = {
-                NavigationBar(containerColor = K.bg.copy(alpha = 0.96f)) {
-                    TABS.filter { it.route != "library" }.forEach { t ->
-                        NavigationBarItem(
-                            selected = route == t.route, onClick = { go(nav, t.route) },
-                            icon = { if (t.route == "settings" && hasUpdate) BadgedBox(badge = { Badge() }) { Icon(t.icon, t.label) } else Icon(t.icon, t.label) }, label = { Text(t.label, fontSize = 10.sp, maxLines = 1) },
-                            colors = NavigationBarItemDefaults.colors(indicatorColor = Color.White.copy(alpha = 0.1f), selectedIconColor = K.text, unselectedIconColor = K.muted, selectedTextColor = K.text, unselectedTextColor = K.muted),
-                        )
-                    }
-                }
-            },
-        ) { pad -> host(Modifier.padding(pad).fillMaxSize()) }
+    Box(Modifier.fillMaxSize()) {
+        AmbientLight(route !in PLAIN, Modifier.graphicsLayer { alpha = if (watching) 0f else 1f })
+        Host(nav)
+        // What scrolls under the clock fades out before it gets there.
+        if (!tv && !watching) Box(Modifier.fillMaxWidth().windowInsetsTopHeight(WindowInsets.statusBars.add(WindowInsets(top = 32.dp))).background(Brush.verticalGradient(0f to K.bg.copy(alpha = 0.8f), 0.4f to K.bg.copy(alpha = 0.5f), 0.7f to K.bg.copy(alpha = 0.16f), 1f to K.bg.copy(alpha = 0f))))
+        if (tv) AnimatedVisibility(shell, enter = fadeIn(tween(200, 80)), exit = fadeOut(tween(80))) { SideNav(route, hasUpdate) {
+            if (it == route) focus.moveFocus(FocusDirection.Right) else { enterPage = true; go(nav, it) }
+        } }
+        else AnimatedVisibility(shell, Modifier.align(Alignment.BottomCenter), enter = slideInVertically(Motion.slow()) { it }, exit = slideOutVertically(tween(160)) { it }) { BottomBar(route, hasUpdate) { go(nav, it) } }
     }
 }
 
@@ -172,69 +145,134 @@ private fun go(nav: NavHostController, route: String) = nav.navigate(route) {
     restoreState = true
 }
 
-/** TV: a slim icon rail that widens to show labels while the remote is in it, drawn over the content. */
+/** The menu's icon, with a dot while an update waits. */
 @Composable
-private fun SideNav(current: String, hasUpdate: Boolean, onGo: (String) -> Unit) {
-    val st by Store.state.collectAsStateWithLifecycle()
-    var open by remember { mutableStateOf(false) }
-    val w by animateDpAsState(if (open) 220.dp else RAIL, spring(dampingRatio = 0.9f, stiffness = 600f), label = "rail")
-    val fade = if (open) 240.dp else 0.dp
-    Box(
-        Modifier.fillMaxHeight().width(w + fade)
-            .background(Brush.horizontalGradient(0f to K.bg.copy(alpha = 0.95f), w / (w + fade) to K.bg.copy(alpha = 0.95f), 1f to K.bg.copy(alpha = 0f)))
-            .onFocusChanged { open = it.hasFocus },
+private fun TabIcon(t: Tab, hasUpdate: Boolean, tint: Color, label: String?) = Box {
+    Icon(t.icon, label, Modifier.size(24.dp), tint = tint)
+    if (t.route == "settings" && hasUpdate) Box(Modifier.align(Alignment.TopEnd).offset(3.dp, (-2).dp).size(8.dp).clip(CircleShape).background(K.live))
+}
+
+/** Phone: the places along the bottom; a soft light slides to the one you are in. */
+@Composable
+private fun BottomBar(current: String, hasUpdate: Boolean, onGo: (String) -> Unit) {
+    val tabs = remember { TABS.filter { it.route != "library" } } // the library opens from Home
+    val at = animateFloatAsState(tabs.indexOfFirst { it.route == current }.coerceAtLeast(0).toFloat(), Motion.std(), label = "bar")
+    Row(
+        Modifier.fillMaxWidth().background(K.bg.copy(alpha = 0.97f)).navigationBarsPadding().height(BAR).drawBehind {
+            val w = size.width / tabs.size
+            val pill = Size(minOf(56.dp.toPx(), w - 6.dp.toPx()), 32.dp.toPx())
+            drawRoundRect(K.fill2, Offset(w * (at.value + 0.5f) - pill.width / 2, 7.dp.toPx()), pill, CornerRadius(pill.height / 2))
+        },
     ) {
-        Column(
-            Modifier.fillMaxHeight().verticalScroll(rememberScrollState()).padding(vertical = 18.dp, horizontal = 12.dp).width(196.dp),
-            verticalArrangement = Arrangement.spacedBy(4.dp),
-        ) {
-            Box(Modifier.padding(start = 6.dp, bottom = 18.dp).size(40.dp).clip(RoundedCornerShape(12.dp))
-                .background(Brush.linearGradient(listOf(Color(0xFFA597F5), Color(0xFF7563E3)))), contentAlignment = Alignment.Center) {
-                Text("K", color = Color.White, fontSize = 20.sp, fontWeight = FontWeight.Bold)
-            }
-            TABS.forEach { t ->
-                val i = rememberInteraction()
-                val on = current == t.route
-                val focused by i.collectIsFocusedAsState()
-                Row(
-                    Modifier.width(if (open) 196.dp else 52.dp).clip(RoundedCornerShape(12.dp))
-                        .background(if (focused) K.text else if (on) Color.White.copy(alpha = 0.08f) else Color.Transparent)
-                        .clickable(interactionSource = i, indication = null) { onGo(t.route) }.padding(horizontal = 14.dp, vertical = 11.dp),
-                    verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(16.dp),
-                ) {
-                    Icon(t.icon, null, tint = if (focused) K.bg else if (on) K.text else K.muted, modifier = Modifier.size(24.dp))
-                    Text(t.label, color = if (focused) K.bg else if (on) K.text else K.muted, fontSize = 16.sp, maxLines = 1, softWrap = false,
-                        fontWeight = if (on || focused) FontWeight.SemiBold else FontWeight.Normal)
-                    if (t.route == "settings" && hasUpdate) Box(Modifier.size(8.dp).clip(CircleShape).background(K.accent2))
-                }
-            }
-            Spacer(Modifier.height(18.dp))
-            val i = rememberInteraction()
-            val focused by i.collectIsFocusedAsState()
-            Row(
-                Modifier.width(if (open) 196.dp else 52.dp).clip(RoundedCornerShape(12.dp)).background(if (focused) K.text else Color.Transparent)
-                    .clickable(interactionSource = i, indication = null) { Store.leaveProfile() }.padding(horizontal = 8.dp, vertical = 6.dp),
-                verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp),
+        tabs.forEach { t ->
+            val on = current == t.route
+            val tint by animateColorAsState(if (on) K.text else K.dim, tween(160), label = "tab")
+            Column(
+                Modifier.weight(1f).fillMaxHeight().selectable(on, remember { MutableInteractionSource() }, null, role = Role.Tab) { onGo(t.route) }.padding(top = 11.dp),
+                horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(6.dp),
             ) {
-                Text(st.profile?.str("avatar") ?: "🙂", fontSize = 24.sp)
-                Text(st.profile?.str("name") ?: "", color = if (focused) K.bg else K.text, fontSize = 15.sp, maxLines = 1, softWrap = false)
+                TabIcon(t, hasUpdate, tint, t.label)
+                Text(t.label, color = tint, fontSize = 10.sp, lineHeight = 12.sp, fontWeight = FontWeight.Medium, maxLines = 1)
             }
         }
     }
 }
 
-private val RAIL = 76.dp
+private val ITEM = 48.dp
+private val STEP = 52.dp // an item and the gap under it
+
+/**
+ * TV: a rail of icons over the page. With the remote in it the names come out over a soft shade and one light slides from
+ * place to place under the remote. The page under it never moves.
+ */
+@Composable
+private fun SideNav(current: String, hasUpdate: Boolean, onGo: (String) -> Unit) {
+    val st by Store.state.collectAsStateWithLifecycle()
+    var inside by remember { mutableStateOf(false) }
+    val open = inside && !enterPage
+    var on by remember { mutableIntStateOf(0) } // under the remote; TABS.size = the profile
+    val p = animateFloatAsState(if (open) 1f else 0f, spring(dampingRatio = 1f, stiffness = 500f), label = "nav")
+    val light = remember { Animatable(0f) }
+    val y = { n: Int -> n * STEP.value + if (n == TABS.size) 14f else 0f }
+    LaunchedEffect(on, open) { if (!open || p.value < 0.05f) light.snapTo(y(on)) else light.animateTo(y(on), Motion.pill()) }
+    val here = remember { FocusRequester() }
+    Box(Modifier.fillMaxHeight().width(560.dp).graphicsLayer { alpha = p.value }.background(Brush.horizontalGradient(0f to K.bg, 0.46f to K.bg.copy(alpha = 0.95f), 0.7f to K.bg.copy(alpha = 0.66f), 1f to K.bg.copy(alpha = 0f))))
+    Column(Modifier.fillMaxHeight().verticalScroll(rememberScrollState()).padding(start = 16.dp, top = 22.dp, bottom = 18.dp)) {
+        Box(Modifier.padding(start = 17.dp, bottom = 16.dp).height(28.dp), contentAlignment = Alignment.CenterStart) {
+            Text("K", Modifier.graphicsLayer { alpha = 1 - p.value }, color = K.text, fontSize = 22.sp, fontWeight = FontWeight.Bold)
+            Text("Kolnoa", Modifier.wrapContentWidth(Alignment.Start, unbounded = true).graphicsLayer { alpha = p.value }, color = K.text, fontSize = 22.sp, fontWeight = FontWeight.Bold)
+        }
+        Column(
+            Modifier.onFocusChanged { inside = it.hasFocus }.onPreviewKeyEvent { enterPage = false; false }.focusProperties { onEnter = { here.requestFocus() } }.focusGroup().drawBehind {
+                val w = (ITEM + 164.dp * p.value).toPx()
+                fun pill(top: Float, c: Color) = drawRoundRect(c, Offset(0f, top.dp.toPx()), Size(w, ITEM.toPx()), CornerRadius(ITEM.toPx() / 2))
+                TABS.indexOfFirst { it.route == current }.takeIf { it >= 0 }?.let { pill(y(it), K.fill2) }
+                if (p.value > 0f) pill(light.value, K.text.copy(alpha = p.value))
+            },
+        ) {
+            @Composable
+            fun Item(n: Int, label: String, modifier: Modifier, onClick: () -> Unit, icon: @Composable (Color) -> Unit) {
+                val i = rememberInteraction()
+                val lit = open && on == n
+                val fg by animateColorAsState(if (lit) K.ink else if (n < TABS.size && TABS[n].route == current) K.text else K.muted, tween(if (lit) 90 else 60, if (lit) 50 else 0), label = "navText")
+                Row(
+                    modifier.height(ITEM).width(if (open) 212.dp else ITEM).onFocusChanged { if (it.isFocused) on = n }
+                        .clickable(interactionSource = i, indication = null, onClick = onClick).padding(start = 12.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Box(Modifier.size(24.dp), contentAlignment = Alignment.Center) { icon(fg) }
+                    Text(label, Modifier.wrapContentWidth(Alignment.Start, unbounded = true).padding(start = 18.dp).graphicsLayer { alpha = p.value; translationX = (p.value - 1f) * 10.dp.toPx() },
+                        color = fg, fontSize = 16.sp, fontWeight = FontWeight.Medium, maxLines = 1, softWrap = false)
+                }
+            }
+            TABS.forEachIndexed { n, t ->
+                Item(n, t.label, (if (t.route == current) Modifier.focusRequester(here) else Modifier).padding(bottom = STEP - ITEM), { onGo(t.route) }) { TabIcon(t, hasUpdate, it, null) }
+            }
+            Item(TABS.size, st.profile?.str("name") ?: "", Modifier.padding(top = 14.dp), { Store.leaveProfile() }) {
+                Text(st.profile?.str("avatar") ?: "🙂", Modifier.wrapContentSize(unbounded = true), fontSize = 21.sp)
+            }
+        }
+    }
+}
+
+private val PLAYERS = setOf("player", "watch")
+/** While the page that is opening waits for something on it to be on: it takes the remote then, and the side menu, which has it
+ *  until then, stays closed. */
+private var enterPage by mutableStateOf(true)
+
+/** One of the menu's pages: clear of the rail on a TV and of the bar on a phone. */
+@Composable
+private fun Page(content: @Composable () -> Unit) {
+    val tv = LocalTv.current
+    val f = remember { FocusRequester() }
+    if (tv) LaunchedEffect(Unit) {
+        repeat(150) { if (!enterPage || runCatching { f.requestFocus(FocusDirection.Down) }.getOrDefault(false)) { enterPage = false; return@LaunchedEffect }; delay(60) }
+        enterPage = false
+    }
+    val bar = if (tv) 0.dp else BAR + WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding()
+    Box(Modifier.fillMaxSize().padding(start = if (tv) RAIL else 0.dp, bottom = bar).focusRequester(f)
+        .focusProperties { onEnter = { if (requestedFocusDirection == FocusDirection.Right) runCatching { lastOn?.requestFocus() } } }.focusGroup()) { content() }
+}
 
 @Composable
-private fun Host(nav: NavHostController, modifier: Modifier) {
-    NavHost(nav, startDestination = "home", modifier = modifier) {
-        composable("home") { HomeScreen(nav) }
-        composable("discover") { DiscoverScreen(nav) }
-        composable("search") { SearchScreen(nav) }
-        composable("library") { LibraryScreen(nav) }
-        composable("live") { LiveScreen(nav) }
-        composable("recordings") { RecordingsScreen(nav) }
-        composable("settings") { SettingsScreen() }
+private fun Host(nav: NavHostController) {
+    fun plays(e: androidx.navigation.NavBackStackEntry) = e.destination.route?.substringBefore('?')?.substringBefore('/') in PLAYERS
+    // Pages change through a short dark beat: the old one is gone before the new one comes a little closer. A player is simply there
+    // (the preview card has already grown into it), and leaving it fades the page back in.
+    val come = fadeIn(tween(200, 70)) + scaleIn(Motion.slow(), 0.985f)
+    NavHost(
+        nav, startDestination = "home", modifier = Modifier.fillMaxSize(),
+        enterTransition = { if (plays(targetState)) EnterTransition.None else come }, exitTransition = { if (plays(targetState)) ExitTransition.None else fadeOut(tween(80)) },
+        popEnterTransition = { if (plays(targetState)) EnterTransition.None else fadeIn(tween(200, 70)) + scaleIn(Motion.slow(), 1.012f) },
+        popExitTransition = { fadeOut(if (plays(initialState)) snap() else tween(80)) }, // a video goes dark at once: its last frame would stay over the page until the fade ends
+    ) {
+        composable("home") { Page { HomeScreen(nav) } }
+        composable("discover") { Page { DiscoverScreen(nav) } }
+        composable("search") { Page { SearchScreen(nav) } }
+        composable("library") { Page { LibraryScreen(nav) } }
+        composable("live") { Page { LiveScreen(nav) } }
+        composable("recordings") { Page { RecordingsScreen(nav) } }
+        composable("settings") { Page { SettingsScreen() } }
         composable("detail/{type}/{id}?video={video}") { b ->
             val a = b.arguments!!
             DetailScreen(nav, a.getString("type")!!, a.getString("id")!!, a.getString("video")?.ifEmpty { null })

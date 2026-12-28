@@ -110,7 +110,7 @@ const streams = (B, slow, id) => id === 'ktf1' ? [{ name: 'Test\nFargo', title: 
 
 const sendFile = (req, res, f, type) => {
   const size = fs.statSync(f).size, m = /bytes=(\d*)-(\d*)/.exec(req.headers.range || '');
-  const start = m ? +m[1] || 0 : 0, end = m && m[2] ? +m[2] : size - 1;
+  const start = m ? +m[1] || 0 : 0, end = m && m[2] ? Math.min(+m[2], size - 1) : size - 1;
   res.writeHead(m ? 206 : 200, { 'Content-Type': type, 'Accept-Ranges': 'bytes', 'Content-Length': end - start + 1, ...(m ? { 'Content-Range': `bytes ${start}-${end}/${size}` } : {}) });
   fs.createReadStream(f, { start, end }).pipe(res);
 };
@@ -195,6 +195,7 @@ http.createServer((req, res) => {
   } else if (u.pathname === '/good.mkv') {
     sendFile(req, res, path.join(DIR, 'good.mkv'), 'video/x-matroska');
   } else if (u.pathname === '/unavailable.mp4') {
+    console.log(req.headers.range === 'bytes=0-65535' ? 'clip: preflight' : 'clip: playback');
     sendFile(req, res, path.join(DIR, 'unavailable.mp4'), 'video/mp4');
   } else if (u.pathname === '/good.mp4') {
     sendFile(req, res, path.join(DIR, 'good.mp4'), 'video/mp4');

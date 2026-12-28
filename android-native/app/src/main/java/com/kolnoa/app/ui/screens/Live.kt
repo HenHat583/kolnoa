@@ -1,5 +1,14 @@
 package com.kolnoa.app.ui.screens
 
+import androidx.compose.animation.ExitTransition
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.slideInHorizontally
+import androidx.compose.animation.slideInVertically
+import androidx.compose.animation.slideOutHorizontally
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.material.icons.rounded.Dialpad
+import androidx.compose.material.icons.rounded.Schedule
+import androidx.compose.material.icons.rounded.StarBorder
 import android.view.KeyEvent as AKey
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedVisibility
@@ -12,7 +21,6 @@ import androidx.compose.foundation.focusable
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
@@ -25,9 +33,9 @@ import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.interaction.collectIsFocusedAsState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.filled.ArrowBack
-import androidx.compose.material.icons.automirrored.filled.List
-import androidx.compose.material.icons.filled.*
+import androidx.compose.material.icons.automirrored.rounded.ArrowBack
+import androidx.compose.material.icons.automirrored.rounded.List
+import androidx.compose.material.icons.rounded.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
@@ -40,7 +48,6 @@ import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.input.key.*
 import androidx.compose.ui.input.pointer.pointerInput
-import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -53,7 +60,6 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.media3.common.C
 import androidx.media3.common.Player
 import androidx.navigation.NavHostController
-import coil3.compose.AsyncImage
 import com.kolnoa.app.data.*
 import com.kolnoa.app.engine.Engine
 import com.kolnoa.app.ui.*
@@ -92,46 +98,23 @@ private fun wallOf(ms: Long, ref: Prog?): String {
     return f.format(Date(base))
 }
 
+/** A channel's logo on a tile of its own; [name], or its initials, when it has none. */
 @Composable
-internal fun ChannelLogo(c: J, size: androidx.compose.ui.unit.Dp) {
-    var bad by remember(c.str("logo")) { mutableStateOf(false) }
-    Box(Modifier.size(size).clip(RoundedCornerShape(8.dp)).background(K.surface2), contentAlignment = Alignment.Center) {
-        val logo = c.str("logo")
-        if (!logo.isNullOrBlank() && !bad) AsyncImage(logo, null, Modifier.fillMaxSize().padding(3.dp), contentScale = ContentScale.Fit, onError = { bad = true })
-        else Text((c.str("name") ?: "").take(2), color = K.muted, fontSize = 13.sp)
+internal fun ChannelLogo(c: J, height: androidx.compose.ui.unit.Dp, modifier: Modifier = Modifier.width(height * 1.45f), name: String? = null) {
+    val logo = c.str("logo")?.takeIf { it.isNotBlank() }
+    var bad by remember(logo) { mutableStateOf(logo == null) }
+    var ink by remember(logo) { mutableStateOf(Ink.Fine) }
+    Box(modifier.height(height).clip(RoundedCornerShape(height * 0.18f)).background(if (ink == Ink.Mixed) K.plate else if (bad && name != null) Color.Transparent else K.surface2), contentAlignment = Alignment.Center) {
+        if (!bad) LogoImage(logo, null, Modifier.fillMaxSize(0.72f), onInk = { ink = it }) { bad = true }
+        else if (name != null) Text(name, Modifier.fillMaxWidth(), color = K.text, fontSize = 11.sp, lineHeight = 14.sp, maxLines = 2, overflow = TextOverflow.Ellipsis)
+        else Text(initials(c), color = K.muted, fontSize = (height.value * 0.32f).sp, fontWeight = FontWeight.SemiBold)
     }
 }
-
-/** The full-screen player's OSD (0.9.9) in the Live TV page's language: the logo on a lit 16:10 tile, the LIVE dot. */
-@Composable
-private fun LogoTile(c: J, width: androidx.compose.ui.unit.Dp, num: Int? = null, lit: Boolean = true) {
-    val shape = RoundedCornerShape(if (width > 80.dp) 14.dp else 9.dp)
-    Box(
-        Modifier.width(width).aspectRatio(16f / 10f).clip(shape)
-            .background(if (lit) Brush.radialGradient(listOf(K.accent.copy(alpha = 0.5f), Color(0xFF17141F))) else Brush.radialGradient(listOf(Color(0xFF2A2A34), Color(0xFF15151B))))
-            .border(1.dp, Color.White.copy(alpha = 0.1f), shape),
-        contentAlignment = Alignment.Center,
-    ) {
-        var bad by remember(c.str("logo")) { mutableStateOf(false) }
-        val logo = c.str("logo")
-        if (!logo.isNullOrBlank() && !bad) AsyncImage(logo, null, Modifier.fillMaxWidth(0.66f).fillMaxHeight(0.6f), contentScale = ContentScale.Fit, onError = { bad = true })
-        else Text((c.str("name") ?: "").substringBefore("(").trim().take(3).uppercase(), color = Color(0xFFB9B6C9), fontSize = if (width > 80.dp) 22.sp else 12.sp, fontWeight = FontWeight.Bold)
-        if (num != null) Text("$num", Modifier.align(Alignment.TopStart).padding(start = 8.dp, top = 5.dp), color = Color.White.copy(alpha = 0.75f), fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
-    }
-}
-
-@Composable
-private fun LiveDot(size: androidx.compose.ui.unit.Dp = 7.dp, on: Boolean = true) =
-    Box(Modifier.size(size).clip(RoundedCornerShape(50)).background(if (on) K.live else Color(0xFF8A8796)))
-
-/** A glass panel lit by the accent, like the guide's hero. */
-private fun Modifier.osdGlass(shape: androidx.compose.ui.graphics.Shape, border: Color = Color.White.copy(alpha = 0.1f)) =
-    clip(shape).background(Color(0xE60E0D14)).background(Brush.linearGradient(listOf(K.accent.copy(alpha = 0.3f), K.accent.copy(alpha = 0.08f), Color.Transparent)))
-        .border(1.dp, border, shape)
+private fun initials(c: J) = (c.str("name") ?: "").substringBefore("(").split(' ').filter { it.isNotBlank() }.let { w -> if (w.size > 1) w.take(2).joinToString("") { it.take(1) } else w.firstOrNull()?.take(3) ?: "" }.uppercase()
 
 // ---------------------------------------------------------------- channel browser
-// The channel wall (0.9.8, layout inspired by BobTV's Live TV): the groups as chips, the TV guide one press away beside the
-// title, every channel a logo tile with its programme's progress, its name and what is on under it. OK / tap watches;
+// The channel wall: the groups as chips, the TV guide one press away beside the title, every channel a logo tile with its
+// programme's progress, its name and what is on under it. OK / tap watches;
 // Menu, a long OK or a long press: programmes and catch-up, the channel's number, favourite.
 @Composable
 fun LiveScreen(nav: NavHostController) {
@@ -180,38 +163,36 @@ fun LiveScreen(nav: NavHostController) {
         val id = c.str("id")!!
         val num = org.numberOf(id)
         PickerDialog(c.str("name") ?: "", listOf(null to listOf(
-            TrackChoice("Watch", "Live now", false) { optionsFor = null; open(c) },
-            TrackChoice("Programmes", if ((c.int("archive") ?: 0) > 0) "Today's guide · earlier ones from the archive" else "Today's guide · record what's coming", false) { optionsFor = null; guideFor = c },
-            TrackChoice("Channel number", num?.let { "Now $it · the number keys jump to it" } ?: "The number keys jump to it", false) { optionsFor = null; numberFor = c },
-            TrackChoice(if (id in favs) "Remove from favourites" else "Add to favourites", "", id in favs) { optionsFor = null; toggleFav(c) },
+            TrackChoice("Watch", "Live now", false, Icons.Rounded.PlayArrow) { optionsFor = null; open(c) },
+            TrackChoice("Programmes", if ((c.int("archive") ?: 0) > 0) "Today's guide · earlier ones from the archive" else "Today's guide · record what's coming", false, Icons.Rounded.CalendarMonth) { optionsFor = null; guideFor = c },
+            TrackChoice("Channel number", num?.let { "Now $it · the number keys jump to it" } ?: "The number keys jump to it", false, Icons.Rounded.Dialpad) { optionsFor = null; numberFor = c },
+            TrackChoice(if (id in favs) "Remove from favourites" else "Add to favourites", "", false, if (id in favs) Icons.Rounded.Star else Icons.Rounded.StarBorder) { optionsFor = null; toggleFav(c) },
         ))) { optionsFor = null }
     }
     val now = System.currentTimeMillis()
     val onNow = list.count { c -> progs(epg, c.str("id")!!).any { it.s <= now && now < it.e } }
-    val pad = if (tv) 28.dp else 12.dp
+    val pad = pagePadding()
     val gridState = rememberLazyGridState()
-    LaunchedEffect(group) { gridState.scrollToItem(0) }
+    val place = rememberPlace()
     LazyVerticalGrid(
-        GridCells.Adaptive(if (tv) 188.dp else 104.dp), Modifier.fillMaxSize(), gridState,
-        contentPadding = PaddingValues(start = pad, end = pad, top = if (tv) 22.dp else 0.dp, bottom = 28.dp),
-        horizontalArrangement = Arrangement.spacedBy(if (tv) 18.dp else 10.dp), verticalArrangement = Arrangement.spacedBy(if (tv) 20.dp else 14.dp),
+        GridCells.Adaptive(if (tv) 148.dp else 144.dp), Modifier.fillMaxSize(), gridState, contentPadding = pad,
+        horizontalArrangement = Arrangement.spacedBy(if (tv) 16.dp else 14.dp), verticalArrangement = Arrangement.spacedBy(20.dp),
     ) {
         item(span = { GridItemSpan(maxLineSpan) }) {
-            Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                 if (!tv) Spacer(Modifier.windowInsetsTopHeight(WindowInsets.statusBars))
-                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(16.dp)) {
-                    Text("Live TV", color = K.text, fontSize = if (tv) 30.sp else 24.sp, fontWeight = FontWeight.Bold)
-                    if (tv) GuideButton(onNow) { nav.navigate(Routes.guide(group)) }
+                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(14.dp)) {
+                    PageTitle("Live TV")
+                    Spacer(Modifier.weight(1f))
+                    if (tv && onNow > 0) Text("$onNow with a guide right now", color = K.dim, fontSize = 14.sp)
+                    KButton("TV guide", { nav.navigate(Routes.guide(group)) }, icon = Icons.Rounded.CalendarMonth)
                 }
-                if (!tv) GuideButton(onNow, Modifier.fillMaxWidth()) { nav.navigate(Routes.guide(group)) }
-                LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp), contentPadding = PaddingValues(vertical = 6.dp)) {
-                    items(groups) { g -> Chip(groupLabel(g), g == group, { group = g }) }
-                }
+                Chips { items(groups) { g -> Chip(groupLabel(g), g == group, { group = g }) } }
             }
         }
         items(list, key = { it.str("id")!! }) { c ->
             val id = c.str("id")!!
-            ChannelTile(c, org.numberOf(id), progs(epg, id), id in favs, { open(c) }, { optionsFor = c })
+            ChannelTile(c, org.numberOf(id), progs(epg, id), id in favs, place.tile(id), { open(c) }, { optionsFor = c }) { place.on(id) }
         }
         if (list.isEmpty()) item(span = { GridItemSpan(maxLineSpan) }) { Empty("No channels here") }
     }
@@ -220,40 +201,19 @@ fun LiveScreen(nav: NavHostController) {
 @Composable
 private fun rememberSaveableString(initial: String) = androidx.compose.runtime.saveable.rememberSaveable { mutableStateOf(initial) }
 
-/** The way into the TV guide, beside the page's name: lit, with how many channels have something on now. */
-@Composable
-private fun GuideButton(onNow: Int, modifier: Modifier = Modifier, onClick: () -> Unit) {
-    val i = rememberInteraction()
-    val focused by i.collectIsFocusedAsState()
-    val shape = RoundedCornerShape(16.dp)
-    Row(
-        modifier.focusRing(i, shape, 1.04f).clip(shape)
-            .background(if (focused) Brush.linearGradient(listOf(K.text, K.text)) else Brush.linearGradient(listOf(K.accent.copy(alpha = 0.45f), K.accent.copy(alpha = 0.16f))))
-            .border(1.dp, K.accent.copy(alpha = if (focused) 0f else 0.6f), shape)
-            .clickable(interactionSource = i, indication = null, onClick = onClick).padding(horizontal = 18.dp, vertical = 10.dp),
-        verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp),
-    ) {
-        val fg = if (focused) K.bg else K.text
-        Icon(Icons.Filled.CalendarMonth, null, tint = fg, modifier = Modifier.size(24.dp))
-        Column {
-            Text("TV guide", color = fg, fontWeight = FontWeight.Bold, fontSize = 16.sp)
-            Text(if (onNow > 0) "What's on now · $onNow channels" else "Every channel, now and later", color = fg.copy(alpha = 0.75f), fontSize = 12.sp, maxLines = 1)
-        }
-    }
-}
-
-/** A channel: its logo on a softly lit field (number, catch-up, favourite on it), the programme's progress, name, what's on. */
+/** A channel: its logo (number, catch-up, favourite and the programme's progress on it), its name, what's on. */
 @OptIn(androidx.compose.foundation.ExperimentalFoundationApi::class)
 @Composable
-private fun ChannelTile(c: J, num: Int?, guide: List<Prog>, fav: Boolean, onOpen: () -> Unit, onOptions: () -> Unit) {
+private fun ChannelTile(c: J, num: Int?, guide: List<Prog>, fav: Boolean, modifier: Modifier, onOpen: () -> Unit, onOptions: () -> Unit, onFocus: () -> Unit) {
     val i = rememberInteraction()
     val focused by i.collectIsFocusedAsState()
+    LaunchedEffect(focused) { if (focused) onFocus() }
     val now = System.currentTimeMillis()
     val cur = guide.firstOrNull { it.s <= now && now < it.e }
     val shape = RoundedCornerShape(14.dp)
     var held by remember { mutableStateOf(false) } // a long OK opened the options: its release must not also watch
     Column(
-        Modifier
+        modifier.comesBack(i)
             .onPreviewKeyEvent { e ->
                 val k = e.nativeKeyEvent
                 when {
@@ -266,25 +226,26 @@ private fun ChannelTile(c: J, num: Int?, guide: List<Prog>, fav: Boolean, onOpen
             .combinedClickable(interactionSource = i, indication = null, onLongClick = onOptions, onClick = { if (held) held = false else onOpen() })
             .semantics { contentDescription = (c.str("name") ?: "") + (cur?.let { ", now: ${it.t}" } ?: "") },
     ) {
+        val logo = c.str("logo")?.takeIf { it.isNotBlank() }
+        var bad by remember(logo) { mutableStateOf(logo == null) }
+        var ink by remember(logo) { mutableStateOf(Ink.Fine) }
+        val plate = ink == Ink.Mixed && !bad
+        val on = if (plate) K.ink.copy(alpha = 0.72f) else K.soft
         Box(
-            Modifier.fillMaxWidth().aspectRatio(16f / 10f).focusRing(i, shape, 1.06f).clip(shape)
-                .background(if (focused) Brush.radialGradient(listOf(K.accent.copy(alpha = 0.55f), Color(0xFF17141F))) else Brush.radialGradient(listOf(Color(0xFF2A2A34), Color(0xFF15151B))))
-                .border(1.dp, Color.White.copy(alpha = if (focused) 0.5f else 0.06f), shape),
+            Modifier.fillMaxWidth().aspectRatio(16f / 9f).focusRing(i, shape).clip(shape).background(if (plate) K.plate else if (focused) Color(0xFF2B2E36) else K.surface),
             contentAlignment = Alignment.Center,
         ) {
-            var bad by remember(c.str("logo")) { mutableStateOf(false) }
-            val logo = c.str("logo")
-            if (!logo.isNullOrBlank() && !bad) AsyncImage(logo, null, Modifier.fillMaxWidth(0.64f).fillMaxHeight(0.58f), contentScale = ContentScale.Fit, onError = { bad = true })
-            else Text((c.str("name") ?: "").substringBefore("(").trim().take(3).uppercase(), color = Color(0xFFB9B6C9), fontSize = 22.sp, fontWeight = FontWeight.Bold)
-            Text(num?.toString() ?: "", Modifier.align(Alignment.TopStart).padding(start = 9.dp, top = 6.dp), color = Color.White.copy(alpha = 0.7f), fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
-            if (fav) Icon(Icons.Filled.Star, "Favourite", tint = K.star, modifier = Modifier.align(Alignment.TopEnd).padding(6.dp).size(16.dp))
-            if ((c.int("archive") ?: 0) > 0) Icon(Icons.Filled.History, "Catch-up", tint = Color.White.copy(alpha = 0.7f), modifier = Modifier.align(Alignment.BottomEnd).padding(6.dp).size(15.dp))
+            if (!bad) LogoImage(logo, null, Modifier.fillMaxWidth(0.56f).fillMaxHeight(0.5f), onInk = { ink = it }) { bad = true }
+            else Text(initials(c), color = K.muted, fontSize = 24.sp, fontWeight = FontWeight.SemiBold)
+            Text(num?.toString() ?: "", Modifier.align(Alignment.TopStart).padding(start = 11.dp, top = 7.dp), color = on, fontSize = 12.sp, fontWeight = FontWeight.Medium)
+            Row(Modifier.align(Alignment.TopEnd).padding(8.dp), horizontalArrangement = Arrangement.spacedBy(5.dp)) {
+                if ((c.int("archive") ?: 0) > 0) Icon(Icons.Rounded.History, "Catch-up", tint = on, modifier = Modifier.size(15.dp))
+                if (fav) Icon(Icons.Rounded.Star, "Favourite", tint = if (plate) K.ink else K.star, modifier = Modifier.size(16.dp))
+            }
+            if (cur != null) Progress((now - cur.s).toFloat() / (cur.e - cur.s), Modifier.align(Alignment.BottomCenter).padding(horizontal = 11.dp, vertical = 9.dp).fillMaxWidth(), color = if (plate) K.ink else K.text)
         }
-        Box(Modifier.padding(top = 8.dp, start = 2.dp, end = 2.dp).fillMaxWidth().height(3.dp).clip(RoundedCornerShape(2.dp)).background(Color.White.copy(alpha = 0.1f))) {
-            if (cur != null) Box(Modifier.fillMaxWidth(((now - cur.s).toFloat() / (cur.e - cur.s)).coerceIn(0f, 1f)).fillMaxHeight().background(K.accent2))
-        }
-        Text(c.str("name") ?: "", Modifier.padding(top = 6.dp, start = 2.dp), color = K.text, fontWeight = FontWeight.SemiBold, fontSize = 14.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
-        Text(cur?.t ?: (c.str("group") ?: ""), Modifier.padding(start = 2.dp), color = K.muted, fontSize = 12.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+        Text(c.str("name") ?: "", Modifier.padding(top = 10.dp, start = 1.dp), color = K.text, fontWeight = FontWeight.Medium, fontSize = 14.sp, lineHeight = 18.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+        Text(cur?.t ?: (c.str("group") ?: ""), Modifier.padding(start = 1.dp), color = K.dim, fontSize = 12.sp, lineHeight = 16.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
     }
 }
 
@@ -333,16 +294,16 @@ fun ProgrammeDialog(c: J, onWatch: (from: Long?) -> Unit, onDismiss: () -> Unit)
     }
     val name = c.str("name") ?: "Guide"
     val g = guide
-    if (g == null) return PickerDialog(name, listOf(null to listOf(TrackChoice("Loading the guide…", "", false) {})), onDismiss)
-    if (g.isEmpty()) return PickerDialog(name, listOf(null to listOf(TrackChoice("Watch live", "No guide for this channel", true) { onWatch(null) })), onDismiss)
     val day = SimpleDateFormat("EEEE d MMM", Locale.getDefault())
-    val sections = g.filter { it.e > now || it.s >= archiveFrom }.groupBy { day.format(Date(it.s)) }.map { (d, ps) ->
+    val sections = if (g == null) listOf(null to listOf(TrackChoice("Loading the guide…", "", false) {}))
+    else if (g.isEmpty()) listOf(null to listOf(TrackChoice("Watch live", "No guide for this channel", false, Icons.Rounded.PlayArrow) { onWatch(null) }))
+    else g.filter { it.e > now || it.s >= archiveFrom }.groupBy { day.format(Date(it.s)) }.map { (d, ps) ->
         d to ps.map { p ->
             val rec = recFor(recs, id, p.s, p.e)
             when {
-                p.e <= now -> TrackChoice("⏪  ${hm(p.s)}  ${p.t}", "Watch from the start", false) { onWatch(p.s) }
-                p.s <= now -> TrackChoice("▶  ${hm(p.s)}  ${p.t}", "On now · watch live", true) { onWatch(null) }
-                else -> TrackChoice("${hm(p.s)}  ${p.t}", if (rec != null) "● Recording set · pick to cancel" else "Pick to record", false) {
+                p.e <= now -> TrackChoice("${hm(p.s)}  ${p.t}", "Watch from the start", false, Icons.Rounded.History) { onWatch(p.s) }
+                p.s <= now -> TrackChoice("${hm(p.s)}  ${p.t}", "On now · watch live", true, Icons.Rounded.PlayArrow) { onWatch(null) }
+                else -> TrackChoice("${hm(p.s)}  ${p.t}", if (rec != null) "Will be recorded · pick to cancel" else "Pick to record", false, if (rec != null) Icons.Rounded.FiberManualRecord else Icons.Rounded.Schedule) {
                     scope.launch { toggleRecording(ctx, id, p, rec) }
                 }
             }
@@ -440,7 +401,7 @@ fun LivePlayerScreen(nav: NavHostController, startCh: String, group: String, sta
     LaunchedEffect(Unit) {
         while (true) {
             posMs = player.currentPosition; durMs = player.duration.takeIf { it != C.TIME_UNSET } ?: 0
-            playing = player.isPlaying; buffering = player.playbackState == Player.STATE_BUFFERING
+            playing = player.isPlaying; buffering = player.playbackState == Player.STATE_BUFFERING || player.playbackState == Player.STATE_IDLE
             delay(500)
         }
     }
@@ -565,83 +526,78 @@ fun LivePlayerScreen(nav: NavHostController, startCh: String, group: String, sta
     ) {
         VideoSurface(player, Modifier.fillMaxSize(), (st.settings.num("subtitlesSize") ?: 100.0).toFloat() / 100f, raised = controls)
         SwipeLevelBar(swipe)
-        if (buffering && error == null) CircularProgressIndicator(Modifier.align(Alignment.Center).size(56.dp), color = K.accent)
+        if (buffering && error == null) Spinner(Modifier.align(Alignment.Center), 52.dp)
         error?.let { msg ->
-            Column(Modifier.align(Alignment.Center).clip(RoundedCornerShape(14.dp)).background(K.surface).padding(20.dp), horizontalAlignment = Alignment.CenterHorizontally) {
-                Text(msg, color = K.text)
-                KButton("Try again", { error = null; retry++ }, Modifier.padding(top = 12.dp), primary = true)
-            }
+            Notice("The channel isn't playing", msg, Modifier.align(Alignment.Center)) { KButton("Try again", { error = null; retry++ }, primary = true) }
         }
-        if (!playing && !buffering && error == null) Text("❚❚ Paused · ${fmtTime(behind / 1000.0)} behind live", Modifier.align(Alignment.TopCenter).padding(top = 70.dp)
-            .osdGlass(RoundedCornerShape(50)).padding(horizontal = 16.dp, vertical = 8.dp), color = K.text)
-        if (digits.isNotEmpty()) Column(Modifier.align(Alignment.TopEnd).padding(32.dp).osdGlass(RoundedCornerShape(18.dp), K.accent.copy(alpha = 0.5f)).padding(horizontal = 22.dp, vertical = 12.dp), horizontalAlignment = Alignment.End) {
-            Text("CHANNEL", color = Color(0xFFD8D3F3), fontSize = 11.sp, fontWeight = FontWeight.SemiBold, letterSpacing = 1.sp)
-            Text(digits, color = Color.White, fontSize = 52.sp, fontWeight = FontWeight.Bold)
+        if (!playing && !buffering && error == null) Row(
+            Modifier.align(Alignment.TopCenter).padding(top = 72.dp).clip(CircleShape).background(K.glass).padding(start = 12.dp, end = 16.dp, top = 7.dp, bottom = 7.dp),
+            verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            Icon(Icons.Rounded.Pause, null, Modifier.size(18.dp), tint = K.text)
+            Text("Paused · ${fmtTime(behind / 1000.0)} behind live", color = K.text, fontSize = 14.sp, fontWeight = FontWeight.Medium)
         }
+        if (digits.isNotEmpty()) Text(digits, Modifier.align(Alignment.TopEnd).padding(32.dp).clip(RoundedCornerShape(18.dp)).background(K.glass).padding(horizontal = 22.dp, vertical = 8.dp), color = K.text, fontSize = 44.sp, fontWeight = FontWeight.SemiBold)
 
-        AnimatedVisibility(banner && !controls && menu == null && shown != null, Modifier.align(Alignment.BottomStart), enter = fadeIn() + androidx.compose.animation.slideInVertically { it / 6 }, exit = fadeOut()) {
+        AnimatedVisibility(banner && !controls && menu == null && shown != null, Modifier.align(Alignment.BottomCenter), enter = fadeIn(tween(160)) + slideInVertically(Motion.slow()) { it / 3 }, exit = fadeOut(tween(140))) {
             val sc = shown ?: return@AnimatedVisibility
             MiniGuide(sc, org.numberOf(sc.str("id")!!), if (browse != 0) shownGuide else guide, browse != 0, zapGroup,
                 onPrev = { browse-- }, onNext = { browse++ }, onWatch = { tune(sc.str("id")!!) })
         }
 
-        AnimatedVisibility(controls, Modifier.fillMaxSize(), enter = fadeIn(), exit = fadeOut()) {
+        AnimatedVisibility(controls, Modifier.fillMaxSize(), enter = fadeIn(tween(160)), exit = fadeOut(tween(220))) {
             Box(Modifier.fillMaxSize()) {
-                Row(Modifier.fillMaxWidth().background(Brush.verticalGradient(listOf(Color(0xCC000000), Color.Transparent))).padding(16.dp), verticalAlignment = Alignment.CenterVertically) {
-                    IconBtn(Icons.AutoMirrored.Filled.ArrowBack, "Back", { nav.popBackStack() })
-                    ch?.let { Box(Modifier.padding(start = 6.dp)) { LogoTile(it, 60.dp) } }
-                    Text("${org.numberOf(chId) ?: ""} ${ch?.str("name") ?: ""}", Modifier.padding(start = 12.dp), color = Color.White, fontSize = 18.sp, fontWeight = FontWeight.SemiBold)
-                    prog?.let { Text(" · ${it.t}", color = K.muted, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f, fill = false)) }
-                    Spacer(Modifier.weight(1f))
-                    if (recNow != null) Text("● REC", color = K.live, fontWeight = FontWeight.Bold)
+                Row(Modifier.fillMaxWidth().background(Brush.verticalGradient(listOf(Color(0xB30A0B0E), Color.Transparent))).padding(start = if (tv) 40.dp else 12.dp, end = if (tv) 40.dp else 20.dp, top = if (tv) 26.dp else 14.dp, bottom = 40.dp),
+                    verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                    if (!tv) IconBtn(Icons.AutoMirrored.Rounded.ArrowBack, "Back", { nav.popBackStack() })
+                    if (ch != null) ChannelLogo(ch, 40.dp)
+                    Column(Modifier.weight(1f)) {
+                        Text("${org.numberOf(chId) ?: ""}  ${ch?.str("name") ?: ""}".trim(), color = K.text, fontSize = 18.sp, lineHeight = 22.sp, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        prog?.let { Text(it.t, color = K.soft, fontSize = 14.sp, lineHeight = 18.sp, maxLines = 1, overflow = TextOverflow.Ellipsis) }
+                    }
+                    if (recNow != null) Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(7.dp)) {
+                        Box(Modifier.size(9.dp).background(K.live, CircleShape))
+                        Text("Recording", color = K.text, fontSize = 14.sp, fontWeight = FontWeight.Medium)
+                    }
                 }
-                Column(Modifier.align(Alignment.BottomCenter).fillMaxWidth().background(Brush.verticalGradient(listOf(Color.Transparent, Color(0x9908080C), Color(0xEB08080C)))).padding(start = 24.dp, end = 24.dp, top = 48.dp, bottom = 14.dp)) {
+                Column(Modifier.align(Alignment.BottomCenter).fillMaxWidth().background(Brush.verticalGradient(listOf(Color.Transparent, Color(0xD90A0B0E))))
+                    .animateEnterExit(enter = slideInVertically(Motion.slow()) { it / 8 }, exit = ExitTransition.None).padding(start = if (tv) 40.dp else 20.dp, end = if (tv) 40.dp else 20.dp, top = 44.dp, bottom = if (tv) 26.dp else 14.dp)) {
                     // The bar: the programme being watched (else the last 2 h with catch-up, or the buffer).
                     var scrub by remember { mutableStateOf<Float?>(null) }
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        Text(hm(span.first), color = Color.White, fontSize = 13.sp)
-                        Box(Modifier.weight(1f).padding(horizontal = 12.dp)) {
-                            Slider(
-                                value = scrub ?: ((wall - span.first) / 1000f), valueRange = 0f..((span.second - span.first) / 1000f).coerceAtLeast(1f),
-                                onValueChange = { scrub = minOf(it, (System.currentTimeMillis() - span.first) / 1000f) },
-                                onValueChangeFinished = { scrub?.let { seekWall(span.first + (it * 1000).toLong()) }; scrub = null },
-                                colors = SliderDefaults.colors(thumbColor = Color.White, activeTrackColor = K.accent2, inactiveTrackColor = Color(0x40FFFFFF)),
-                            )
-                            scrub?.let { Text(hm(span.first + (it * 1000).toLong()), Modifier.align(Alignment.TopCenter).offset(y = (-18).dp), color = Color.White, fontSize = 12.sp) }
-                        }
-                        Text(hm(span.second), color = Color.White, fontSize = 13.sp)
+                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Text(hm(span.first), color = K.soft, fontSize = 13.sp)
+                        SeekBar(scrub ?: ((wall - span.first) / 1000f), ((span.second - span.first) / 1000f).coerceAtLeast(1f), { scrub = minOf(it, (System.currentTimeMillis() - span.first) / 1000f) },
+                            { scrub?.let { seekWall(span.first + (it * 1000).toLong()) }; scrub = null }, Modifier.weight(1f))
+                        Text(scrub?.let { hm(span.first + (it * 1000).toLong()) } ?: hm(span.second), color = if (scrub != null) K.text else K.soft, fontSize = 13.sp)
                     }
-                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                        IconBtn(Icons.Filled.KeyboardArrowUp, "Previous channel", { zap(-1); bump() })
-                        IconBtn(Icons.Filled.KeyboardArrowDown, "Next channel", { zap(1); bump() })
-                        IconBtn(Icons.Filled.FormatListNumbered, "Channel list", { menu = "channels" })
-                        if (lastCh != null) IconBtn(Icons.Filled.SwapHoriz, "Last channel", { last(); bump() })
-                        IconBtn(if (playing) Icons.Filled.Pause else Icons.Filled.PlayArrow, if (playing) "Pause" else "Play", toggle, Modifier.focusRequester(playBtn))
-                        IconBtn(Icons.Filled.Replay10, "Back 10 seconds", { seekWall(wall - 10_000); bump() })
-                        if (!atLive) IconBtn(Icons.Filled.Forward10, "Forward 10 seconds", { seekWall(wall + 10_000); bump() })
+                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                        IconBtn(Icons.Rounded.KeyboardArrowUp, "Previous channel", { zap(-1); bump() })
+                        IconBtn(Icons.Rounded.KeyboardArrowDown, "Next channel", { zap(1); bump() })
+                        IconBtn(Icons.Rounded.FormatListNumbered, "Channel list", { menu = "channels" })
+                        if (lastCh != null) IconBtn(Icons.Rounded.SwapHoriz, "Last channel", { last(); bump() })
+                        IconBtn(if (playing) Icons.Rounded.Pause else Icons.Rounded.PlayArrow, if (playing) "Pause" else "Play", toggle, Modifier.focusRequester(playBtn))
+                        IconBtn(Icons.Rounded.Replay10, "Back 10 seconds", { seekWall(wall - 10_000); bump() })
+                        if (!atLive) IconBtn(Icons.Rounded.Forward10, "Forward 10 seconds", { seekWall(wall + 10_000); bump() })
                         val li = rememberInteraction()
-                        val pill = RoundedCornerShape(50)
-                        Row(Modifier.focusRing(li, pill).clip(pill).background(if (atLive) K.live.copy(alpha = 0.22f) else Color.White.copy(alpha = 0.1f))
-                            .border(1.dp, if (atLive) K.live.copy(alpha = 0.7f) else Color.White.copy(alpha = 0.25f), pill)
-                            .clickable(interactionSource = li, indication = null) { goLive(); bump() }.padding(horizontal = 12.dp, vertical = 6.dp),
-                            verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(7.dp)) {
-                            LiveDot(on = atLive)
-                            Text("LIVE", color = Color.White, fontWeight = FontWeight.Bold, fontSize = 13.sp)
-                        }
-                        if (!atLive) Text("−${fmtTime(behind / 1000.0)}", color = K.muted, fontSize = 13.sp)
+                        val lf by li.collectIsFocusedAsState()
+                        Text(if (atLive) "Live" else "Go live", Modifier.padding(horizontal = 6.dp).focusRing(li, CircleShape, 1.06f, ring = false).clip(CircleShape).background(if (lf) K.text else if (atLive) K.liveFill else K.fill2)
+                            .clickable(interactionSource = li, indication = null) { goLive(); bump() }.padding(horizontal = 13.dp, vertical = 7.dp), color = if (lf) K.ink else K.text, fontWeight = FontWeight.SemiBold, fontSize = 13.sp, lineHeight = 16.sp)
+                        if (!atLive) Text("−${fmtTime(behind / 1000.0)}", color = K.soft, fontSize = 13.sp)
                         Spacer(Modifier.weight(1f))
-                        if (archive && prog != null) KButton("Start over", { seekWall(prog.s); bump() }, icon = Icons.Filled.Replay)
-                        IconBtn(Icons.AutoMirrored.Filled.List, "Programmes", { menu = "guide" })
-                        IconBtn(Icons.Filled.CalendarMonth, "TV guide", { openGuide() })
-                        IconBtn(Icons.Filled.FiberManualRecord, if (recNow != null) "Stop recording" else "Record", { toggleRec(); bump() }, on = recNow != null)
-                        IconBtn(Icons.Filled.Subtitles, "Subtitles", { menu = "subs" })
-                        IconBtn(Icons.Filled.Audiotrack, "Audio", { menu = "audio" })
-                        IconBtn(Icons.Filled.AspectRatio, "Picture", { menu = "picture" })
+                        if (archive && prog != null) KButton("Start over", { seekWall(prog.s); bump() }, icon = Icons.Rounded.Replay)
+                        IconBtn(Icons.AutoMirrored.Rounded.List, "Programmes", { menu = "guide" })
+                        IconBtn(Icons.Rounded.CalendarMonth, "TV guide", { openGuide() })
+                        IconBtn(Icons.Rounded.FiberManualRecord, if (recNow != null) "Stop recording" else "Record", { toggleRec(); bump() }, on = recNow != null)
+                        IconBtn(Icons.Rounded.Subtitles, "Subtitles", { menu = "subs" })
+                        IconBtn(Icons.Rounded.Audiotrack, "Audio", { menu = "audio" })
+                        IconBtn(Icons.Rounded.AspectRatio, "Picture", { menu = "picture" })
                     }
                 }
             }
         }
-        if (menu == "channels") ChannelOverlay(org, chId, zapGroup, onClose = { menu = null }) { id, g -> menu = null; tune(id, g) }
+        AnimatedVisibility(menu == "channels", Modifier.fillMaxSize(), enter = fadeIn(tween(140)) + slideInHorizontally(Motion.slow()) { -it / 8 }, exit = fadeOut(tween(130)) + slideOutHorizontally(tween(130)) { -it / 16 }) {
+            ChannelOverlay(org, chId, zapGroup, onClose = { menu = null }) { id, g -> menu = null; tune(id, g) }
+        }
     }
     when (menu) {
         "subs" -> PickerDialog("Subtitles", listOf(null to (listOf(TrackChoice("Off", "", false) { disableText(player) }) + trackChoices(player, C.TRACK_TYPE_TEXT)))) { menu = null }
@@ -658,40 +614,37 @@ private fun MiniGuide(c: J, num: Int?, guide: List<Prog>, browsing: Boolean, gro
     val now = System.currentTimeMillis()
     val cur = guide.firstOrNull { it.s <= now && now < it.e }
     val nxt = guide.firstOrNull { it.s > now }
-    val shape = RoundedCornerShape(20.dp)
+    val shape = RoundedCornerShape(24.dp)
     Row(
-        Modifier.padding(horizontal = if (tv) 32.dp else 12.dp, vertical = if (tv) 28.dp else 16.dp).widthIn(max = 820.dp).fillMaxWidth()
-            .osdGlass(shape, if (browsing) Color.White.copy(alpha = 0.6f) else Color.White.copy(alpha = 0.1f)).padding(if (tv) 16.dp else 12.dp),
-        verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(if (tv) 18.dp else 12.dp),
+        Modifier.padding(horizontal = 24.dp, vertical = if (tv) 28.dp else 18.dp).widthIn(max = 840.dp).fillMaxWidth().clip(shape)
+            .background(K.glass).border(2.dp, if (browsing) K.text else Color.Transparent, shape).padding(16.dp),
+        verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(18.dp),
     ) {
-        if (!tv) IconBtn(Icons.Filled.ChevronLeft, "What's on the previous channel", onPrev)
-        LogoTile(c, if (tv) 136.dp else 88.dp, num)
-        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
-            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                LiveDot()
-                Text("LIVE", color = Color.White, fontSize = 11.sp, fontWeight = FontWeight.Bold, letterSpacing = 0.6.sp)
-                Text(groupLabel(group), color = Color(0xFFCFCBE0), fontSize = 12.sp, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f, fill = false))
-                if (cur != null) Text("${hm(cur.s)}–${hm(cur.e)}", color = Color(0xFFCFCBE0), fontSize = 12.sp, maxLines = 1)
+        if (!tv) IconBtn(Icons.Rounded.ChevronLeft, "What's on the previous channel", onPrev)
+        ChannelLogo(c, 72.dp)
+        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+            Row(verticalAlignment = Alignment.Bottom, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                Text(num?.toString() ?: "", Modifier.alignByBaseline(), color = K.muted, fontSize = 19.sp, fontWeight = FontWeight.Medium)
+                Text(c.str("name") ?: "", Modifier.weight(1f, fill = false).alignByBaseline(), color = K.text, fontWeight = FontWeight.SemiBold, fontSize = 19.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                Text(groupLabel(group), Modifier.alignByBaseline(), color = K.dim, fontSize = 13.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
             }
             Text(c.str("name") ?: "", color = K.text, fontWeight = FontWeight.Bold, fontSize = if (tv) 24.sp else 19.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
             if (cur != null) {
-                Text(cur.t, color = K.text, fontSize = 16.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                Box(Modifier.padding(vertical = 4.dp).fillMaxWidth(0.62f).height(4.dp).clip(RoundedCornerShape(2.dp)).background(Color.White.copy(alpha = 0.12f))) {
-                    Box(Modifier.fillMaxWidth(((now - cur.s).toFloat() / (cur.e - cur.s)).coerceIn(0f, 1f)).fillMaxHeight().background(K.accent2))
-                }
+                Text("${hm(cur.s)}–${hm(cur.e)}  ${cur.t}", color = K.soft, fontSize = 15.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                Progress((now - cur.s).toFloat() / (cur.e - cur.s), Modifier.padding(vertical = 5.dp).fillMaxWidth(0.7f))
             } else Text("No guide for this channel", color = K.muted, fontSize = 13.sp)
             if (nxt != null) Text("Next ${hm(nxt.s)} · ${nxt.t}", color = K.muted, fontSize = 13.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
             Text(
-                when { browsing && tv -> "OK: watch this channel · Back: stay"; browsing -> "Tap Watch to switch"; tv -> "◀ ▶ what's on other channels · OK: channel list · 0: last channel"; else -> "‹ › what's on other channels" },
-                color = K.muted.copy(alpha = 0.8f), fontSize = 12.sp, maxLines = 1,
+                when { browsing && tv -> "OK: watch this channel · Back: stay"; browsing -> "Tap Watch to switch"; tv -> "Left and right: what's on other channels · OK: channel list · 0: last channel"; else -> "Arrows: what's on other channels" },
+                color = K.dim, fontSize = 12.sp, maxLines = 1, overflow = TextOverflow.Ellipsis,
             )
         }
         if (browsing) KButton("Watch", onWatch, primary = true)
-        if (!tv) IconBtn(Icons.Filled.ChevronRight, "What's on the next channel", onNext)
+        if (!tv) IconBtn(Icons.Rounded.ChevronRight, "What's on the next channel", onNext)
     }
 }
 
-/** Sparkle-style channel list over the playing video: groups | channels with what's on. OK picks, Back closes; the video keeps playing. */
+/** The channel list over the playing video: groups | channels with what's on. OK picks, Back closes; the video keeps playing. */
 @Composable
 private fun ChannelOverlay(org: Organized, chId: String, startGroup: String, onClose: () -> Unit, onPick: (id: String, group: String) -> Unit) {
     val tv = LocalTv.current
@@ -714,49 +667,32 @@ private fun ChannelOverlay(org: Organized, chId: String, startGroup: String, onC
     val swallow = Modifier.pointerInput(Unit) { detectTapGestures { } }
     Box(Modifier.fillMaxSize().pointerInput(Unit) { detectTapGestures { onClose() } }) {
         Row(
-            swallow.fillMaxHeight().fillMaxWidth(if (tv) 0.62f else 0.9f).widthIn(max = 820.dp)
-                .clip(RoundedCornerShape(topEnd = 22.dp, bottomEnd = 22.dp)).background(Color(0xF00E0D14))
-                .background(Brush.linearGradient(listOf(K.accent.copy(alpha = 0.16f), Color.Transparent))).padding(vertical = 16.dp),
+            swallow.fillMaxHeight().fillMaxWidth(if (tv) 0.72f else 0.94f).widthIn(max = 860.dp)
+                .background(Brush.horizontalGradient(0f to K.bg.copy(alpha = 0.97f), 0.8f to K.bg.copy(alpha = 0.92f), 1f to Color.Transparent)).padding(start = if (tv) 20.dp else 8.dp, end = 50.dp),
         ) {
-            LazyColumn(Modifier.weight(0.36f).fillMaxHeight(), state = gState, contentPadding = PaddingValues(horizontal = 10.dp), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+            val ends = PaddingValues(horizontal = 8.dp, vertical = 24.dp)
+            LazyColumn(Modifier.weight(0.36f).fillMaxHeight(), state = gState, contentPadding = ends, verticalArrangement = Arrangement.spacedBy(2.dp)) {
                 items(groups) { x ->
-                    val i = rememberInteraction()
-                    Row(
-                        Modifier.fillMaxWidth().onFocusChanged { if (it.isFocused) g = x }.focusRing(i, RoundedCornerShape(50), 1.02f).clip(RoundedCornerShape(50))
-                            .background(if (x == g) Color.White.copy(alpha = 0.1f) else Color.Transparent)
-                            .clickable(interactionSource = i, indication = null) { g = x; focusList++ }.padding(horizontal = 12.dp, vertical = 10.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        Text(groupLabel(x), Modifier.weight(1f), color = if (x == g) K.text else K.muted, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                        Text("${org.lists[x]?.size ?: 0}", color = K.muted, fontSize = 12.sp)
+                    Line({ g = x; focusList++ }, Modifier.onFocusChanged { if (it.isFocused) g = x }, on = x == g) { fg, dim ->
+                        Text(groupLabel(x), Modifier.weight(1f), color = if (x == g) fg else dim, fontSize = 15.sp, fontWeight = FontWeight.Medium, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        Text("${org.lists[x]?.size ?: 0}", color = dim, fontSize = 12.sp)
                     }
                 }
             }
-            LazyColumn(Modifier.weight(0.64f).fillMaxHeight(), state = chState, contentPadding = PaddingValues(horizontal = 10.dp), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+            LazyColumn(Modifier.weight(0.64f).fillMaxHeight(), state = chState, contentPadding = ends, verticalArrangement = Arrangement.spacedBy(2.dp)) {
                 itemsIndexed(list, key = { _, c -> c.str("id")!! }) { idx, c ->
                     val id = c.str("id")!!
-                    val i = rememberInteraction()
                     val now = System.currentTimeMillis()
                     val cur = progs(epg, id).firstOrNull { it.s <= now && now < it.e }
-                    Row(
-                        Modifier.fillMaxWidth().then(if (idx == at) Modifier.focusRequester(target) else Modifier)
-                            .focusRing(i, RoundedCornerShape(14.dp), 1.02f).clip(RoundedCornerShape(14.dp))
-                            .background(if (id == chId) Brush.horizontalGradient(listOf(K.accent.copy(alpha = 0.34f), K.accent.copy(alpha = 0.1f))) else Brush.linearGradient(listOf(Color.Transparent, Color.Transparent)))
-                            .clickable(interactionSource = i, indication = null) { onPick(id, g) }.padding(horizontal = 10.dp, vertical = 7.dp),
-                        verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp),
-                    ) {
-                        Text(org.numberOf(id)?.toString() ?: "", Modifier.width(30.dp), color = K.muted, fontSize = 13.sp)
-                        LogoTile(c, 58.dp, lit = false)
+                    Line({ onPick(id, g) }, if (idx == at) Modifier.focusRequester(target) else Modifier, on = id == chId, pad = PaddingValues(10.dp, 8.dp)) { fg, dim ->
+                        Text(org.numberOf(id)?.toString() ?: "", Modifier.width(30.dp), color = dim, fontSize = 13.sp, textAlign = TextAlign.End, maxLines = 1)
+                        ChannelLogo(c, 38.dp)
                         Column(Modifier.weight(1f)) {
-                            Text(c.str("name") ?: "", color = K.text, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                            if (cur != null) {
-                                Text("${hm(cur.s)} ${cur.t}", color = K.muted, fontSize = 12.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                                LinearProgressIndicator({ ((now - cur.s).toFloat() / (cur.e - cur.s)).coerceIn(0f, 1f) }, Modifier.fillMaxWidth().padding(top = 4.dp).height(3.dp), color = K.accent2, trackColor = Color.White.copy(alpha = 0.1f), drawStopIndicator = {})
-                            }
+                            Text(c.str("name") ?: "", color = fg, fontSize = 15.sp, lineHeight = 19.sp, fontWeight = FontWeight.Medium, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                            if (cur != null) Text(cur.t, color = dim, fontSize = 12.sp, lineHeight = 16.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
                         }
-                        if (id == chId) Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp), modifier = Modifier.semantics { contentDescription = "Playing now" }) {
-                            LiveDot(); Text("LIVE", color = Color.White, fontSize = 11.sp, fontWeight = FontWeight.Bold)
-                        }
+                        if (cur != null) Box(Modifier.width(44.dp).height(3.dp).clip(CircleShape).background(dim.copy(alpha = 0.3f))) { Box(Modifier.fillMaxHeight().fillMaxWidth(((now - cur.s).toFloat() / (cur.e - cur.s)).coerceIn(0f, 1f)).background(fg)) }
+                        if (id == chId) Icon(Icons.Rounded.PlayArrow, "Playing now", tint = fg, modifier = Modifier.size(20.dp))
                     }
                 }
                 if (list.isEmpty()) item { Text("No channels here", Modifier.padding(16.dp), color = K.muted) }

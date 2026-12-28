@@ -1,14 +1,13 @@
 import { useEffect, useMemo, useState } from 'react';
-import { Row, Poster, Icon, useAddons, useLibrary, useAsync, Empty } from '../components.jsx';
+import { Row, Poster, Icon, TitleLogo, useAddons, useLibrary, useAsync, Empty } from '../components.jsx';
 import { catalogsOf, requiredExtras, fetchResource } from '../lib/addons.js';
 import { continueWatching, dismissContinue } from '../lib/store.js';
-import { href } from '../lib/router.js';
+import { href, morphFrom } from '../lib/router.js';
 import { setAmbient } from '../lib/ambient.js';
+import { large, fmtLeft } from '../lib/util.js';
 
 const TYPE_LABEL = { movie: 'Movies', series: 'Series', tv: 'Channels', channel: 'Channels' };
 export const typeLabel = (t) => TYPE_LABEL[t] || (t ? t[0].toUpperCase() + t.slice(1) : '');
-// metahub serves the same art in several sizes; the hero fills the screen, so ask for the large one.
-const large = (url) => url?.replace('/background/medium/', '/background/large/');
 
 function CatalogRow({ addon, catalog }) {
   const s = useAsync(() => fetchResource(addon, 'catalog', catalog.type, catalog.id), [addon.transportUrl, catalog.type, catalog.id]);
@@ -26,6 +25,9 @@ function CatalogRow({ addon, catalog }) {
   );
 }
 
+/** "S2 E4" from a video id like tt123:2:4. */
+const epOf = (id) => { const m = /:(\d+):(\d+)$/.exec(id || ''); return m ? `S${m[1]} E${m[2]}` : ''; };
+
 /** The first catalog's top titles with artwork, one at a time: backdrop, logo, a line of facts, Play and More info. */
 function Hero({ addon, catalog }) {
   const s = useAsync(() => fetchResource(addon, 'catalog', catalog.type, catalog.id), [addon.transportUrl, catalog.type, catalog.id]);
@@ -37,7 +39,6 @@ function Hero({ addon, catalog }) {
     const t = setTimeout(() => setI((x) => (x + 1) % items.length), 9000);
     return () => clearTimeout(t);
   }, [i, paused, items.length]);
-  const [logoOk, setLogoOk] = useState({});
   const lit = items.length ? large(items[i % items.length].background) : null;
   // The room light follows the poster under the mouse / focus; the rotating hero only takes it back when nothing is picked.
   useEffect(() => { if (lit && !document.querySelector('.poster:hover, .poster:focus-visible')) setAmbient(lit); }, [lit]);
@@ -50,17 +51,15 @@ function Hero({ addon, catalog }) {
     <section className="hero" onMouseEnter={() => setPaused(true)} onMouseLeave={() => setPaused(false)} onFocus={() => setPaused(true)} onBlur={(e) => !e.currentTarget.contains(e.relatedTarget) && setPaused(false)} aria-roledescription="carousel" aria-label="Featured">
       {items.map((x, k) => <div key={x.id} className={'hero-bg' + (k === cur ? ' on' : '')} style={{ backgroundImage: `url("${large(x.background)}")` }} />)}
       <div className="hero-body" key={m.id}>
-        {m.logo && logoOk[m.id] !== false
-          ? <img className="hero-logo" src={m.logo} alt={m.name} onError={() => setLogoOk((o) => ({ ...o, [m.id]: false }))} />
-          : <h1 className="hero-title">{m.name}</h1>}
+        <TitleLogo src={m.logo} name={m.name} className="hero-logo" tagClass="hero-title" />
         <div className="hero-facts">
           {m.imdbRating && <span className="rating"><Icon name="star" size={14} />{m.imdbRating}</span>}
           {facts.map((f) => <span key={f}>{f}</span>)}
         </div>
         <p className="hero-desc">{m.description}</p>
         <div className="actions">
-          <a className="btn primary big" href={play}><Icon name="play" size={20} />{m.type === 'movie' ? 'Play' : 'Episodes'}</a>
-          <a className="btn glass big" href={href(['detail', m.type, m.id])}><Icon name="info" size={20} />More info</a>
+          <a className="btn primary big" href={play}><Icon name={m.type === 'movie' ? 'play' : 'list'} size={20} />{m.type === 'movie' ? 'Play' : 'Episodes'}</a>
+          <a className="btn big" href={href(['detail', m.type, m.id])} onClick={(e) => morphFrom(e.currentTarget.closest('.hero').querySelector('.hero-bg.on'))}><Icon name="info" size={20} />More info</a>
         </div>
       </div>
       {items.length > 1 && (
@@ -85,11 +84,13 @@ export default function Board() {
       {featured && <Hero addon={featured.addon} catalog={featured.catalog} />}
       <div className="board-rows">
         {cw.length > 0 && (
-          <Row title="Continue watching" seeAll={href(['library'], { sort: 'lastWatched' })}>
+          <Row wide title="Continue watching" seeAll={href(['library'], { sort: 'lastWatched' })}>
             {cw.map((i) => (
               <Poster
                 key={i._id}
-                item={{ ...i, subtitle: i.state.upNext ? 'Up next' : undefined }}
+                wide
+                item={{ ...i, subtitle: epOf(i.state.video_id) }}
+                left={i.state.upNext ? 'Up next' : i.state.duration > i.state.timeOffset ? fmtLeft(i.state.duration - i.state.timeOffset) : ''}
                 to={href(['detail', i.type, i._id, i.type === 'series' ? i.state.video_id : null])}
                 progress={i.state.duration ? i.state.timeOffset / i.state.duration : 0}
                 onDismiss={() => dismissContinue(i._id)}

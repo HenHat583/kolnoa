@@ -32,6 +32,7 @@ export default function Settings() {
   const profile = useStore(() => currentProfile());
   return (
     <div className="page settings">
+      <h1 className="page-title">Settings</h1>
       <section className="profile-section">
         <Avatar p={profile} size={56} />
         <div><h2>{profile.name}</h2><span className="muted small">Player, subtitle, library and channel settings below belong to this profile.</span></div>
@@ -200,7 +201,7 @@ export function AddSourceForm({ onDone }) {
       const host = (() => { try { return new URL(url || server).hostname.replace(/^www\./, ''); } catch { return ''; } })();
       await addSource({ ...f, url, server, epgUrl: withScheme(f.epgUrl), name: f.name.trim() || host || 'My IPTV', ...(f.type === 'file' ? { file: await file.text() } : {}) });
       setF(EMPTY_SRC); setFile(null); onDone?.();
-    }, 'Playlist added — open Live TV.');
+    }, 'Playlist added. Open Live TV.');
   };
   return (
     <form className="source-form" onSubmit={submit}>
@@ -219,7 +220,7 @@ export function AddSourceForm({ onDone }) {
       {field('name', { placeholder: 'Name (optional)' })}
       <details>
         <summary className="muted small">Advanced</summary>
-        {f.type !== 'xtream' && field('epgUrl', { placeholder: 'Guide (XMLTV) URL — only if the playlist has none' })}
+        {f.type !== 'xtream' && field('epgUrl', { placeholder: 'Guide (XMLTV) URL, only if the playlist has none' })}
         {field('userAgent', { placeholder: 'User-Agent (default: VLC)' })}
       </details>
       <div className="actions">

@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
-import { Icon, Spinner, Empty } from '../components.jsx';
+import { Icon, Spinner, Empty, LogoImg } from '../components.jsx';
 import LivePlayer from './LivePlayer.jsx';
 import { useStore, saveTv, req, currentProfile } from '../lib/store.js';
 import { useRoute, go, href } from '../lib/router.js';
@@ -50,7 +50,7 @@ function useEpg(ids, from, to, refreshMs = 60000) {
 const nowOf = (list = [], t = Date.now()) => list.find((p) => p.s <= t && t < p.e);
 const nextOf = (list = [], t = Date.now()) => list.find((p) => p.s > t);
 const hm = (ms) => new Date(ms).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
-const groupLabel = (g) => (g === ALL ? 'All channels' : g === FAV ? '★ Favorites' : g === RECENT ? 'Recently watched' : g);
+const groupLabel = (g) => (g === ALL ? 'All channels' : g === FAV ? 'Favorites' : g === RECENT ? 'Recently watched' : g);
 
 async function playCatchup(ch, p) {
   const r = await req('GET', `/api/iptv/catchup?ch=${encodeURIComponent(ch.id)}&start=${p.s}&end=${p.e}&wall=${encodeURIComponent(p.w)}`);
@@ -61,10 +61,8 @@ async function playCatchup(ch, p) {
 }
 
 const Logo = ({ ch, size = 40 }) => {
-  const [bad, setBad] = useState(false);
-  return ch.logo && !bad
-    ? <img className="ch-logo" referrerPolicy="no-referrer" src={ch.logo} alt="" loading="lazy" style={{ width: size, height: size }} onError={() => setBad(true)} />
-    : <div className="ch-logo fallback" style={{ width: size, height: size }}>{ch.name.slice(0, 2)}</div>;
+  const style = { width: size, height: size };
+  return <LogoImg src={ch.logo} className="ch-logo" loading="lazy" style={style} fallback={<div className="ch-logo fallback" style={style}>{ch.name.slice(0, 2)}</div>} />;
 };
 
 // ---------- page
@@ -132,7 +130,7 @@ function Browse({ org, list, g, tv, edit, setEdit, selId }) {
       <div className="tv-toolbar">
         <h1>Live TV</h1>
         <a className="btn" href={href(['tv', 'guide'], { g })}><Icon name="calendar" size={16} />TV guide</a>
-        <a className="btn" href="#/recordings"><span className="rec-ico">●</span>Recordings</a>
+        <a className="btn" href="#/recordings"><span className="rec-ico"><Icon name="dot" size={14} /></span>Recordings</a>
         <a className="btn" href="#/settings"><Icon name="plus" size={16} />Playlists</a>
         <button className={'btn' + (edit ? ' active' : '')} onClick={() => setEdit(!edit)}><Icon name={edit ? 'check' : 'gear'} size={16} />{edit ? 'Done' : 'Customize'}</button>
         {edit && <span className="muted small">Drag rows or use the arrows. Hidden items are dimmed. Changes apply to this profile.</span>}
@@ -159,13 +157,13 @@ function Browse({ org, list, g, tv, edit, setEdit, selId }) {
         )}
         {org.groups.map((name, i) => (
           <div key={name} className={'group' + (g === name ? ' on' : '') + (hiddenGroups.has(name) ? ' hidden' : '')} {...dnd('group', i, moveGroup)}>
-            {edit && <span className="handle" aria-hidden="true">⋮⋮</span>}
+            {edit && <span className="handle" aria-hidden="true"><Icon name="grip" size={18} /></span>}
             <a href={href(['tv'], { g: name })}><span>{name}</span><small>{org.lists[name].length}</small></a>
             {edit && (
               <span className="row-tools">
                 <button className="icon-btn" disabled={i === 0} onClick={() => moveGroup(i, i - 1)} aria-label={`Move ${name} up`}><Icon name="up" size={16} /></button>
                 <button className="icon-btn" disabled={i === org.groups.length - 1} onClick={() => moveGroup(i, i + 1)} aria-label={`Move ${name} down`}><Icon name="down" size={16} /></button>
-                <button className="icon-btn" onClick={() => toggleGroup(name)} aria-label={hiddenGroups.has(name) ? `Show ${name}` : `Hide ${name}`}>{hiddenGroups.has(name) ? '🙈' : '👁'}</button>
+                <button className="icon-btn" onClick={() => toggleGroup(name)} aria-label={hiddenGroups.has(name) ? `Show ${name}` : `Hide ${name}`}><Icon name={hiddenGroups.has(name) ? 'eyeOff' : 'eye'} size={17} /></button>
               </span>
             )}
           </div>
@@ -183,7 +181,7 @@ function Browse({ org, list, g, tv, edit, setEdit, selId }) {
             const now = nowOf(epg[c.id]);
             return (
               <li key={c.id} className={'ch-row' + (sel?.id === c.id ? ' on' : '') + (hidden.has(c.id) ? ' hidden' : '')} {...(canReorder ? dnd('ch', i, moveCh) : {})}>
-                {edit && canReorder && <span className="handle" aria-hidden="true">⋮⋮</span>}
+                {edit && canReorder && <span className="handle" aria-hidden="true"><Icon name="grip" size={18} /></span>}
                 <button className="ch-main" onClick={() => (edit ? select(c) : sel?.id === c.id ? watch(c) : select(c))} onDoubleClick={() => !edit && watch(c)}>
                   <span className="ch-num">{org.numberOf(c.id) ?? ''}</span>
                   <Logo ch={c} />
@@ -192,26 +190,26 @@ function Browse({ org, list, g, tv, edit, setEdit, selId }) {
                     {now ? <small>{now.t}</small> : <small className="muted">{c.group}</small>}
                     {now && <span className="ch-prog"><i style={{ width: `${((Date.now() - now.s) / (now.e - now.s)) * 100}%` }} /></span>}
                   </span>
-                  {c.archive > 0 && <span className="chip small" title="Catch-up available">⏪</span>}
+                  {c.archive > 0 && <span className="catchup" title="Catch-up available"><Icon name="restart" size={15} /></span>}
                 </button>
-                <button className={'fav' + (favs.has(c.id) ? ' on' : '')} onClick={() => toggleFav(c)} aria-label={favs.has(c.id) ? 'Remove from favorites' : 'Add to favorites'}>★</button>
+                <button className={'fav' + (favs.has(c.id) ? ' on' : '')} onClick={() => toggleFav(c)} aria-label={favs.has(c.id) ? 'Remove from favorites' : 'Add to favorites'}><Icon name="star" size={17} /></button>
                 {edit && (
                   <span className="row-tools">
                     {canReorder && <>
-                      <button className="icon-btn" disabled={i === 0} onClick={() => moveCh(i, 0)} aria-label="Move to top">⤒</button>
+                      <button className="icon-btn" disabled={i === 0} onClick={() => moveCh(i, 0)} aria-label="Move to top"><Icon name="top" size={16} /></button>
                       <button className="icon-btn" disabled={i === 0} onClick={() => moveCh(i, i - 1)} aria-label="Move up"><Icon name="up" size={16} /></button>
                       <button className="icon-btn" disabled={i === shown.length - 1} onClick={() => moveCh(i, i + 1)} aria-label="Move down"><Icon name="down" size={16} /></button>
                     </>}
                     <input key={tv.numbers?.[c.id] || ''} className="num-input" type="number" min="1" placeholder="#" defaultValue={tv.numbers?.[c.id] || ''} onBlur={(e) => setNumber(c, e.target.value)} aria-label={`Channel number for ${c.name}`} />
-                    <button className="icon-btn" onClick={() => setEpgFor(c)} aria-label="Match guide channel" title={c.epgMapped ? 'Guide matched manually' : 'Match guide channel'}>{c.epgMapped ? '🗓✓' : '🗓'}</button>
-                    <button className="icon-btn" onClick={() => toggleHidden(c)} aria-label={hidden.has(c.id) ? 'Show channel' : 'Hide channel'}>{hidden.has(c.id) ? '🙈' : '👁'}</button>
+                    <button className="icon-btn" onClick={() => setEpgFor(c)} aria-label="Match guide channel" title={c.epgMapped ? 'Guide matched manually' : 'Match guide channel'}><Icon name={c.epgMapped ? 'check' : 'calendar'} size={16} /></button>
+                    <button className="icon-btn" onClick={() => toggleHidden(c)} aria-label={hidden.has(c.id) ? 'Show channel' : 'Hide channel'}><Icon name={hidden.has(c.id) ? 'eyeOff' : 'eye'} size={17} /></button>
                   </span>
                 )}
               </li>
             );
           })}
         </ul>
-        {!shown.length && <Empty title={g === FAV ? 'No favorites yet' : 'No channels'}>{g === FAV ? 'Tap ★ next to a channel to add it.' : null}</Empty>}
+        {!shown.length && <Empty title={g === FAV ? 'No favorites yet' : 'No channels'}>{g === FAV ? 'Press the star next to a channel to add it.' : null}</Empty>}
       </section>
 
       <section className="tv-preview">
@@ -227,28 +225,22 @@ function Browse({ org, list, g, tv, edit, setEdit, selId }) {
 // picked playing on a stage with what's on, every channel a logo tile with its programme's progress and name under it.
 function Lineup({ org, list, shown, g, tv, q, setQ, sel, epg, favs, select, watch, toggleFav, setEdit, setNumber }) {
   const groups = [ALL, FAV, RECENT, ...org.groups].filter((x) => x === ALL || x === g || org.lists[x]?.length);
-  const onNow = shown.filter((c) => nowOf(epg[c.id])).length;
   return (
     <div className="lt">
+      <h1 className="page-title">Live TV</h1>
       <header className="lt-head">
-        <h1>Live TV</h1>
-        <a className="lt-guide" href={href(['tv', 'guide'], { g })}>
-          <Icon name="calendar" size={20} />
-          <span><b>TV guide</b><small>{onNow ? `What's on now · ${onNow} channels` : 'Every channel, now and later'}</small></span>
-        </a>
-        <span className="lt-spacer" />
+        <a className="btn primary lt-guide" href={href(['tv', 'guide'], { g })}><Icon name="calendar" size={18} />TV guide</a>
+        <nav className="tv-groups lt-chips" aria-label="Channel groups">
+          {groups.map((x) => (
+            <a key={x} href={href(['tv'], { g: x })} className={'group chip-g' + (g === x ? ' on' : '')} aria-current={g === x ? 'page' : undefined}>
+              <span>{groupLabel(x)}</span><small>{org.lists[x]?.length || 0}</small>
+            </a>
+          ))}
+        </nav>
         <label className="lt-search"><Icon name="search" size={16} /><input value={q} onChange={(e) => setQ(e.target.value)} placeholder={`Search in ${groupLabel(g)}`} aria-label="Search channels" /></label>
-        <a className="btn" href="#/recordings"><span className="rec-ico">●</span>Recordings</a>
-        <a className="btn" href="#/settings"><Icon name="plus" size={16} />Playlists</a>
-        <button className="btn" onClick={() => setEdit(true)}><Icon name="gear" size={16} />Customize</button>
+        <a className="icon-btn" href="#/settings" aria-label="Playlists" title="Playlists"><Icon name="plus" /></a>
+        <button className="icon-btn" onClick={() => setEdit(true)} aria-label="Customize" title="Customize"><Icon name="gear" /></button>
       </header>
-      <nav className="tv-groups lt-chips" aria-label="Channel groups">
-        {groups.map((x) => (
-          <a key={x} href={href(['tv'], { g: x })} className={'group chip-g' + (g === x ? ' on' : '')} aria-current={g === x ? 'page' : undefined}>
-            <span>{groupLabel(x)}</span><small>{org.lists[x]?.length || 0}</small>
-          </a>
-        ))}
-      </nav>
       {sel && (
         <section className="tv-preview lt-stage">
           <Preview ch={sel} number={org.numberOf(sel.id)} custom={tv.numbers?.[sel.id]} onNumber={(n) => setNumber(sel, n)} onWatch={() => watch(sel)} />
@@ -264,28 +256,24 @@ function Lineup({ org, list, shown, g, tv, q, setQ, sel, epg, favs, select, watc
                 <span className="tile-art">
                   <TileLogo ch={c} />
                   <span className="ch-num">{org.numberOf(c.id) ?? ''}</span>
-                  {c.archive > 0 && <span className="tile-badge" title="Catch-up available">⏪</span>}
+                  {c.archive > 0 && <span className="tile-badge" title="Catch-up available"><Icon name="restart" size={15} /></span>}
                   {on && <span className="tile-live">{now ? 'Playing' : 'Live'}</span>}
                 </span>
                 <span className="tile-prog">{now && <i style={{ width: pct(now) }} />}</span>
                 <b>{c.name}</b>
                 <small>{now ? now.t : c.group}</small>
               </button>
-              <button className={'fav' + (favs.has(c.id) ? ' on' : '')} onClick={() => toggleFav(c)} aria-label={favs.has(c.id) ? 'Remove from favorites' : 'Add to favorites'}>★</button>
+              <button className={'fav' + (favs.has(c.id) ? ' on' : '')} onClick={() => toggleFav(c)} aria-label={favs.has(c.id) ? 'Remove from favorites' : 'Add to favorites'}><Icon name="star" size={17} /></button>
             </li>
           );
         })}
       </ul>
-      {!shown.length && <Empty title={g === FAV ? 'No favorites yet' : 'No channels'}>{g === FAV ? 'Tap ★ on a channel to add it.' : null}</Empty>}
+      {!shown.length && <Empty title={g === FAV ? 'No favorites yet' : 'No channels'}>{g === FAV ? 'Press the star on a channel to add it.' : null}</Empty>}
     </div>
   );
 }
 
-const TileLogo = ({ ch }) => {
-  const [bad, setBad] = useState(false);
-  return ch.logo && !bad ? <img className="tile-logo" referrerPolicy="no-referrer" src={ch.logo} alt="" loading="lazy" onError={() => setBad(true)} />
-    : <span className="tile-logo fallback">{ch.name.replace(/\(.*$/, '').trim().slice(0, 3)}</span>;
-};
+const TileLogo = ({ ch }) => <LogoImg src={ch.logo} className="tile-logo" loading="lazy" fallback={<span className="tile-logo fallback">{ch.name.replace(/\(.*$/, '').trim().slice(0, 3)}</span>} />;
 
 function Preview({ ch, number, custom, onNumber, onWatch }) {
   const { guide: epg } = useEpg([ch.id], () => Date.now() - Math.max(1, ch.archive || 0) * 864e5, () => Date.now() + 24 * 3600e3, 120000);
@@ -308,13 +296,13 @@ function Preview({ ch, number, custom, onNumber, onWatch }) {
             <div className="prog-now"><time>{hm(now.s)}–{hm(now.e)}</time> <b>{now.t}</b></div>
             {now.d && <p className="muted small clamp3">{now.d}</p>}
           </>
-        ) : <p className="muted small">No guide data for this channel{ch.epgMapped ? '' : ' — use Customize → 🗓 to match it'}.</p>}
+        ) : <p className="muted small">No guide data for this channel{ch.epgMapped ? '' : ': match it under Customize'}.</p>}
         {next && <div className="prog-next muted small">Next: {hm(next.s)} {next.t}</div>}
         <div className="actions">
           <button className="btn primary" onClick={onWatch}><Icon name="fullscreen" size={16} />Watch full screen</button>
           {recNow
-            ? <button className="btn active" onClick={() => stopRecording(recNow.id)}>■ Stop recording</button>
-            : <button className="btn" onClick={() => record(ch, now)}><span className="rec-ico">●</span>Record{now ? ' this programme' : ' 1 hour'}</button>}
+            ? <button className="btn active" onClick={() => stopRecording(recNow.id)}><Icon name="stop" size={16} />Stop recording</button>
+            : <button className="btn" onClick={() => record(ch, now)}><span className="rec-ico"><Icon name="dot" size={14} /></span>Record{now ? ' this programme' : ' 1 hour'}</button>}
           <label className="num-edit" title="Your own number for this channel: the number keys jump to it. Empty = automatic.">
             Number
             <input key={ch.id + ':' + (custom || '')} className="num-input" type="number" min="1" placeholder={String(number ?? '#')} defaultValue={custom || ''}
@@ -332,10 +320,10 @@ function Preview({ ch, number, custom, onNumber, onWatch }) {
               <li key={p.s} className={(cur ? 'now' : '') + (past ? ' past' : '')}>
                 <time>{new Date(p.s).toLocaleDateString([], { weekday: 'short' })} {hm(p.s)}</time>
                 <span>{p.t}</span>
-                {canCatch && <button className="link-btn" onClick={() => playCatchup(ch, p)}>⏪ Watch</button>}
+                {canCatch && <button className="link-btn" onClick={() => playCatchup(ch, p)}><Icon name="restart" size={14} />Watch</button>}
                 {!past && (r
-                  ? <button className="link-btn rec-on" onClick={() => stopRecording(r.id)} title="Cancel recording">● {r.status === 'recording' ? 'REC' : 'Set'}</button>
-                  : <button className="link-btn rec-ico" onClick={() => record(ch, p)} aria-label={`Record ${p.t}`} title="Record">●</button>)}
+                  ? <button className="link-btn rec-on" onClick={() => stopRecording(r.id)} title="Cancel recording"><Icon name="dot" size={12} />{r.status === 'recording' ? 'REC' : 'Set'}</button>
+                  : <button className="link-btn rec-ico" onClick={() => record(ch, p)} aria-label={`Record ${p.t}`} title="Record"><Icon name="dot" size={14} /></button>)}
               </li>
             );
           })}
@@ -363,7 +351,7 @@ function EpgMatcher({ ch, onClose }) {
         <input autoFocus value={q} onChange={(e) => setQ(e.target.value)} placeholder="Search guide channels" aria-label="Search guide channels" />
         {!list && <Spinner />}
         <ul className="pick-list">
-          {ch.epgMapped && <li><button onClick={() => pick(null)}>✕ Remove manual match</button></li>}
+          {ch.epgMapped && <li><button onClick={() => pick(null)}>Remove manual match</button></li>}
           {shown.map((e) => <li key={e.id}><button onClick={() => pick(e.id)}><b>{e.name}</b> <small className="muted">{e.id} · {e.count} programmes</small></button></li>)}
           {list && !shown.length && <li className="muted">No guide channels match. Clear the search to see all {list.length}.</li>}
         </ul>
@@ -450,7 +438,7 @@ function Watch({ org, list, chId, g, tv }) {
       {banner && !picker && shown && (
         // The info card, in the Live TV page's language: the logo on its lit tile, LIVE, the name, what's on and its progress.
         <div className={'mini-guide osd' + (browse ? ' browsing' : '')} key={shown.id}>
-          <button className="icon-btn osd-step" onClick={() => setBrowse((b) => b - 1)} aria-label="What's on the previous channel">‹</button>
+          <button className="icon-btn osd-step" onClick={() => setBrowse((b) => b - 1)} aria-label="What's on the previous channel"><Icon name="back" /></button>
           <div className="osd-art"><TileLogo ch={shown} /><span className="ch-num">{org.numberOf(shown.id)}</span></div>
           <div className="mg-text">
             <div className="osd-kicker"><span className="osd-live">Live</span><small>{groupLabel(g)}</small>{sNow && <small>{hm(sNow.s)}–{hm(sNow.e)}</small>}</div>
@@ -458,10 +446,10 @@ function Watch({ org, list, chId, g, tv }) {
             {sNow ? <div className="osd-now">{sNow.t}</div> : <div className="muted small">No guide for this channel</div>}
             {sNow && <span className="tile-prog osd-prog"><i style={{ width: pct(sNow) }} /></span>}
             {sNext && <div className="muted small">Next {hm(sNext.s)} · {sNext.t}</div>}
-            <div className="muted small hint">{browse ? 'Enter: watch this channel · Esc: back' : '◀ ▶ what’s on other channels · Enter: channel list · 0: last channel'}</div>
+            <div className="muted small hint">{browse ? 'Enter: watch this channel · Esc: back' : 'Left and right: what’s on other channels · Enter: channel list · 0: last channel'}</div>
           </div>
           {browse !== 0 && <button className="btn primary" onClick={() => zapTo(shown)}>Watch</button>}
-          <button className="icon-btn osd-step" onClick={() => setBrowse((b) => b + 1)} aria-label="What's on the next channel">›</button>
+          <button className="icon-btn osd-step" onClick={() => setBrowse((b) => b + 1)} aria-label="What's on the next channel"><Icon name="forward" /></button>
         </div>
       )}
       {picker && <ChannelPicker org={org} g={list.includes(ch) ? g : ALL} chId={ch.id} keyRef={pickerKey} onClose={() => setPicker(false)} onPick={(c, grp) => { setPicker(false); zapTo(c, grp); }} />}
@@ -549,7 +537,7 @@ function Guide({ org, g }) {
     scroller.current?.scrollTo({ left: Math.max(0, x(t) - 140), behavior: smooth ? 'smooth' : 'auto' });
   };
   useEffect(() => { jump(Date.now(), false); }, []);
-  const ticks = Array.from({ length: Math.ceil((end - start) / 1800e3) }, (_, i) => start + i * 1800e3);
+  const ticks = Array.from({ length: Math.ceil((end - start) / 1800e3) }, (_, i) => start + i * 1800e3).filter((t) => t < nowT - 20 * 60000 || t > nowT + 5 * 60000); // room for the red time
   const any = rows.some((c) => epg[c.id]?.length);
   // Until something is pointed at: what's on now on the first channel that has a guide.
   const shown = sel || (() => { for (const c of rows) { const p = nowOf(epg[c.id], nowT); if (p) return { c, p }; } return rows[0] && { c: rows[0], p: null }; })();
@@ -603,7 +591,7 @@ function Guide({ org, g }) {
                     </button>
                   );
                 })}
-                {!loading && !epg[c.id]?.length && <a className="guide-prog none" href={href(['tv', 'watch'], { g, ch: c.id })} style={{ left: x(nowT) - 140 < 0 ? 0 : x(nowT) - 140, width: 420 }}><b>No guide · watch live</b></a>}
+                {!loading && !epg[c.id]?.length && <a className="guide-prog none" href={href(['tv', 'watch'], { g, ch: c.id })} style={{ left: x(nowT), width: 420 }}><b>No guide · watch live</b></a>}
               </div>
             </div>
           ))}
@@ -632,10 +620,10 @@ function GuideHero({ c, p, g }) {
       </div>
       <div className="actions">
         {(!p || now) && <button className="btn primary" onClick={() => go(['tv', 'watch'], { g, ch: c.id })}><Icon name="play" size={16} />Watch live</button>}
-        {canCatch && <button className="btn primary" onClick={() => playCatchup(c, p)}>⏪ Watch from the start</button>}
+        {canCatch && <button className="btn primary" onClick={() => playCatchup(c, p)}><Icon name="restart" size={17} />Watch from the start</button>}
         {past && !canCatch && <button className="btn" onClick={() => go(['tv', 'watch'], { g, ch: c.id })}>Watch channel live</button>}
-        {p && !past && (r ? <button className="btn active" onClick={() => stopRecording(r.id)}>● {r.status === 'recording' ? 'Recording · stop' : 'Recording set · cancel'}</button>
-          : <button className="btn" onClick={() => record(c, p)}><span className="rec-ico">●</span>Record</button>)}
+        {p && !past && (r ? <button className="btn active" onClick={() => stopRecording(r.id)}><Icon name="dot" size={14} />{r.status === 'recording' ? 'Recording · stop' : 'Recording set · cancel'}</button>
+          : <button className="btn" onClick={() => record(c, p)}><span className="rec-ico"><Icon name="dot" size={14} /></span>Record</button>)}
       </div>
     </section>
   );

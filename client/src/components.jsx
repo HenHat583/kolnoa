@@ -1,9 +1,9 @@
-import { useEffect, useRef, useState } from 'react';
-import { href, useRoute, go } from './lib/router.js';
+import { useEffect, useLayoutEffect, useRef, useState } from 'react';
+import { href, useRoute, go, morphFrom } from './lib/router.js';
 import { useStore, currentProfile } from './lib/store.js';
 import { useNotifications } from './lib/series.js';
-import { episodeLabel } from './lib/util.js';
-import { setAmbient, useAmbient } from './lib/ambient.js';
+import { episodeLabel, backdropOf } from './lib/util.js';
+import { setAmbient, useAmbient, inkOf } from './lib/ambient.js';
 import { openPreview, prefetch } from './Preview.jsx';
 
 const P = {
@@ -49,6 +49,15 @@ const P = {
   ffwd: <path d="M13 6l7 6-7 6zM4 6l7 6-7 6z" fill="currentColor" />,
   list: <path d="M8 6h12M8 12h12M8 18h12M4 6h0M4 12h0M4 18h0" />,
   swap: <path d="M4 8h14l-4-4M20 16H6l4 4" />,
+  dot: <circle cx="12" cy="12" r="6" fill="currentColor" stroke="none" />,
+  stop: <rect x="6" y="6" width="12" height="12" rx="2.5" fill="currentColor" stroke="none" />,
+  restart: <><path d="M4.5 12a7.5 7.5 0 1 0 2.4-5.5" /><path d="M7 2.8v4h4" /></>,
+  eye: <><path d="M2.5 12S6 5.5 12 5.5 21.5 12 21.5 12 18 18.5 12 18.5 2.5 12 2.5 12z" /><circle cx="12" cy="12" r="2.8" /></>,
+  eyeOff: <><path d="M4 4l16 16" /><path d="M9.5 5.8A9.6 9.6 0 0 1 12 5.5c6 0 9.5 6.5 9.5 6.5a17 17 0 0 1-2.7 3.4M6 7.5A16.6 16.6 0 0 0 2.5 12S6 18.5 12 18.5c1.5 0 2.9-.4 4.1-1" /></>,
+  grip: <path d="M9 6h0M15 6h0M9 12h0M15 12h0M9 18h0M15 18h0" strokeWidth="2.6" />,
+  top: <path d="M5 5h14M12 20V9M7 13.5L12 8.5l5 5" />,
+  lock: <><rect x="5" y="11" width="14" height="9" rx="2.2" /><path d="M8 11V8a4 4 0 0 1 8 0v3" /></>,
+  link: <path d="M10 14a4 4 0 0 0 5.7 0l3-3a4 4 0 0 0-5.7-5.7L12 6.3M14 10a4 4 0 0 0-5.7 0l-3 3A4 4 0 0 0 11 18.7l1-1" />,
 };
 
 export const Icon = ({ name, size = 22, ...rest }) => (
@@ -64,42 +73,60 @@ export const Empty = ({ icon = 'film', title, children }) => (
 );
 
 const NAV = [
-  ['', 'home', 'Board'], ['tv', 'tv', 'Live TV'], ['recordings', 'rec', 'Recordings'], ['discover', 'discover', 'Discover'], ['library', 'library', 'Library'],
+  ['', 'home', 'Home'], ['tv', 'tv', 'Live TV'], ['recordings', 'rec', 'Recordings'], ['discover', 'discover', 'Discover'], ['library', 'library', 'Library'],
   ['calendar', 'calendar', 'Calendar'], ['addons', 'addons', 'Addons'], ['settings', 'settings', 'Settings'],
 ];
 
+/**
+ * Bare icons over the picture. Rest on them (or arrive with the remote) and a panel opens over the page, which never moves.
+ * One light sits behind the icon you are on and slides to the next; let go and it returns to the page you're in.
+ */
 export function NavBar() {
   const { parts } = useRoute();
   const cur = parts[0] || '';
   const update = useStore((s) => ['available', 'downloading', 'ready'].includes(s.server.update?.status));
+  const profile = useStore(() => currentProfile());
+  const [at, setAt] = useState(null); // the item under the pointer / remote
+  const [shut, setShut] = useState(false); // closed by a click until the pointer leaves
+  const nav = useRef(), pill = useRef();
+  const active = NAV.findIndex(([path]) => path === cur);
+  const on = at ?? active;
+  useLayoutEffect(() => {
+    const el = nav.current.querySelectorAll('.nav-item')[on];
+    pill.current.style.opacity = el ? 1 : 0;
+    if (el) pill.current.style.translate = `0 ${el.offsetTop}px`;
+  }, [on]);
+  const item = (i) => ({
+    className: 'nav-item' + (i === active ? ' active' : '') + (i === at ? ' at' : ''),
+    onPointerEnter: (e) => e.pointerType !== 'touch' && setAt(i), onFocus: (e) => e.currentTarget.matches(':focus-visible') && setAt(i), onClick: () => setShut(true),
+  });
   return (
-    <nav className="nav">
-      <a className="logo" href="#/" aria-label="Kolnoa home"><span>K</span></a>
-      {NAV.map(([path, icon, label]) => (
-        <a key={label} href={'#/' + path} className={'nav-item' + (cur === path ? ' active' : '')}>
-          <Icon name={icon} /><span>{label}</span>
-          {update && label === 'Settings' && <i className="dot" title="Update available" />}
-        </a>
-      ))}
-      <ProfileButton />
+    <nav ref={nav} className={'nav' + (at != null ? ' lit' : '') + (shut ? ' shut' : '')} aria-label="Main"
+      onPointerLeave={() => { setAt(null); setShut(false); }} onBlur={(e) => !e.currentTarget.contains(e.relatedTarget) && setAt(null)}>
+      <i className="nav-shade" /><i className="nav-panel" />
+      <a className="logo" href="#/" aria-label="Kolnoa home" tabIndex={-1}><b>K</b><span>olnoa</span></a>
+      <div className="nav-list">
+        <i className="nav-pill" ref={pill} />
+        {NAV.map(([path, icon, label], i) => (
+          <a key={label} href={'#/' + path} aria-current={i === active ? 'page' : undefined} {...item(i)}>
+            <Icon name={icon} /><span>{label}</span>
+            {update && label === 'Settings' && <i className="dot" title="Update available" />}
+          </a>
+        ))}
+        {profile && (
+          <a href="#/profiles" title="Switch profile" {...item(NAV.length)} className={item(NAV.length).className + ' profile-btn'}>
+            <span className="avatar mini" style={{ background: profile.color }}>{profile.avatar}</span><span>{profile.name}</span>
+          </a>
+        )}
+      </div>
     </nav>
-  );
-}
-
-function ProfileButton() {
-  const p = useStore(() => currentProfile());
-  if (!p) return null;
-  return (
-    <a className="nav-item profile-btn" href="#/profiles" title="Switch profile">
-      <span className="avatar mini" style={{ background: p.color }}>{p.avatar}</span><span>{p.name}</span>
-    </a>
   );
 }
 
 export function TopBar() {
   const { parts, query } = useRoute();
   const [q, setQ] = useState(parts[0] === 'search' ? query.get('q') || '' : '');
-  useEffect(() => { if (parts[0] === 'search') setQ(query.get('q') || ''); }, [parts[0], query.get('q')]);
+  useEffect(() => { setQ(parts[0] === 'search' ? query.get('q') || '' : ''); }, [parts[0], query.get('q')]);
   return (
     <header className="topbar">
       <form className="search" onSubmit={(e) => { e.preventDefault(); if (q.trim()) go(['search'], { q: q.trim() }); }}>
@@ -142,42 +169,80 @@ function Notifications() {
   );
 }
 
-export function Poster({ item, progress, onDismiss, to }) {
+const shine = (e) => e.currentTarget.classList.add('in');
+
+/** A logo, readable in this dark room: black ink made for a light page is turned to light. `fallback` when there is none. */
+export const LogoImg = ({ fallback = null, ...p }) => (p.src ? <Logo key={p.src} {...p} fallback={fallback} /> : fallback);
+function Logo({ src, fallback, className = '', ...rest }) {
+  const [st, setSt] = useState(0); // 0 readable (CORS), 1 plain, 2 no logo
+  const [cls, setCls] = useState('');
+  if (st === 2) return fallback;
+  return <img alt="" {...rest} key={st} className={className + cls} src={src} crossOrigin={st ? undefined : 'anonymous'} referrerPolicy="no-referrer"
+    onLoad={(e) => setCls(' in ' + (st ? '' : inkOf(e.currentTarget)))} onError={() => setSt(st + 1)} />;
+}
+export const TitleLogo = ({ src, name, className, tag: Tag = 'h1', tagClass }) => <LogoImg src={src} alt={name} className={className} fallback={<Tag className={tagClass}>{name}</Tag>} />;
+
+// The tile leans towards the pointer and catches the light where it is, like a card held in the hand.
+const lean = (e) => {
+  if (e.pointerType === 'touch') return;
+  const el = e.currentTarget, r = el.getBoundingClientRect();
+  const x = (e.clientX - r.left) / r.width, y = (e.clientY - r.top) / r.height;
+  el.style.setProperty('--ry', `${(x - 0.5) * 7}deg`); el.style.setProperty('--rx', `${(0.5 - y) * 6}deg`);
+  el.style.setProperty('--mx', `${x * 100}%`); el.style.setProperty('--my', `${y * 100}%`);
+};
+const settle = (e) => { e.currentTarget.style.setProperty('--ry', '0deg'); e.currentTarget.style.setProperty('--rx', '0deg'); };
+
+/** `wide`: a 16:9 card on the title's backdrop, with its logo, how far in and how much is left (Continue watching). */
+/** An episode's picture; the show's own, dimmed, where there is none. */
+export function Still({ v, meta }) {
+  const [bad, setBad] = useState(false);
+  const own = !bad && v.thumbnail, src = own || backdropOf(meta);
+  return src ? <img key={src} src={src} alt="" loading="lazy" className={own ? '' : 'stand-in'} onLoad={(e) => e.currentTarget.classList.add('in')} onError={() => setBad(true)} /> : <Icon name="film" />;
+}
+
+export function Poster({ item, progress, onDismiss, to, wide, left }) {
   const [broken, setBroken] = useState(false);
-  const shape = item.posterShape || 'poster';
+  const shape = wide ? 'landscape wide' : item.posterShape || 'poster';
   const id = item.id || item._id;
   const link = to || (id.startsWith('iptv:c:') ? href(['tv', 'watch'], { ch: id.slice(7) }) : href(['detail', item.type, id]));
   const addons = useAddons();
   const rest = useRef();
   const card = !to && !id.startsWith('iptv:'); // catalog titles open the preview card; channels and given links go straight there
+  const art = wide ? backdropOf(item) || item.poster : item.poster;
   // Resting on it for 3 s: its details and sources are fetched and the first source warmed up, ready for the card.
-  const enter = () => { setAmbient(item.background || item.poster); clearTimeout(rest.current); if (card) rest.current = setTimeout(() => prefetch(addons, item), 3000); };
+  const enter = () => { setAmbient(backdropOf(item) || item.poster); clearTimeout(rest.current); if (card) rest.current = setTimeout(() => prefetch(addons, item), 3000); };
   const leave = () => clearTimeout(rest.current);
-  const open = (e) => { if (!card || e.defaultPrevented || e.button || e.ctrlKey || e.metaKey || e.shiftKey) return; e.preventDefault(); prefetch(addons, item); openPreview(item, e.currentTarget); };
+  const open = (e) => {
+    if (e.defaultPrevented || e.button || e.ctrlKey || e.metaKey || e.shiftKey) return;
+    if (!card) { if (wide) morphFrom(e.currentTarget.querySelector('.poster-img > img')); return; }
+    e.preventDefault(); prefetch(addons, item); openPreview(item, e.currentTarget);
+  };
   return (
     <a className={`poster ${shape}`} href={link} title={item.name} onMouseEnter={enter} onFocus={enter} onMouseLeave={leave} onBlur={leave} onClick={open}>
-      <div className="poster-img">
-        {item.poster && !broken
-          ? <img src={item.poster} alt="" loading="lazy" onError={() => setBroken(true)} />
+      <div className="poster-img" onPointerMove={lean} onPointerLeave={settle}>
+        {art && !broken
+          ? <img src={art} alt="" loading="lazy" onLoad={shine} onError={() => setBroken(true)} />
           : <div className="poster-fallback"><span>{item.name}</span></div>}
-        {progress > 0 && <div className="progress"><i style={{ width: `${Math.min(100, progress * 100)}%` }} /></div>}
+        {wide && <div className="wide-info">
+          <TitleLogo src={item.logo} name={item.name} className="wide-logo" tag="b" />
+          <div className="wide-line">{progress > 0 && <span className="wide-bar"><i style={{ width: `${Math.min(100, progress * 100)}%` }} /></span>}{left && <span>{left}</span>}</div>
+        </div>}
+        {!wide && progress > 0 && <div className="progress"><i style={{ width: `${Math.min(100, progress * 100)}%` }} /></div>}
         {onDismiss && (
           <button className="dismiss" aria-label="Remove from continue watching" onClick={(e) => { e.preventDefault(); onDismiss(); }}><Icon name="x" size={16} /></button>
         )}
-        <div className="poster-play"><Icon name="play" size={28} /></div>
       </div>
-      <div className="poster-title">{item.name}</div>
-      {item.subtitle && <div className="poster-sub">{item.subtitle}</div>}
+      <div className="poster-title">{item.name}{item.subtitle && <span className="poster-sub">{item.subtitle}</span>}</div>
     </a>
   );
 }
 
-export function Row({ title, kind, seeAll, items, loading, error, children }) {
+export function Row({ title, kind, seeAll, items, loading, error, children, wide }) {
   const ref = useRef();
   const [edges, setEdges] = useState({ start: true, end: false });
   const measure = () => { const el = ref.current; if (el) setEdges({ start: el.scrollLeft < 8, end: el.scrollLeft + el.clientWidth > el.scrollWidth - 8 }); };
   useEffect(measure, [loading, items?.length, children]);
-  const page = (dir) => ref.current?.scrollBy({ left: dir * (ref.current.clientWidth - 120), behavior: 'smooth' });
+  const page = (dir) => ref.current?.scrollBy({ left: dir * (ref.current.clientWidth - 240), behavior: 'smooth' });
   return (
     <section className="row">
       <div className="row-head">
@@ -185,10 +250,10 @@ export function Row({ title, kind, seeAll, items, loading, error, children }) {
         {seeAll && <a href={seeAll} className="see-all">See all <Icon name="forward" size={16} /></a>}
       </div>
       {error ? <p className="muted small">{error}</p> : (
-        <div className="row-track">
+        <div className={'row-track' + (edges.start ? ' at-start' : '')}>
           {!edges.start && <button className="row-arrow prev" tabIndex={-1} aria-label="Scroll back" onClick={() => page(-1)}><Icon name="back" size={26} /></button>}
-          <div className="row-scroll" ref={ref} onScroll={measure}>
-            {loading ? Array.from({ length: 9 }, (_, i) => <div key={i} className="poster skeleton"><div className="poster-img" /><div className="poster-title">&nbsp;</div></div>)
+          <div className={'row-scroll' + (wide ? ' wide' : '')} ref={ref} onScroll={measure}>
+            {loading ? Array.from({ length: 12 }, (_, i) => <div key={i} className="poster skeleton" style={{ '--i': i }}><div className="poster-img" /><div className="poster-title">&nbsp;</div></div>)
               : children || items.map((m) => <Poster key={m.id} item={m} />)}
           </div>
           {!edges.end && !loading && <button className="row-arrow next" tabIndex={-1} aria-label="Scroll forward" onClick={() => page(1)}><Icon name="forward" size={26} /></button>}
@@ -236,24 +301,19 @@ export function useOnScreen(cb) {
   return ref;
 }
 
-// Dust in the projector light: fixed seeds so the layout is stable between renders.
-const MOTES = Array.from({ length: 16 }, (_, i) => ({ x: (i * 41 + 7) % 100, d: -((i * 3.7) % 30), t: 22 + ((i * 7) % 16), s: 2 + (i % 3), dx: ((i % 5) - 2) * 3 }));
-
 /**
- * The room light behind every screen: the current artwork, blurred and dimmed (two layers that crossfade),
- * a slow beam of light in its colour, and a little dust drifting up through it.
+ * The room light behind every screen: the current artwork far out of focus, two layers that crossfade. Pages that are about
+ * the app rather than a title (settings, addons) keep the lights down.
  */
-export function Ambient() {
+export function Ambient({ quiet }) {
   const url = useAmbient();
   const [s, setS] = useState({ urls: [null, null], front: 0 });
   useEffect(() => {
     if (url) setS(({ urls, front }) => { const b = 1 - front; const u = [...urls]; u[b] = url; return { urls: u, front: b }; });
   }, [url]);
   return (
-    <div className="ambient" aria-hidden="true">
+    <div className={'ambient' + (quiet ? ' quiet' : '')} aria-hidden="true">
       {s.urls.map((u, k) => <div key={k} className={'ambient-art' + (k === s.front && u ? ' on' : '')} style={u ? { backgroundImage: `url("${u}")` } : undefined} />)}
-      <div className="ambient-beam" />
-      <div className="motes">{MOTES.map((m, i) => <i key={i} style={{ '--x': m.x + '%', '--d': m.d + 's', '--t': m.t + 's', '--s': m.s + 'px', '--dx': m.dx + 'vw' }} />)}</div>
     </div>
   );
 }

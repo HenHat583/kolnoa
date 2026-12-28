@@ -1,5 +1,5 @@
 // Room light: whatever artwork the user is on (focused poster, featured title, detail page) tints the whole screen.
-// The <Ambient> layer blurs the art itself; --glow carries its dominant colour for focus glows and the light beam.
+// The <Ambient> layer blurs the art itself; --glow carries its dominant colour where the art itself is not shown.
 import { useSyncExternalStore } from 'react';
 
 let art = null;
@@ -53,6 +53,26 @@ function glowOf(url) {
     img.onerror = () => { colors.set(url, null); resolve(null); };
     img.src = url;
   });
+}
+
+/** How a logo survives a dark room: 'ink' when it is all dark lettering (turned light), 'plate' when only part of it is
+ * (it gets a light plate), '' when it is fine. `img` must be CORS-readable. */
+export function inkOf(img) {
+  try {
+    const cv = document.createElement('canvas');
+    cv.width = 48; cv.height = 24;
+    const g = cv.getContext('2d');
+    g.drawImage(img, 0, 0, 48, 24);
+    const d = g.getImageData(0, 0, 48, 24).data;
+    let n = 0, dark = 0, bright = 0;
+    for (let i = 0; i < d.length; i += 4) {
+      const a = d[i + 3] / 255, l = 0.2126 * d[i] + 0.7152 * d[i + 1] + 0.0722 * d[i + 2];
+      n += a;
+      if (l > 100) bright += a; else if (a > 0.5 && l < 60) dark++;
+    }
+    if (!n || n > 48 * 24 * 0.8) return ''; // a picture with a background of its own
+    return bright / n < 0.03 && dark / n > 0.5 ? 'ink' : dark / n > 0.3 ? 'plate' : '';
+  } catch { return ''; }
 }
 
 function lit(r, g, b) {

@@ -57,8 +57,11 @@ test('debrid "failed" 30-second clips are caught by the link, before any player'
   const { errorClip, alive } = await import('./media.js');
   const tio = 'https://torrentio.strem.fun/resolve/realdebrid/KEY/abc/null/0/Show.S02E04.mkv';
   // Torrentio's own clips (addon/crates/addon/src/providers/static_videos.rs), sizes as measured.
-  for (const n of ['downloading_v3', 'download_failed_v3', 'failed_access_v3', 'failed_unavailable_v1', 'limits_exceeded_v2', 'blocked_access_v2'])
-    assert.equal(errorClip(tio, `https://torrentio.strem.fun/videos/${n}.mp4`, 150_000, 'video/mp4'), true, n);
+  for (const n of ['downloading_v3', 'download_failed_v3', 'failed_access_v3', 'failed_unavailable_v1', 'limits_exceeded_v2', 'blocked_access_v2',
+    'failed_infringement_v3', 'failed_opening_v3', 'failed_rar_v3', 'failed_too_big_v2', 'failed_unexpected_v3'])
+    assert.equal(errorClip(tio, `https://torrentio.strem.fun/videos/${n}.mp4?token=example`, 0, 'video/mp4'), true, n);
+  assert.equal(errorClip(tio, 'https://cdn.example/videos/movie.mp4', 2.4e9, 'video/mp4'), false);
+  assert.equal(errorClip(tio, 'https://cdn.example/stream.m3u8', 800, 'application/octet-stream'), false);
   assert.equal(errorClip(tio, 'https://x.download.real-debrid.com/d/ABC/Show.S02E04.1080p.mkv', 2.4e9, 'video/x-matroska'), false);
   assert.equal(errorClip(tio, 'https://x.download.real-debrid.com/d/ABC/Show.S02E04.1080p.mkv', 140_000, 'video/x-matroska'), true); // resolved, but tiny
   assert.equal(errorClip('https://addon.example/static/trailer.mp4', null, 3e6, 'video/mp4'), false); // not debrid: a short video is fine
@@ -72,4 +75,36 @@ test('debrid "failed" 30-second clips are caught by the link, before any player'
     const r = await alive(`http://127.0.0.1:${srv.address().port}/resolve/realdebrid/KEY/abc`, {});
     assert.equal(r.ok, false); assert.equal(r.clip, true);
   } finally { srv.close(); }
+});
+
+test('debrid preflight reads the MP4 duration when a redirect hides both the path and length', async () => {
+  const { alive } = await import('./media.js');
+  const file = path.join(dir, 'unknown.mp4');
+  const makeVideo = (seconds) => {
+    const ff = spawnSync(FF, ['-v', 'error', '-f', 'lavfi', '-i', 'color=s=64x36:r=1:d=' + seconds,
+      '-c:v', 'libx264', '-movflags', '+faststart', '-y', file]);
+    assert.equal(ff.status, 0, ff.stderr.toString());
+    return fs.readFileSync(file);
+  };
+  const bad = makeVideo(30), good = makeVideo(120);
+  const host = http.createServer((req, res) => {
+    if (req.url === '/resolve/opaque') {
+      res.writeHead(302, { Location: '/opaque' }); return res.end();
+    }
+    const partial = req.url === '/resolve/partial';
+    const bytes = partial ? good : bad;
+    // Content-Length on a 206 is only the byte count in this response.
+    res.writeHead(partial ? 206 : 200, { 'Content-Type': 'video/mp4',
+      ...(partial ? { 'Content-Length': bytes.length } : { 'Transfer-Encoding': 'chunked' }) });
+    res.write(bytes.subarray(0, 40));
+    setTimeout(() => res.end(bytes.subarray(40)), 10);
+  });
+  await new Promise((resolve) => host.listen(0, '127.0.0.1', resolve));
+  try {
+    const base = 'http://127.0.0.1:' + host.address().port;
+    assert.equal((await alive(base + '/resolve/partial', {})).ok, true);
+    assert.equal((await alive(base + '/opaque', {})).ok, true, 'a regular 30 s video is playable');
+    assert.equal((await alive(base + '/resolve/opaque', {})).clip, true);
+    assert.equal((await alive(base + '/opaque', {}, 1000, true)).clip, true, 'debrid indicated only by the addon label');
+  } finally { host.close(); }
 });

@@ -1,5 +1,6 @@
 package com.kolnoa.app.ui.screens
 
+import androidx.compose.ui.graphics.graphicsLayer
 import android.content.Intent
 import android.net.Uri
 import androidx.compose.foundation.*
@@ -7,29 +8,30 @@ import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.filled.ArrowBack
-import androidx.compose.material.icons.filled.*
+import androidx.compose.material.icons.automirrored.rounded.ArrowBack
+import androidx.compose.material.icons.rounded.*
 import androidx.compose.material.icons.outlined.RadioButtonUnchecked
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
-import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.navigation.NavHostController
-import coil3.compose.AsyncImage
 import com.kolnoa.app.data.*
 import com.kolnoa.app.ui.*
 
@@ -62,104 +64,122 @@ fun DetailScreen(nav: NavHostController, type: String, id: String, focusVideo: S
     val watched = state?.strs("watched")?.toSet() ?: emptySet()
     // The episode to offer: one being watched / up next, else the first unwatched.
     val current = videos.firstOrNull { it.str("id") == (focusVideo ?: state?.str("video_id")) }
+        ?: videos.firstOrNull { (it.int("season") ?: 0) != 0 && it.str("id") !in watched && released(it) } // the specials come last
         ?: videos.firstOrNull { it.str("id") !in watched && released(it) }
     val playId = if (series) current?.str("id") else movieVideo
     val resume = if (playId != null && state?.str("video_id") == playId) state.num("timeOffset") ?: 0.0 else 0.0
     val playFocus = remember { FocusRequester() }
     LaunchedEffect(m) { if (tv) runCatching { playFocus.requestFocus() } }
     val ctx = LocalContext.current
+    LaunchedEffect(m) { Ambient.art = backdropOf(m) ?: m.str("poster") }
+    val text = if (tv) Modifier.widthIn(max = 500.dp) else Modifier
 
-    Box(Modifier.fillMaxSize().background(K.bg)) {
-        m.str("background")?.let { AsyncImage(it, null, Modifier.fillMaxSize(), contentScale = ContentScale.Crop, alpha = 0.45f) }
-        Box(Modifier.fillMaxSize().background(Brush.horizontalGradient(listOf(K.bg, K.bg.copy(alpha = 0.85f), Color.Transparent))))
-        Box(Modifier.fillMaxSize().background(Brush.verticalGradient(listOf(Color.Transparent, K.bg), startY = 300f)))
-
-        val info: @Composable ColumnScope.() -> Unit = {
-            IconBtn(Icons.AutoMirrored.Filled.ArrowBack, "Back", { nav.popBackStack() })
-            val logo = m.str("logo")
-            var logoOk by remember { mutableStateOf(true) }
-            if (logo != null && logoOk) AsyncImage(logo, m.str("name"), Modifier.height(if (tv) 110.dp else 80.dp).widthIn(max = 420.dp), alignment = Alignment.CenterStart, onError = { logoOk = false })
-            else Text(m.str("name") ?: "", fontSize = if (tv) 40.sp else 30.sp, fontWeight = FontWeight.Bold, color = K.text)
-            Row(horizontalArrangement = Arrangement.spacedBy(14.dp)) {
-                m.str("imdbRating")?.takeIf { it.isNotBlank() }?.let {
-                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                        Icon(Icons.Filled.Star, null, tint = K.star, modifier = Modifier.size(16.dp)); Text(it, color = K.text, fontWeight = FontWeight.SemiBold)
-                    }
-                }
-                listOfNotNull(m.str("releaseInfo"), m.str("runtime")).forEach { Text(it, color = Color(0xFFD4D4DC), fontWeight = FontWeight.Medium) }
+    val info: @Composable ColumnScope.() -> Unit = {
+        TitleLogo(m, if (tv) 88.dp else 80.dp, text.arrive(0), if (tv) 40 else 32)
+        Box(Modifier.arrive(1)) { Facts(m, 4) }
+        m.str("description")?.let { Text(it, text.arrive(2), color = K.soft, fontSize = if (tv) 15.sp else 14.sp, lineHeight = 21.sp, maxLines = if (!tv) 8 else if (series) 2 else 4, overflow = TextOverflow.Ellipsis) }
+        val cast = m.strs("cast").ifEmpty { m.objs("links").filter { it.str("category") == "Cast" }.mapNotNull { it.str("name") } }.map(::unescapeHtml)
+        if (cast.isNotEmpty()) Text("Starring " + cast.take(if (tv) 4 else 6).joinToString(", "), text.arrive(3), color = K.dim, fontSize = 13.sp, maxLines = if (tv) 1 else 2, overflow = TextOverflow.Ellipsis)
+        // TV: one row the remote scrolls through; phone: wraps, so no button is cut off at the edge.
+        FlowRow(Modifier.padding(top = 6.dp).arrive(4).then(if (tv) Modifier.horizontalScroll(rememberScrollState()) else Modifier),
+            horizontalArrangement = Arrangement.spacedBy(10.dp), verticalArrangement = Arrangement.spacedBy(10.dp), maxLines = if (tv) 1 else Int.MAX_VALUE) {
+            if (playId != null) {
+                val label = (if (series) episodeLabel(current) + " · " else "") + if (resume > 5) "Resume ${fmtTime(resume)}" else "Play"
+                KButton(label, { nav.navigate(Routes.player(type, id, playId)) }, Modifier.focusRequester(playFocus), Icons.Rounded.PlayArrow, primary = true)
+                if (resume > 5) KButton("Start over", { nav.navigate(Routes.player(type, id, playId, 0.0)) }, icon = Icons.Rounded.Replay)
             }
-            val genres = m.strs("genres").ifEmpty { m.objs("links").filter { it.str("category") == "Genres" }.mapNotNull { it.str("name") } }
-            if (genres.isNotEmpty()) Text(genres.take(4).joinToString("  ·  "), color = K.muted, fontWeight = FontWeight.Medium)
-            m.str("description")?.let { Text(it, color = K.text, maxLines = if (tv) 4 else 8, overflow = TextOverflow.Ellipsis, modifier = Modifier.widthIn(max = 640.dp)) }
-            val cast = m.strs("cast").ifEmpty { m.objs("links").filter { it.str("category") == "Cast" }.mapNotNull { it.str("name") } }.map(::unescapeHtml)
-            if (cast.isNotEmpty()) Text("Cast: " + cast.take(6).joinToString(", "), color = K.muted, fontSize = 13.sp, maxLines = 2)
-            Spacer(Modifier.height(6.dp))
-            // TV: one row the remote scrolls through; phone: wraps, so no button is cut off at the edge.
-            FlowRow(horizontalArrangement = Arrangement.spacedBy(10.dp), verticalArrangement = Arrangement.spacedBy(10.dp),
-                maxLines = if (tv) 1 else Int.MAX_VALUE, modifier = if (tv) Modifier.horizontalScroll(rememberScrollState()) else Modifier) {
-                if (playId != null) {
-                    val label = (if (series) episodeLabel(current) + " · " else "") + if (resume > 5) "Resume ${fmtTime(resume)}" else "Play"
-                    KButton(label, { nav.navigate(Routes.player(type, id, playId)) }, Modifier.focusRequester(playFocus), Icons.Filled.PlayArrow, primary = true)
-                    if (resume > 5) KButton("Start over", { nav.navigate(Routes.player(type, id, playId, 0.0)) }, icon = Icons.Filled.Replay)
-                }
-                val inLib = item != null && !item.bool("removed")
-                KButton(if (inLib) "In library" else "Library", { if (inLib) Store.removeFromLibrary(id) else Store.addToLibrary(m) }, icon = if (inLib) Icons.Filled.Check else Icons.Filled.Add)
-                if (!series) KButton(if (movieVideo in watched) "Watched" else "Mark watched", { Store.setWatched(m, listOf(movieVideo), movieVideo !in watched) }, icon = Icons.Filled.Done)
-                val trailer = m.objs("trailerStreams").firstOrNull()?.str("ytId") ?: m.objs("trailers").firstOrNull()?.str("source")
-                if (trailer != null) KButton("Trailer", { runCatching { ctx.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse("https://www.youtube.com/watch?v=$trailer"))) } }, icon = Icons.Filled.Movie)
-            }
+            val inLib = item != null && !item.bool("removed")
+            KButton(if (inLib) "In library" else "Library", { if (inLib) Store.removeFromLibrary(id) else Store.addToLibrary(m) }, icon = if (inLib) Icons.Rounded.Check else Icons.Rounded.Add)
+            if (!series) KButton(if (movieVideo in watched) "Watched" else "Mark watched", { Store.setWatched(m, listOf(movieVideo), movieVideo !in watched) }, icon = if (movieVideo in watched) Icons.Rounded.CheckCircle else Icons.Rounded.Done)
+            val trailer = m.objs("trailerStreams").firstOrNull()?.str("ytId") ?: m.objs("trailers").firstOrNull()?.str("source")
+            if (trailer != null) KButton("Trailer", { runCatching { ctx.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse("https://www.youtube.com/watch?v=$trailer"))) } }, icon = Icons.Rounded.Movie)
         }
+    }
 
+    Box(Modifier.fillMaxSize()) {
         if (tv) {
-            Row(Modifier.fillMaxSize().padding(start = 48.dp, top = 32.dp, end = 24.dp)) {
-                Column(Modifier.weight(1f).padding(end = 24.dp), verticalArrangement = Arrangement.spacedBy(12.dp), content = info)
-                if (series) Episodes(nav, m, type, id, videos, current?.int("season"), watched, state, Modifier.width(520.dp).fillMaxHeight())
+            Backdrop(m, Modifier.fillMaxWidth(0.94f).fillMaxHeight(if (series) 0.8f else 1f).align(Alignment.TopEnd))
+            Column(Modifier.fillMaxSize().padding(top = 24.dp)) {
+                Column(Modifier.weight(1f).padding(start = 56.dp), verticalArrangement = Arrangement.spacedBy(10.dp, Alignment.Bottom), content = info)
+                if (series) Episodes(nav, m, type, id, videos, current, watched, state, 56.dp) else Spacer(Modifier.height(56.dp))
             }
         } else {
-            LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(16.dp)) {
-                item { Spacer(Modifier.windowInsetsTopHeight(WindowInsets.statusBars)); Column(verticalArrangement = Arrangement.spacedBy(12.dp), content = info) }
-                if (series) item { Spacer(Modifier.height(16.dp)); Episodes(nav, m, type, id, videos, current?.int("season"), watched, state, Modifier.fillMaxWidth().heightIn(max = 4000.dp)) }
+            LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(bottom = 32.dp)) {
+                item {
+                    Box {
+                        FadeImage(large(backdropOf(m)) ?: m.str("poster"), null, Modifier.fillMaxWidth().height(400.dp).melt(0.4f), Alignment.TopCenter)
+                        Column(Modifier.padding(start = 20.dp, end = 20.dp, top = 230.dp), verticalArrangement = Arrangement.spacedBy(12.dp), content = info)
+                    }
+                }
+                if (series) item { Episodes(nav, m, type, id, videos, current, watched, state, 20.dp) }
             }
+            IconBtn(Icons.AutoMirrored.Rounded.ArrowBack, "Back", { nav.popBackStack() }, Modifier.windowInsetsPadding(WindowInsets.statusBars).padding(8.dp).background(Color(0x730A0B0E), CircleShape))
         }
     }
 }
 
+/** An episode's picture; the show's own, dimmed, where there is none. */
 @Composable
-private fun Episodes(nav: NavHostController, m: J, type: String, id: String, videos: List<J>, start: Int?, watched: Set<String>, state: J?, modifier: Modifier) {
-    val seasons = videos.map { it.int("season") ?: 0 }.distinct().sortedWith(compareBy({ it == 0 }, { it }))
-    var season by remember(m) { mutableStateOf(start ?: seasons.first()) }
+fun Still(v: J, m: J) {
+    var bad by remember(v) { mutableStateOf(false) }
+    val own = v.str("thumbnail").takeIf { !bad }
+    FadeImage(own ?: backdropOf(m), null, Modifier.fillMaxSize().graphicsLayer { alpha = if (own != null) 1f else 0.45f }, onError = { bad = true })
+}
+
+/** The seasons, and the chosen one's episodes: a shelf of stills on a TV, a list on a phone. */
+@Composable
+private fun Episodes(nav: NavHostController, m: J, type: String, id: String, videos: List<J>, current: J?, watched: Set<String>, state: J?, start: Dp) {
+    val tv = LocalTv.current
+    val seasons = remember(m) { videos.map { it.int("season") ?: 0 }.distinct().sortedWith(compareBy({ it == 0 }, { it })) }
+    var season by rememberSaveable { mutableIntStateOf(current?.int("season") ?: seasons.first()) }
     val list = videos.filter { (it.int("season") ?: 0) == season }
-    Column(modifier.clip(RoundedCornerShape(14.dp)).background(K.surface.copy(alpha = 0.92f)).padding(12.dp)) {
-        LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+    Column(Modifier.padding(top = if (tv) 16.dp else 26.dp)) {
+        LazyRow(state = rememberLazyListState((seasons.indexOf(season) - 1).coerceAtLeast(0)), horizontalArrangement = Arrangement.spacedBy(4.dp), contentPadding = PaddingValues(start = start - 2.dp, end = 40.dp)) {
             items(seasons) { s -> Chip(if (s == 0) "Specials" else "Season $s", s == season, { season = s }) }
         }
-        Spacer(Modifier.height(10.dp))
-        val rows: @Composable (J) -> Unit = { v ->
+        val still: @Composable (J, Modifier) -> Unit = { v, mod ->
             val vid = v.str("id")!!
-            val i = rememberInteraction()
-            val isCur = state?.str("video_id") == vid && (state.num("timeOffset") ?: 0.0) > 0
-            Row(
-                Modifier.fillMaxWidth().focusRing(i, RoundedCornerShape(10.dp), 1.02f).clip(RoundedCornerShape(10.dp))
-                    .clickable(interactionSource = i, indication = null) { nav.navigate(Routes.player(type, id, vid)) }.padding(6.dp),
-                horizontalArrangement = Arrangement.spacedBy(12.dp), verticalAlignment = Alignment.CenterVertically,
-            ) {
-                Box(Modifier.width(150.dp).aspectRatio(16f / 9f).clip(RoundedCornerShape(8.dp)).background(K.surface2)) {
-                    v.str("thumbnail")?.let { AsyncImage(it, null, Modifier.fillMaxSize(), contentScale = ContentScale.Crop) }
-                    if (isCur) Box(Modifier.align(Alignment.BottomStart).fillMaxWidth(((state!!.num("timeOffset") ?: 0.0) / (state.num("duration") ?: 1.0)).toFloat().coerceIn(0f, 1f)).height(4.dp).background(K.accent))
-                }
-                Column(Modifier.weight(1f)) {
-                    Text("${v.int("episode") ?: v.int("number") ?: ""}. ${v.str("title") ?: v.str("name") ?: ""}", color = if (released(v)) K.text else K.muted, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                    releasedOf(v)?.let { r -> runCatching { java.time.Instant.parse(r) }.getOrNull() }?.let {
-                        Text(java.time.format.DateTimeFormatter.ofPattern("d MMM yyyy").withZone(java.time.ZoneId.systemDefault()).format(it), color = K.muted, fontSize = 12.sp)
-                    }
-                    v.str("overview")?.let { Text(it, color = K.muted, fontSize = 12.sp, maxLines = 2, overflow = TextOverflow.Ellipsis) }
-                }
-                val seen = vid in watched
-                IconBtn(if (seen) Icons.Filled.CheckCircle else Icons.Outlined.RadioButtonUnchecked, if (seen) "Watched" else "Mark watched",
-                    { Store.setWatched(m, listOf(vid), !seen) }, size = 36.dp, tint = if (seen) K.text else K.muted.copy(alpha = 0.6f))
+            Box(mod.aspectRatio(16f / 9f).clip(RoundedCornerShape(12.dp)).background(K.surface2)) {
+                Still(v, m)
+                if (state?.str("video_id") == vid && (state.num("timeOffset") ?: 0.0) > 0)
+                    Progress(((state.num("timeOffset") ?: 0.0) / (state.num("duration") ?: 1.0)).toFloat(), Modifier.align(Alignment.BottomStart).padding(10.dp).fillMaxWidth())
             }
         }
-        if (LocalTv.current) LazyColumn(verticalArrangement = Arrangement.spacedBy(4.dp)) { items(list, key = { it.str("id")!! }) { rows(it) } }
-        else Column(verticalArrangement = Arrangement.spacedBy(4.dp)) { list.forEach { rows(it) } }
+        val seen: @Composable (J) -> Unit = { v ->
+            val on = v.str("id") in watched
+            IconBtn(if (on) Icons.Rounded.CheckCircle else Icons.Outlined.RadioButtonUnchecked, if (on) "Watched" else "Mark watched", { Store.setWatched(m, listOf(v.str("id")!!), !on) }, size = 34.dp, tint = if (on) K.text else K.dim)
+        }
+        fun title(v: J) = "${v.int("episode") ?: v.int("number") ?: ""}. ${v.str("title") ?: v.str("name") ?: ""}"
+        fun date(v: J) = releasedOf(v)?.let { r -> runCatching { java.time.Instant.parse(r) }.getOrNull() }?.let { java.time.format.DateTimeFormatter.ofPattern("d MMM yyyy").withZone(java.time.ZoneId.systemDefault()).format(it) }
+        key(season) {
+            if (tv) Shelf(start, rememberLazyListState(list.indexOf(current).coerceAtLeast(0))) {
+                items(list, key = { it.str("id")!! }) { v ->
+                    Column(Modifier.width(224.dp)) {
+                        val i = rememberInteraction()
+                        still(v, Modifier.fillMaxWidth().focusRing(i).clickable(interactionSource = i, indication = null, onClickLabel = title(v)) { nav.navigate(Routes.player(type, id, v.str("id")!!)) })
+                        Row(Modifier.padding(top = 5.dp), verticalAlignment = Alignment.CenterVertically) {
+                            Text(title(v), Modifier.weight(1f), color = if (released(v)) K.text else K.dim, fontSize = 14.sp, fontWeight = FontWeight.Medium, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                            seen(v)
+                        }
+                        Text(v.str("overview") ?: date(v) ?: "", color = K.muted, fontSize = 12.sp, lineHeight = 16.sp, minLines = 2, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                    }
+                }
+            } else Column(Modifier.padding(horizontal = start - 6.dp, vertical = 10.dp)) {
+                list.forEach { v ->
+                    val i = rememberInteraction()
+                    Column(Modifier.fillMaxWidth().focusRing(i, lift = 1.02f).clickable(interactionSource = i, indication = null) { nav.navigate(Routes.player(type, id, v.str("id")!!)) }.padding(6.dp, 9.dp)) {
+                        Row(horizontalArrangement = Arrangement.spacedBy(14.dp), verticalAlignment = Alignment.CenterVertically) {
+                            still(v, Modifier.width(136.dp))
+                            Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                                Text(title(v), color = if (released(v)) K.text else K.dim, fontSize = 15.sp, lineHeight = 19.sp, fontWeight = FontWeight.Medium, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                                date(v)?.let { Text(it, color = K.dim, fontSize = 12.sp) }
+                            }
+                            seen(v)
+                        }
+                        v.str("overview")?.let { Text(it, Modifier.padding(top = 8.dp), color = K.muted, fontSize = 13.sp, lineHeight = 18.sp, maxLines = 3, overflow = TextOverflow.Ellipsis) }
+                    }
+                }
+            }
+        }
     }
 }

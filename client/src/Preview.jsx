@@ -1,10 +1,10 @@
 import { useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
-import { Icon, useAddons, useLibrary } from './components.jsx';
+import { Icon, TitleLogo, useAddons, useLibrary } from './components.jsx';
 import { getMeta, fetchAll } from './lib/addons.js';
 import { getState } from './lib/store.js';
-import { href, useRoute, PlayerRoute } from './lib/router.js';
-import { fmtTime, episodeLabel, sortVideos } from './lib/util.js';
-import Player, { sourceOf } from './pages/Player.jsx';
+import { href, useRoute, morphFrom, PlayerRoute } from './lib/router.js';
+import { fmtTime, episodeLabel, sortVideos, large } from './lib/util.js';
+import Player, { isDebrid, sourceOf } from './pages/Player.jsx';
 import { nextEpisode, listOf } from './pages/Detail.jsx';
 
 // ---- which card is open (one at a time). full: grown into the full-screen player, which owns `hash` then.
@@ -14,7 +14,7 @@ const emit = (v) => { cur = v; subs.forEach((f) => f()); };
 export const usePreview = () => useSyncExternalStore((f) => (subs.add(f), () => subs.delete(f)), () => cur);
 export const previewOwns = (hash) => !!cur?.full && cur.hash === hash;
 /** Opens the card for a catalog item, growing out of `el` (the poster that was clicked). */
-export const openPreview = (item, el) => emit({ type: item.type, id: item.id || item._id, item, el, rect: el?.getBoundingClientRect(), at: Date.now() });
+export const openPreview = (item, el) => emit({ type: item.type, id: item.id || item._id, item, el, on: location.hash, at: Date.now() });
 
 const hasEpisodes = (meta) => meta.videos?.length > 0 && !(meta.videos.length === 1 && meta.videos[0].id === meta.id);
 /** What Watch plays: the movie, or the episode in progress / up next (as the details page's Play button). */
@@ -33,10 +33,12 @@ export function prefetch(addons, item) {
     if (meta.background) new Image().src = meta.background;
     const videoId = videoOf(meta, getState().library[id]);
     let done = false;
-    return fetchAll(addons, 'stream', type, videoId, null, ({ res }) => {
+    return fetchAll(addons, 'stream', type, videoId, null, ({ addon, res }) => {
       const s = !done && res?.streams?.find((x) => x.url || x.infoHash);
       if (!s) return;
       done = true;
+      // Wait for ranking before resolving debrid links. The player checks its pick and two backups.
+      if (isDebrid({ ...s, _addonName: addon.manifest.name })) return;
       const src = sourceOf(s);
       if (src.url) fetch('/api/alive?' + new URLSearchParams({ url: src.url, ...(src.headers ? { h: JSON.stringify(src.headers) } : {}) })).catch(() => {});
     });
@@ -47,33 +49,33 @@ export function prefetch(addons, item) {
 export function PreviewHost() {
   const p = usePreview();
   const { hash } = useRoute();
-  // Back from the full-screen player (or any other way out) closes the card.
-  useEffect(() => { if (p?.full && hash !== p.hash) emit(null); }, [hash]);
+  // Back from the full-screen player, or on to another page, closes the card (in the same frame the page changes).
+  useLayoutEffect(() => { if (p && hash !== (p.full ? p.hash : p.on)) emit(null); }, [hash]);
   return p ? <PreviewCard key={p.at} p={p} /> : null;
 }
 
-const EASE = 'cubic-bezier(.2,.9,.25,1)';
-// The transform that puts box `f` where `r` is (centre to centre, uniform scale): like an app folder opening from its icon.
-const from = (r, f) => `translate(${r.left + r.width / 2 - (f.left + f.width / 2)}px, ${r.top + r.height / 2 - (f.top + f.height / 2)}px) scale(${r.width / f.width})`;
+const token = (name) => getComputedStyle(document.documentElement).getPropertyValue(name).trim();
+const still = () => matchMedia('(prefers-reduced-motion: reduce)').matches;
 
-// Watch: the small picture that is playing in the card grows into the whole screen, like stepping through a portal. The
-// card is already the full-screen player (same <video>, still playing); it starts drawn exactly over the card's picture,
-// clipped to it with the card's rounded corners, and opens out to the screen while the room around goes dark.
-const PORTAL_EASE = 'cubic-bezier(.32,.72,0,1)', PORTAL_MS = 520;
+// How to draw box `f` exactly over box `r`: scaled to cover it, clipped to its shape and corners. The card grows out of the
+// poster this way, and the picture in the card grows into the whole screen.
+function over(r, f, radius) {
+  const k = Math.max(r.width / f.width, r.height / f.height);
+  const x = Math.max(0, (f.width - r.width / k) / 2), y = Math.max(0, (f.height - r.height / k) / 2);
+  return {
+    frame: { transform: `translate(${r.left + r.width / 2 - (f.left + f.width / 2)}px, ${r.top + r.height / 2 - (f.top + f.height / 2)}px) scale(${k})`, clipPath: `inset(${y}px ${x}px round ${radius / k}px)` },
+    seen: { left: x + 'px', top: y + 'px', width: f.width - 2 * x + 'px', height: f.height - 2 * y + 'px' }, // (a picture does not stretch between left and right)
+    fill: Math.max((f.width + 320) / (f.width - 2 * x), (f.height + 320) / (f.height - 2 * y)), // from there up to all of f and the 160 px of shadow around it
+  };
+}
+
+// Watch: the card is already the full-screen player (same <video>, still playing). It starts drawn over the card's picture
+// and opens out to the screen while the room around goes dark.
 function portal(el, r) {
   if (!r) return;
-  if (matchMedia('(prefers-reduced-motion: reduce)').matches) {
-    const fade = el.animate([{ opacity: 0 }, { opacity: 1 }], { duration: 200, easing: EASE });
-    return () => fade.cancel();
-  }
-  const f = el.getBoundingClientRect();
-  const k = Math.max(r.width / f.width, r.height / f.height); // covers the card's picture...
-  const ix = Math.max(0, (f.width - r.width / k) / 2), iy = Math.max(0, (f.height - r.height / k) / 2); // ...clipped to it
-  el.animate([
-    { transform: `translate(${r.left + r.width / 2 - (f.left + f.width / 2)}px, ${r.top + r.height / 2 - (f.top + f.height / 2)}px) scale(${k})`, clipPath: `inset(${iy}px ${ix}px round ${18 / k}px)` },
-    { transform: 'none', clipPath: 'inset(0px 0px round 0px)' },
-  ], { duration: PORTAL_MS, easing: PORTAL_EASE });
-  el.parentElement?.animate([{ backgroundColor: 'rgba(5,5,8,.6)' }, { backgroundColor: '#000' }], { duration: PORTAL_MS * 0.8, easing: 'ease-out' });
+  if (still()) { const fade = el.animate([{ opacity: 0 }, { opacity: 1 }], { duration: 200 }); return () => fade.cancel(); }
+  el.animate([over(r, el.getBoundingClientRect(), 20).frame, { transform: 'none', clipPath: 'inset(0px 0px round 0px)' }], { duration: 480, easing: token('--spring-slow') });
+  el.parentElement?.animate([{ backgroundColor: 'rgba(6,7,9,.72)' }, { backgroundColor: '#000' }], { duration: 380, easing: 'ease-out' });
 }
 
 function PreviewCard({ p }) {
@@ -82,26 +84,35 @@ function PreviewCard({ p }) {
   const [meta, setMeta] = useState(null);
   const [err, setErr] = useState(null);
   const [panel, setPanel] = useState(null);
-  const card = useRef(), watchBtn = useRef(), before = useRef(null), closing = useRef(false);
+  const card = useRef(), watchBtn = useRef(), cover = useRef(), before = useRef(null), closing = useRef(false);
   useEffect(() => { getMeta(addons, p.type, p.id).then(setMeta, setErr); }, []);
 
-  // Open: grow out of the poster. Watch: the portal (portal()).
+  // Open: the poster itself lifts off its row and unfolds into the card; close folds it back into its place.
+  const tile = () => { const t = p.el?.isConnected && (p.el.querySelector('.poster-img') || p.el); const b = t && t.getBoundingClientRect(); return b?.width ? b : null; };
   useLayoutEffect(() => {
     const el = card.current;
     if (!el) return;
     if (p.full) return portal(el, before.current);
-    const r = p.rect;
-    if (!r) return;
-    el.animate([{ transform: from(r, el.getBoundingClientRect()), opacity: 0.3, borderRadius: '20px' }, { transform: 'none', opacity: 1 }], { duration: 460, easing: EASE });
+    const r = tile();
+    if (!r || still()) return;
+    const { frame, seen } = over(r, el.getBoundingClientRect(), 12);
+    Object.assign(cover.current.style, seen);
+    el.animate([frame, { transform: 'none', clipPath: 'inset(-160px -160px round 20px)' }], { duration: 460, easing: token('--spring-slow') });
+    cover.current.animate([{ opacity: 1 }, { opacity: 0 }], { duration: 180, fill: 'both', easing: 'ease-out' });
+    p.el.dataset.away = '';
+    return () => { delete p.el.dataset.away; };
   }, [p.full]);
   useEffect(() => { if (!p.full) setTimeout(() => watchBtn.current?.focus({ preventScroll: true }), 60); }, [!!meta, p.full]);
 
   const close = () => {
     if (closing.current || p.full) return;
     closing.current = true;
-    const el = card.current, r = p.rect;
-    const a = r ? el.animate([{ transform: 'none', opacity: 1 }, { transform: from(r, el.getBoundingClientRect()), opacity: 0 }], { duration: 300, easing: 'cubic-bezier(.4,0,.6,1)', fill: 'forwards' })
-      : el.animate([{ opacity: 1 }, { opacity: 0, transform: 'scale(.96)' }], { duration: 200, fill: 'forwards' });
+    const el = card.current, r = !still() && tile();
+    const o = r && over(r, el.getBoundingClientRect(), 12), t = { duration: 300, easing: token('--ease-move'), fill: 'forwards' };
+    const a = r ? el.animate([{ transform: 'none', clipPath: 'inset(-160px -160px round 20px)' }, o.frame], t)
+      : el.animate([{ opacity: 1 }, { opacity: 0, transform: 'scale(.97)' }], { duration: 180, fill: 'forwards' });
+    if (r) { Object.assign(cover.current.style, o.seen); cover.current.animate([{ transform: `scale(${o.fill})` }, { transform: `scale(${1 + (o.fill - 1) * .6})`, offset: .5 }, { transform: 'none' }], t); cover.current.animate([{ opacity: 0 }, { opacity: 1 }], { ...t, duration: 160 }); } // over the whole card, shrinking a little behind it
+    el.parentElement.animate([{ backgroundColor: 'transparent' }], { ...t, duration: 260 });
     a.finished.then(() => emit(null));
     p.el?.focus?.({ preventScroll: true }); // the remote comes back to the poster
   };
@@ -134,17 +145,16 @@ function PreviewCard({ p }) {
     location.hash = target;
   };
   const browse = () => {
-    const el = card.current;
     closing.current = true;
-    el.animate([{ transform: 'none' }, { transform: 'scale(1.04)', opacity: 0 }], { duration: 240, easing: EASE, fill: 'forwards' })
-      .finished.then(() => { location.hash = href(['detail', p.type, p.id]); emit(null); });
+    morphFrom(card.current.querySelector('.pv-media'));
+    location.hash = href(['detail', p.type, p.id]);
   };
 
   return (
     <div className={'modal pv' + (p.full ? ' full' : '')} onMouseDown={(e) => e.target === e.currentTarget && close()}>
       <div ref={card} className="pv-card" role="dialog" aria-modal="true" aria-label={meta?.name || p.item.name}>
         <div className="pv-media">
-          {bg && <img className="pv-bg" src={bg} alt="" />}{/* until the title's first frame: never an empty black box */}
+          {bg && <img className="pv-bg" src={large(bg)} alt="" />}{/* until the title's first frame: never an empty black box */}
           {query && (
             <PlayerRoute.Provider value={{ query, preview: !p.full, panel }}>
               <Player />
@@ -158,15 +168,13 @@ function PreviewCard({ p }) {
         </div>
         {!p.full && (
           <div className="pv-body">
-            {meta?.logo ? <img className="pv-logo" src={meta.logo} alt={meta.name} /> : <h2>{meta?.name || p.item.name}</h2>}
+            <TitleLogo src={(meta || p.item).logo} name={meta?.name || p.item.name} className="pv-logo" tag="h2" />
             {meta ? <>
               <div className="meta-line">
-                {meta.releaseInfo && <span>{meta.releaseInfo}</span>}
-                {meta.runtime && <span>{meta.runtime}</span>}
-                {meta.imdbRating && <span className="rating"><Icon name="star" size={14} /> {meta.imdbRating}</span>}
-                {genres.slice(0, 3).map((g) => <span key={g}>{g}</span>)}
+                {meta.imdbRating && <span className="rating"><Icon name="star" size={14} />{meta.imdbRating}</span>}
+                {[meta.releaseInfo, meta.runtime, genres.slice(0, 3).join(', ')].filter(Boolean).map((x) => <span key={x}>{x}</span>)}
               </div>
-              {ep && <p className="pv-ep"><b>{episodeLabel(ep)}</b> {ep.title || ep.name}{ep.overview || ep.description ? <span> — {ep.overview || ep.description}</span> : null}</p>}
+              {ep && <p className="pv-ep"><b>{episodeLabel(ep)}</b> {ep.title || ep.name}{ep.overview || ep.description ? <span> {ep.overview || ep.description}</span> : null}</p>}
               {meta.description && <p className="pv-desc">{meta.description}</p>}
               {cast.length > 0 && <p className="pv-cast"><span>Starring</span> {cast.slice(0, 4).join(', ')}</p>}
             </> : err ? <p className="error small">{err.message}</p> : <div className="pv-skel"><i /><i /><i /></div>}
@@ -178,6 +186,7 @@ function PreviewCard({ p }) {
             </div>
           </div>
         )}
+        {!p.full && <img ref={cover} className="pv-cover" src={p.item.poster || bg} alt="" />}
       </div>
     </div>
   );

@@ -1,9 +1,10 @@
-import { useEffect, useMemo, useState } from 'react';
-import { Icon, Spinner, Empty, useAddons, useLibrary, useAsync } from '../components.jsx';
+import { useEffect, useMemo, useRef, useState } from 'react';
+import { Icon, Empty, Still, TitleLogo, useAddons, useLibrary, useAsync } from '../components.jsx';
 import { getMeta } from '../lib/addons.js';
 import { addToLibrary, removeFromLibrary, setWatched } from '../lib/store.js';
 import { useRoute, go, href } from '../lib/router.js';
-import { b64, fmtTime, episodeLabel, releasedOf, sortVideos } from '../lib/util.js';
+import { b64, fmtTime, episodeLabel, releasedOf, sortVideos, backdropOf, large } from '../lib/util.js';
+import { setAmbient } from '../lib/ambient.js';
 
 export const trailerOf = (meta) => meta.trailerStreams?.[0]?.ytId || meta.trailers?.find((t) => t.type === 'Trailer')?.source || meta.trailers?.[0]?.source;
 export const linksOf = (meta, cat) => (meta.links || []).filter((l) => l.category === cat).map((l) => l.name);
@@ -29,11 +30,15 @@ export default function Detail() {
   useEffect(() => { if (id?.startsWith('iptv:c:')) location.replace(href(['tv', 'watch'], { ch: id.slice(7) })); }, [id]);
   const s = useAsync(() => getMeta(addons, type, id), [type, id, addons.length]);
   const [trailer, setTrailer] = useState(null);
-  const [logoBroken, setLogoBroken] = useState(false);
   const meta = s.data;
   const item = library[id];
 
-  if (s.loading) return <div className="page"><Spinner /></div>;
+  // The art is on screen from the first moment (it is where the card that was pressed lands), the words follow.
+  const art = meta?.background || backdropOf(item || { id });
+  useEffect(() => { setAmbient(art); }, [art]);
+  const backdrop = art && <div className="detail-bg"><img src={art} alt="" /><img className="fine" key={large(art)} src={large(art)} alt="" onLoad={(e) => e.currentTarget.classList.add('in')} /></div>;
+
+  if (s.loading) return <div className="detail">{backdrop}<div className="detail-body" /></div>;
   if (s.error) return <div className="page"><Empty title="Couldn't load details">{s.error.message}</Empty></div>;
 
   const hasEpisodes = meta.videos?.length > 0 && !(meta.videos.length === 1 && meta.videos[0].id === meta.id);
@@ -50,17 +55,15 @@ export default function Detail() {
   const ytTrailer = trailerOf(meta);
 
   return (
-    <div className="detail">
-      {meta.background && <div className="detail-bg" style={{ backgroundImage: `url("${meta.background}")` }} />}
+    <div className={'detail' + (hasEpisodes ? ' series' : '')}>
+      {backdrop}
+      <div className="detail-body">
       <div className="detail-info">
-        {meta.logo && !logoBroken ? <img className="detail-logo" src={meta.logo} alt={meta.name} onError={() => setLogoBroken(true)} /> : <h1>{meta.name}</h1>}
+        <TitleLogo src={meta.logo} name={meta.name} className="detail-logo" />
         <div className="meta-line">
-          {meta.runtime && <span>{meta.runtime}</span>}
-          {meta.releaseInfo && <span>{meta.releaseInfo}</span>}
-          {meta.imdbRating && <span className="rating"><Icon name="star" size={14} /> {meta.imdbRating}</span>}
-          {meta.status && <span>{meta.status}</span>}
+          {meta.imdbRating && <span className="rating"><Icon name="star" size={14} />{meta.imdbRating}</span>}
+          {[meta.releaseInfo, meta.runtime, meta.status, genres.slice(0, 3).join(', ')].filter(Boolean).map((x) => <span key={x}>{x}</span>)}
         </div>
-        {genres.length > 0 && <div className="chips">{genres.map((g) => <span key={g} className="chip">{g}</span>)}</div>}
         {meta.description && <p className="description">{meta.description}</p>}
         <dl className="credits">
           {cast.length > 0 && <><dt>Cast</dt><dd>{cast.slice(0, 8).join(', ')}</dd></>}
@@ -83,6 +86,7 @@ export default function Detail() {
         </div>
       </div>
       {hasEpisodes && <aside className="detail-side"><Episodes meta={meta} item={item} focus={activeVideo} /></aside>}
+      </div>
       {trailer && (
         <div className="modal" onClick={() => setTrailer(null)}>
           <iframe title="Trailer" src={`https://www.youtube-nocookie.com/embed/${trailer}?autoplay=1`} allow="autoplay; fullscreen" allowFullScreen />
@@ -124,6 +128,13 @@ function Episodes({ meta, item, focus }) {
   const watched = new Set(item?.state.watched || []);
   const now = Date.now();
   const allWatched = list.length > 0 && list.every((v) => watched.has(v.id));
+  // The shelf opens on the episode in progress (or the one asked for).
+  const shelf = useRef();
+  const page = (dir) => shelf.current.scrollBy({ left: dir * (shelf.current.clientWidth - 200), behavior: 'smooth' });
+  useEffect(() => {
+    const el = shelf.current, li = current && el.querySelector('.cur');
+    el.scrollTo({ left: li ? li.offsetLeft - parseFloat(getComputedStyle(el).paddingLeft) : 0, behavior: 'instant' });
+  }, [meta.id, season]);
 
   return (
     <div className="episodes">
@@ -131,17 +142,21 @@ function Episodes({ meta, item, focus }) {
         <select value={season} onChange={(e) => setSeason(+e.target.value)} aria-label="Season">
           {seasons.map((s) => <option key={s} value={s}>{s === 0 ? 'Specials' : `Season ${s}`}</option>)}
         </select>
+        <span className="shelf-arrows">
+          <button className="icon-btn" tabIndex={-1} onClick={() => page(-1)} aria-label="Earlier episodes"><Icon name="back" size={20} /></button>
+          <button className="icon-btn" tabIndex={-1} onClick={() => page(1)} aria-label="Later episodes"><Icon name="forward" size={20} /></button>
+        </span>
         <button className="link-btn" onClick={() => setWatched(meta, list.map((v) => v.id), !allWatched)}>{allWatched ? 'Unmark season' : 'Mark season watched'}</button>
       </div>
-      <ul>
+      <ul ref={shelf}>
         {list.map((v) => {
           const future = releasedOf(v) && new Date(releasedOf(v)) > now;
           const isCur = item?.state.video_id === v.id && item.state.timeOffset > 0;
           return (
-            <li key={v.id} className={'episode' + (future ? ' future' : '') + (watched.has(v.id) ? ' watched' : '')}>
+            <li key={v.id} className={'episode' + (v.id === current?.id ? ' cur' : '') + (future ? ' future' : '') + (watched.has(v.id) ? ' watched' : '')}>
               <a href={playerHref(meta.type, meta.id, v.id)}>
                 <div className="ep-thumb">
-                  {v.thumbnail ? <img src={v.thumbnail} alt="" loading="lazy" /> : <Icon name="film" />}
+                  <Still v={v} meta={meta} />
                   {isCur && <div className="progress"><i style={{ width: `${(item.state.timeOffset / item.state.duration) * 100}%` }} /></div>}
                 </div>
                 <div className="ep-text">
