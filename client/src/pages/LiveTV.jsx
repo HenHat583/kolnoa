@@ -24,17 +24,27 @@ function useChannels() {
 }
 
 function useEpg(ids, from, to, refreshMs = 60000) {
-  const [data, setData] = useState({});
+  const [result, setResult] = useState({ guide: {}, loading: true });
   const k = ids.join(',');
   useEffect(() => {
-    if (!ids.length) return setData({});
-    let live = true;
-    const load = () => req('POST', '/api/iptv/epg', { ids, from: from(), to: to() }).then((d) => live && setData(d), () => {});
+    if (!ids.length) return setResult({ guide: {}, loading: false });
+    let live = true, timer;
+    const load = async () => {
+      let next = refreshMs;
+      try {
+        const r = await req('POST', '/api/iptv/epg', { ids, from: from(), to: to(), withStatus: true });
+        if (!live) return;
+        setResult(r);
+        if (r.loading) next = 1500;
+      } catch {
+        if (live) setResult((r) => ({ ...r, loading: false }));
+      }
+      if (live) timer = setTimeout(load, next);
+    };
     load();
-    const iv = setInterval(load, refreshMs);
-    return () => { live = false; clearInterval(iv); };
+    return () => { live = false; clearTimeout(timer); };
   }, [k]);
-  return data;
+  return result;
 }
 
 const nowOf = (list = [], t = Date.now()) => list.find((p) => p.s <= t && t < p.e);
@@ -53,7 +63,7 @@ async function playCatchup(ch, p) {
 const Logo = ({ ch, size = 40 }) => {
   const [bad, setBad] = useState(false);
   return ch.logo && !bad
-    ? <img className="ch-logo" src={ch.logo} alt="" loading="lazy" style={{ width: size, height: size }} onError={() => setBad(true)} />
+    ? <img className="ch-logo" referrerPolicy="no-referrer" src={ch.logo} alt="" loading="lazy" style={{ width: size, height: size }} onError={() => setBad(true)} />
     : <div className="ch-logo fallback" style={{ width: size, height: size }}>{ch.name.slice(0, 2)}</div>;
 };
 
@@ -80,7 +90,7 @@ export default function LiveTV() {
   }
   if (!channels) return <div className="page"><Spinner label="Loading channels…" /></div>;
   if (parts[1] === 'watch') return <Watch org={org} list={list.length ? list : org.lists[ALL]} chId={query.get('ch')} g={g} tv={tv} />;
-  if (parts[1] === 'guide') return <Guide org={org} g={g} />;
+  if (parts[1] === 'guide') return <Guide key={g} org={org} g={g} />;
   return <Browse org={org} list={list} g={g} tv={tv} edit={edit} setEdit={setEdit} selId={query.get('ch')} />;
 }
 
@@ -90,7 +100,7 @@ function Browse({ org, list, g, tv, edit, setEdit, selId }) {
   const [epgFor, setEpgFor] = useState(null);
   const shown = q ? list.filter((c) => c.name.toLowerCase().includes(q.toLowerCase())) : list;
   const sel = list.find((c) => c.id === selId) || org.lists[ALL].find((c) => c.id === selId) || shown[0];
-  const epg = useEpg(shown.slice(0, 3000).map((c) => c.id), () => Date.now() - 60000, () => Date.now() + 4 * 3600e3);
+  const { guide: epg } = useEpg(shown.slice(0, 3000).map((c) => c.id), () => Date.now() - 60000, () => Date.now() + 4 * 3600e3);
   const favs = new Set(tv.favorites);
   const hidden = new Set(tv.hidden), hiddenGroups = new Set(tv.hiddenGroups);
   const select = (c) => go(['tv'], { g, ch: c.id });
@@ -116,6 +126,7 @@ function Browse({ org, list, g, tv, edit, setEdit, selId }) {
     onDrop: (e) => { e.preventDefault(); if (drag.current?.kind === kind) onMove(drag.current.i, i); drag.current = null; },
   };
 
+  if (!edit) return <Lineup {...{ org, list, shown, g, tv, q, setQ, sel, epg, favs, select, watch, toggleFav, setEdit, setNumber }} />;
   return (
     <div className={'tv' + (edit ? ' editing' : '')}>
       <div className="tv-toolbar">
@@ -212,8 +223,72 @@ function Browse({ org, list, g, tv, edit, setEdit, selId }) {
   );
 }
 
+// ---------- the channel wall (inspired by BobTV's Live TV page): groups as chips, the guide one press away, the channel
+// picked playing on a stage with what's on, every channel a logo tile with its programme's progress and name under it.
+function Lineup({ org, list, shown, g, tv, q, setQ, sel, epg, favs, select, watch, toggleFav, setEdit, setNumber }) {
+  const groups = [ALL, FAV, RECENT, ...org.groups].filter((x) => x === ALL || x === g || org.lists[x]?.length);
+  const onNow = shown.filter((c) => nowOf(epg[c.id])).length;
+  return (
+    <div className="lt">
+      <header className="lt-head">
+        <h1>Live TV</h1>
+        <a className="lt-guide" href={href(['tv', 'guide'], { g })}>
+          <Icon name="calendar" size={20} />
+          <span><b>TV guide</b><small>{onNow ? `What's on now · ${onNow} channels` : 'Every channel, now and later'}</small></span>
+        </a>
+        <span className="lt-spacer" />
+        <label className="lt-search"><Icon name="search" size={16} /><input value={q} onChange={(e) => setQ(e.target.value)} placeholder={`Search in ${groupLabel(g)}`} aria-label="Search channels" /></label>
+        <a className="btn" href="#/recordings"><span className="rec-ico">●</span>Recordings</a>
+        <a className="btn" href="#/settings"><Icon name="plus" size={16} />Playlists</a>
+        <button className="btn" onClick={() => setEdit(true)}><Icon name="gear" size={16} />Customize</button>
+      </header>
+      <nav className="tv-groups lt-chips" aria-label="Channel groups">
+        {groups.map((x) => (
+          <a key={x} href={href(['tv'], { g: x })} className={'group chip-g' + (g === x ? ' on' : '')} aria-current={g === x ? 'page' : undefined}>
+            <span>{groupLabel(x)}</span><small>{org.lists[x]?.length || 0}</small>
+          </a>
+        ))}
+      </nav>
+      {sel && (
+        <section className="tv-preview lt-stage">
+          <Preview ch={sel} number={org.numberOf(sel.id)} custom={tv.numbers?.[sel.id]} onNumber={(n) => setNumber(sel, n)} onWatch={() => watch(sel)} />
+        </section>
+      )}
+      <ul className="lt-grid">
+        {shown.map((c) => {
+          const now = nowOf(epg[c.id]);
+          const on = sel?.id === c.id;
+          return (
+            <li key={c.id} className={'ch-row ch-tile' + (on ? ' on' : '')}>
+              <button className="ch-main" onClick={() => (on ? watch(c) : select(c))} onDoubleClick={() => watch(c)} aria-label={`${c.name}${now ? ', now: ' + now.t : ''}`}>
+                <span className="tile-art">
+                  <TileLogo ch={c} />
+                  <span className="ch-num">{org.numberOf(c.id) ?? ''}</span>
+                  {c.archive > 0 && <span className="tile-badge" title="Catch-up available">⏪</span>}
+                  {on && <span className="tile-live">{now ? 'Playing' : 'Live'}</span>}
+                </span>
+                <span className="tile-prog">{now && <i style={{ width: pct(now) }} />}</span>
+                <b>{c.name}</b>
+                <small>{now ? now.t : c.group}</small>
+              </button>
+              <button className={'fav' + (favs.has(c.id) ? ' on' : '')} onClick={() => toggleFav(c)} aria-label={favs.has(c.id) ? 'Remove from favorites' : 'Add to favorites'}>★</button>
+            </li>
+          );
+        })}
+      </ul>
+      {!shown.length && <Empty title={g === FAV ? 'No favorites yet' : 'No channels'}>{g === FAV ? 'Tap ★ on a channel to add it.' : null}</Empty>}
+    </div>
+  );
+}
+
+const TileLogo = ({ ch }) => {
+  const [bad, setBad] = useState(false);
+  return ch.logo && !bad ? <img className="tile-logo" referrerPolicy="no-referrer" src={ch.logo} alt="" loading="lazy" onError={() => setBad(true)} />
+    : <span className="tile-logo fallback">{ch.name.replace(/\(.*$/, '').trim().slice(0, 3)}</span>;
+};
+
 function Preview({ ch, number, custom, onNumber, onWatch }) {
-  const epg = useEpg([ch.id], () => Date.now() - Math.max(1, ch.archive || 0) * 864e5, () => Date.now() + 24 * 3600e3, 120000);
+  const { guide: epg } = useEpg([ch.id], () => Date.now() - Math.max(1, ch.archive || 0) * 864e5, () => Date.now() + 24 * 3600e3, 120000);
   const list = epg[ch.id] || [];
   const now = nowOf(list), next = nextOf(list);
   const recs = useRecordings();
@@ -305,7 +380,7 @@ const pct = (p) => `${((Date.now() - p.s) / (p.e - p.s)) * 100}%`;
 function Watch({ org, list, chId, g, tv }) {
   const idx = Math.max(0, list.findIndex((c) => c.id === chId));
   const ch = list[idx] || org.lists[ALL].find((c) => c.id === chId);
-  const epg = useEpg(ch ? [ch.id] : [], () => Date.now() - 24 * 3600e3, () => Date.now() + 6 * 3600e3);
+  const { guide: epg } = useEpg(ch ? [ch.id] : [], () => Date.now() - 24 * 3600e3, () => Date.now() + 6 * 3600e3);
   const [digits, setDigits] = useState('');
   const [banner, setBanner] = useState(true);
   const [browse, setBrowse] = useState(0); // mini-guide: how many channels away from the one playing
@@ -313,7 +388,7 @@ function Watch({ org, list, chId, g, tv }) {
   const pickerKey = useRef();
   const n = list.length;
   const shown = browse && n ? list[(((idx + browse) % n) + n) % n] : ch;
-  const shownEpg = useEpg(browse && shown ? [shown.id] : [], () => Date.now() - 60000, () => Date.now() + 6 * 3600e3);
+  const { guide: shownEpg } = useEpg(browse && shown ? [shown.id] : [], () => Date.now() - 60000, () => Date.now() + 6 * 3600e3);
   const zapTo = (c, grp = g) => c && location.replace(href(['tv', 'watch'], { g: grp, ch: c.id }));
   const zap = (d) => n && zapTo(list[(idx + d + n) % n]);
   // Last channel: the one before this.
@@ -400,7 +475,7 @@ function ChannelPicker({ org, g, chId, keyRef, onPick, onClose }) {
   const [col, setCol] = useState('ch');
   const list = org.lists[grp] || [];
   const gi = Math.max(0, groups.indexOf(grp));
-  const epg = useEpg(list.slice(0, 1000).map((c) => c.id), () => Date.now() - 60000, () => Date.now() + 3 * 3600e3);
+  const { guide: epg } = useEpg(list.slice(0, 1000).map((c) => c.id), () => Date.now() - 60000, () => Date.now() + 3 * 3600e3);
   const pickGroup = (x) => { setGrp(x); setSel(at(x)); };
   const gRef = useRef(), lRef = useRef();
   useEffect(() => { lRef.current?.querySelector('.on')?.scrollIntoView({ block: 'center' }); }, [grp]);
@@ -447,74 +522,118 @@ function ChannelPicker({ org, g, chId, keyRef, onPick, onClose }) {
   );
 }
 
-// ---------- EPG grid
+// ---------- EPG grid (BobTV-inspired): the programme under the pointer / remote large at the top with what it can do, jumps
+// to now / tonight / tomorrow evening, groups as chips, one red line through all channels at the time it is now, and what
+// it crosses lit. Now = watch, past = catch-up, later = record.
 const PPM = 5; // pixels per minute
 const MAX_ROWS = 300;
+const CH_W = 220;
+const at9 = (days) => { const d = new Date(); d.setDate(d.getDate() + days); d.setHours(21, 0, 0, 0); return d.getTime(); };
 function Guide({ org, g }) {
-  const start = useMemo(() => { const d = new Date(); d.setMinutes(d.getMinutes() < 30 ? 0 : 30, 0, 0); return d.getTime() - 3600e3; }, []);
-  const end = start + 12 * 3600e3;
-  const groups = [ALL, FAV, RECENT, ...org.groups];
+  const start = useMemo(() => { const d = new Date(); d.setMinutes(d.getMinutes() < 30 ? 0 : 30, 0, 0); return d.getTime() - 2 * 3600e3; }, []);
+  const end = useMemo(() => { const d = new Date(at9(1)); d.setHours(24, 0, 0, 0); return d.getTime(); }, []); // to the end of tomorrow
+  const groups = [ALL, FAV, RECENT, ...org.groups].filter((x) => x === ALL || x === g || org.lists[x]?.length);
   const rows = (org.lists[g] || []).slice(0, MAX_ROWS);
-  const epg = useEpg(rows.map((c) => c.id), () => start, () => end, 5 * 60000);
-  const [info, setInfo] = useState(null);
+  const { guide: epg, loading } = useEpg(rows.map((c) => c.id), () => start, () => end, 5 * 60000);
+  const [sel, setSel] = useState(null); // { c, p } shown large at the top
+  const [nowT, setNowT] = useState(Date.now());
+  useEffect(() => { const iv = setInterval(() => setNowT(Date.now()), 30000); return () => clearInterval(iv); }, []);
   const scroller = useRef();
-  useEffect(() => { scroller.current && (scroller.current.scrollLeft = ((Date.now() - start) / 60000) * PPM - 120); }, []);
   const x = (t) => ((Math.max(start, Math.min(end, t)) - start) / 60000) * PPM;
-  const ticks = Array.from({ length: 24 }, (_, i) => start + i * 1800e3);
-  const open = (c, p) => {
-    if (p.s <= Date.now() && Date.now() < p.e) return go(['tv', 'watch'], { g, ch: c.id });
-    setInfo({ c, p });
+  const jump = (t, smooth = true) => {
+    const c = rows.find((row) => nowOf(epg[row.id], t));
+    setSel(smooth && c ? { c, p: nowOf(epg[c.id], t) } : null);
+    scroller.current?.scrollTo({ left: Math.max(0, x(t) - 140), behavior: smooth ? 'smooth' : 'auto' });
   };
+  useEffect(() => { jump(Date.now(), false); }, []);
+  const ticks = Array.from({ length: Math.ceil((end - start) / 1800e3) }, (_, i) => start + i * 1800e3);
+  const any = rows.some((c) => epg[c.id]?.length);
+  // Until something is pointed at: what's on now on the first channel that has a guide.
+  const shown = sel || (() => { for (const c of rows) { const p = nowOf(epg[c.id], nowT); if (p) return { c, p }; } return rows[0] && { c: rows[0], p: null }; })();
+  // Crossing other rows on the way to Record or Watch from the start must not change the chosen programme.
+  const open = (c, p) => (p.s <= Date.now() && Date.now() < p.e ? go(['tv', 'watch'], { g, ch: c.id }) : setSel({ c, p, pinned: true }));
+  const day = (t) => new Date(t).toLocaleDateString([], { weekday: 'long', day: 'numeric', month: 'short' });
 
   return (
     <div className="guide">
-      <div className="tv-toolbar">
+      <div className="tv-toolbar guide-bar">
         <a className="icon-btn" href={href(['tv'], { g })} aria-label="Back to Live TV"><Icon name="back" /></a>
         <h1>TV guide</h1>
-        <select value={g} onChange={(e) => go(['tv', 'guide'], { g: e.target.value })} aria-label="Group">
-          {groups.map((x) => <option key={x} value={x}>{groupLabel(x)} ({org.lists[x].length})</option>)}
-        </select>
-        {(org.lists[g] || []).length > MAX_ROWS && <span className="muted small">Showing the first {MAX_ROWS} channels — pick a group to narrow it.</span>}
+        <div className="guide-jumps" role="group" aria-label="Jump to">
+          <button className="chip-g on-now" onClick={() => jump(Date.now())}>Now</button>
+          <button className="chip-g" onClick={() => jump(at9(0))}>Tonight 21:00</button>
+          <button className="chip-g" onClick={() => jump(at9(1))}>Tomorrow 21:00</button>
+        </div>
+        {(org.lists[g] || []).length > MAX_ROWS && <span className="muted small">First {MAX_ROWS} channels: pick a group to narrow it.</span>}
       </div>
+      <nav className="lt-chips guide-groups" aria-label="Channel groups">
+        {groups.map((v) => <a key={v} href={href(['tv', 'guide'], { g: v })} className={'group chip-g' + (g === v ? ' on' : '')}><span>{groupLabel(v)}</span><small>{org.lists[v]?.length || 0}</small></a>)}
+      </nav>
+      {shown && <GuideHero {...shown} g={g} />}
+      {!any && (
+        <div className="guide-empty">
+          {loading ? <><Spinner /> <span>Reading the TV guide…</span></>
+            : <span>No guide for these channels yet. Kolnoa reads it from your playlist, or from a public guide for its country; you can also paste a guide (XMLTV) link in <a href="#/settings">Settings → Playlists</a>.</span>}
+        </div>
+      )}
       <div className="guide-scroll" ref={scroller}>
-        <div className="guide-grid" style={{ width: 200 + x(end) }}>
+        <div className="guide-grid" style={{ width: CH_W + x(end) }}>
           <div className="guide-head">
-            <div className="guide-corner" />
+            <div className="guide-corner">{day(nowT)}</div>
             <div className="guide-times" style={{ width: x(end) }}>
-              {ticks.map((t) => <span key={t} style={{ left: x(t) }}>{hm(t)}</span>)}
+              {ticks.map((t) => <span key={t} className={new Date(t).getHours() === 0 && new Date(t).getMinutes() === 0 ? 'day' : ''} style={{ left: x(t) }}>{new Date(t).getHours() === 0 && new Date(t).getMinutes() === 0 ? day(t) : hm(t)}</span>)}
+              {nowT > start && nowT < end && <span className="guide-now-tag" style={{ left: x(nowT) }}>{hm(nowT)}</span>}
             </div>
           </div>
           {rows.map((c) => (
             <div key={c.id} className="guide-row">
-              <a className="guide-ch" href={href(['tv', 'watch'], { g, ch: c.id })}><span className="ch-num">{org.numberOf(c.id)}</span><Logo ch={c} size={28} /><span>{c.name}</span></a>
+              <a className="guide-ch" href={href(['tv', 'watch'], { g, ch: c.id })}><span className="ch-num">{org.numberOf(c.id)}</span><Logo ch={c} size={34} /><span>{c.name}</span></a>
               <div className="guide-track" style={{ width: x(end) }}>
-                {(epg[c.id] || []).map((p) => (
-                  <button key={p.s} className={'guide-prog' + (p.s <= Date.now() && Date.now() < p.e ? ' now' : '') + (p.e <= Date.now() ? ' past' : '')}
-                    style={{ left: x(p.s), width: Math.max(2, x(p.e) - x(p.s) - 2) }} onClick={() => open(c, p)} title={`${hm(p.s)}–${hm(p.e)} ${p.t}`}>
-                    <b>{p.t}</b><small>{hm(p.s)}</small>
-                  </button>
-                ))}
+                {(epg[c.id] || []).map((p) => {
+                  const now = p.s <= nowT && nowT < p.e;
+                  return (
+                    <button key={p.s} className={'guide-prog' + (now ? ' now' : '') + (p.e <= nowT ? ' past' : '') + (shown?.p === p ? ' sel' : '')}
+                      style={{ left: x(p.s), width: Math.max(2, x(p.e) - x(p.s) - 3) }}
+                      onClick={() => open(c, p)} onMouseEnter={() => { if (!sel?.pinned) setSel({ c, p }); }} onFocus={() => setSel({ c, p })} title={`${hm(p.s)}–${hm(p.e)} ${p.t}`}>
+                      <b>{p.t}</b><small>{hm(p.s)}–{hm(p.e)}</small>
+                      {now && <i className="guide-prog-bar" style={{ width: pct(p) }} />}
+                    </button>
+                  );
+                })}
+                {!loading && !epg[c.id]?.length && <a className="guide-prog none" href={href(['tv', 'watch'], { g, ch: c.id })} style={{ left: x(nowT) - 140 < 0 ? 0 : x(nowT) - 140, width: 420 }}><b>No guide · watch live</b></a>}
               </div>
             </div>
           ))}
-          <div className="guide-now" style={{ left: 200 + x(Date.now()) }} />
+          <div className="guide-now" style={{ left: CH_W + x(nowT) }} />
         </div>
       </div>
-      {info && (
-        <div className="modal" onClick={() => setInfo(null)}>
-          <div className="dialog" onClick={(e) => e.stopPropagation()}>
-            <small className="muted">{info.c.name} · {new Date(info.p.s).toLocaleDateString([], { weekday: 'long' })} {hm(info.p.s)}–{hm(info.p.e)}</small>
-            <h3>{info.p.t}</h3>
-            {info.p.d && <p>{info.p.d}</p>}
-            <div className="actions">
-              {info.p.e <= Date.now() && info.c.archive > 0 && <button className="btn primary" onClick={() => playCatchup(info.c, info.p)}>⏪ Watch from start</button>}
-              {info.p.e > Date.now() && <button className="btn" onClick={() => record(info.c, info.p).then(() => setInfo(null))}><span className="rec-ico">●</span>Record</button>}
-              <button className="btn" onClick={() => go(['tv', 'watch'], { g, ch: info.c.id })}>Watch channel live</button>
-              <button className="btn" onClick={() => setInfo(null)}>Close</button>
-            </div>
-          </div>
-        </div>
-      )}
     </div>
+  );
+}
+
+/** The programme pointed at, large: channel, when, what, and what it can do (watch / from the start / record). */
+function GuideHero({ c, p, g }) {
+  const recs = useRecordings();
+  const t = Date.now();
+  const now = p && p.s <= t && t < p.e, past = p && p.e <= t;
+  const canCatch = past && c.archive > 0 && t - p.s < c.archive * 864e5;
+  const r = p && !past && recFor(recs, c.id, p);
+  return (
+    <section className="guide-hero" key={c.id + ':' + (p?.s || 0)}>
+      <Logo ch={c} size={72} />
+      <div className="gh-text">
+        <small className="muted">{c.name}{p && ` · ${new Date(p.s).toLocaleDateString([], { weekday: 'long' })} ${hm(p.s)}–${hm(p.e)}`}{now && <span className="live-badge">ON NOW</span>}</small>
+        <h2>{p?.t || 'Live'}</h2>
+        {p?.d && <p className="clamp3">{p.d}</p>}
+        {now && <span className="ch-prog wide gh-prog"><i style={{ width: pct(p) }} /></span>}
+      </div>
+      <div className="actions">
+        {(!p || now) && <button className="btn primary" onClick={() => go(['tv', 'watch'], { g, ch: c.id })}><Icon name="play" size={16} />Watch live</button>}
+        {canCatch && <button className="btn primary" onClick={() => playCatchup(c, p)}>⏪ Watch from the start</button>}
+        {past && !canCatch && <button className="btn" onClick={() => go(['tv', 'watch'], { g, ch: c.id })}>Watch channel live</button>}
+        {p && !past && (r ? <button className="btn active" onClick={() => stopRecording(r.id)}>● {r.status === 'recording' ? 'Recording · stop' : 'Recording set · cancel'}</button>
+          : <button className="btn" onClick={() => record(c, p)}><span className="rec-ico">●</span>Record</button>)}
+      </div>
+    </section>
   );
 }

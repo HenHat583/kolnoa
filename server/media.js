@@ -3,6 +3,7 @@ import { spawn } from 'node:child_process';
 import { Readable } from 'node:stream';
 import { decode, parse, osHash } from './subs.js';
 import { FFMPEG, FFPROBE } from './paths.js';
+import { isLimitReply, nextUtcMidnight } from './subtitle-quota.js';
 
 const TEXT_SUBS = new Set(['subrip', 'srt', 'ass', 'ssa', 'webvtt', 'mov_text', 'text']);
 
@@ -124,10 +125,37 @@ export async function transcode(req, res, q, settings) {
   res.once('close', () => ff.kill('SIGKILL'));
 }
 
+// A seek or a new alignment window can ask for the same file again. Successful
+// downloads already share a promise via cache(). Also remember rejected downloads.
+const subtitleLimits = new Map(), subtitleFailures = new Map();
 export const subtitles = cache(async (url, lang) => {
-  const r = await fetch(assertHttp(url), { redirect: 'follow' });
-  if (!r.ok) throw new Error(`subtitle fetch ${r.status}`);
-  return parse(decode(Buffer.from(await r.arrayBuffer()), lang));
+  const origin = new URL(assertHttp(url)).origin;
+  const now = Date.now();
+  if (subtitleLimits.get(origin) > now) throw new Error('Subtitle host paused until 00:00 UTC');
+  if (subtitleFailures.get(url) > now) throw new Error('Recent subtitle download failed');
+  subtitleLimits.delete(origin);
+  subtitleFailures.delete(url);
+  try {
+    const r = await fetch(url, { redirect: 'follow' });
+    if (r.status === 429) {
+      subtitleLimits.set(origin, nextUtcMidnight());
+      await r.body?.cancel().catch(() => {});
+      throw new Error('Subtitle host paused until 00:00 UTC');
+    }
+    const bytes = Buffer.from(await r.arrayBuffer());
+    if ((!r.ok || (bytes.length < 4096 && !bytes.includes('-->'))) && isLimitReply(r.status, bytes.toString('utf8', 0, 4096))) {
+      subtitleLimits.set(origin, nextUtcMidnight());
+      throw new Error('Subtitle host paused until 00:00 UTC');
+    }
+    if (!r.ok) throw new Error(`subtitle fetch ${r.status}`);
+    return parse(decode(bytes, lang));
+  } catch (e) {
+    if (!subtitleLimits.has(origin)) {
+      if (subtitleFailures.size >= 200) subtitleFailures.delete(subtitleFailures.keys().next().value);
+      subtitleFailures.set(url, Date.now() + 600000);
+    }
+    throw e;
+  }
 });
 
 // start / limit (seconds): only that stretch of the film, e.g. as the timing reference for syncing another file. The

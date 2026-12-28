@@ -419,9 +419,10 @@ function PlayerCore({ stream, start, announce, sources, pos, onFail, onStarted, 
     return () => clearInterval(iv);
   }, []);
 
-  // ---- subtitles: addons (with OpenSubtitles hash), the stream's own, embedded text tracks
+  // ---- subtitles: addons (with OpenSubtitles hash), the stream's own, embedded text tracks. Not for the muted card:
+  // asked once Watch makes it the player (addon answers are kept per title, lib/addons.js).
   useEffect(() => {
-    if (!src.url) return;
+    if (!src.url || preview) return;
     let live = true;
     const own = (stream.subtitles || []).map((s, i) => ({ id: `stream:${i}`, lang: s.lang, url: s.url, origin: stream._addonName || 'Stream', order: -1 }));
     setTracks(own);
@@ -440,7 +441,7 @@ function PlayerCore({ stream, start, announce, sources, pos, onFail, onStarted, 
       if (live) setAddonSubsDone(true);
     })();
     return () => { live = false; };
-  }, []);
+  }, [preview]);
 
   const [nativeTracks, setNativeTracks] = useState({ audio: [], text: [], ready: false });
   const [nativeCue, setNativeCue] = useState([]);
@@ -634,6 +635,19 @@ function PlayerCore({ stream, start, announce, sources, pos, onFail, onStarted, 
 
   const back = () => { saveNow(); history.length > 1 ? history.back() : go(['detail', type, id]); };
   useEffect(() => { if (src.yt) onStarted(); }, []);
+  // The title's art until there's a picture; when the picture comes the art leaves through black (art -> black -> video).
+  const heroOn = (!sources.started || (buffering && !frame)) && !sources.exhausted;
+  const [heroOut, setHeroOut] = useState(false);
+  const wasHero = useRef(heroOn);
+  useLayoutEffect(() => {
+    const was = wasHero.current;
+    wasHero.current = heroOn;
+    if (heroOn) return setHeroOut(false);
+    if (!was) return;
+    setHeroOut(true);
+    const t = setTimeout(() => setHeroOut(false), 650);
+    return () => clearTimeout(t);
+  }, [heroOn]);
 
   if (src.yt) {
     return (
@@ -656,13 +670,14 @@ function PlayerCore({ stream, start, announce, sources, pos, onFail, onStarted, 
     <div
       ref={wrapRef}
       className={'player' + (preview ? ' preview' : controls || paused ? ' show-controls' : '')}
+      data-frame={frame ? 'yes' : 'no'}
       onMouseMove={bump}
       onTouchStart={bump}
     >
       <Video
         ref={videoRef}
         playsInline
-        style={{ objectFit: fit, visibility: preview && !frame ? 'hidden' : undefined, filter: upscaled ? `url(#kn-sharpen-${upscaled})` : undefined }}
+        style={{ objectFit: fit, filter: upscaled ? `url(#kn-sharpen-${upscaled})` : undefined }}
         onResize={(e) => setVh(e.currentTarget.videoHeight)}
         onClick={() => (menu ? setMenu(null) : togglePlay())}
         onDoubleClick={(e) => (document.documentElement.classList.contains('kn-touch') ? touchSeek(e) : toggleFs())}
@@ -690,8 +705,8 @@ function PlayerCore({ stream, start, announce, sources, pos, onFail, onStarted, 
 
       {/* Until there's a picture (first start, a resume, a new stream after a seek): the title's own art, a calm progress
           line and what is happening, not a black screen with a spinner. A stall with a picture keeps it, dimmed. */}
-      {(!sources.started || (buffering && !frame)) && !sources.exhausted ? (
-        <div className="loading-hero">
+      {heroOn || heroOut ? (
+        <div className={'loading-hero' + (heroOn ? '' : ' out')}>
           {meta?.background && <div className="lh-bg" style={{ backgroundImage: `url("${meta.background}")` }} />}
           <div className="lh-info">
             {meta?.logo ? <img className="lh-logo" src={meta.logo} alt={meta.name} /> : <h2>{meta?.name || ' '}</h2>}

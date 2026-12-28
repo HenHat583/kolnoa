@@ -4,10 +4,11 @@
 //   node test/android.mjs --tv [--build] [--apk=path] [--keep]       node test/android.mjs --phone …
 // Wipes app data before the run, so it refuses anything but an emulator (emulator-NNNN).
 import { spawn, execFileSync } from 'node:child_process';
+import { Worker } from 'node:worker_threads';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { ROOT, PROVIDER, args, arg, sleep, waitFor, provider, providerLog, seed, addSecond, savedFor, api, testerId, report, assert, REAL_SERIES, REAL_MOVIE, REAL_ANIME, realAddons, realLibrary } from './lib.mjs';
+import { ROOT, OUT, PROVIDER, args, arg, sleep, waitFor, timed, tally, ok, provider, providerLog, seed, addSecond, savedFor, api, testerId, report, assert, REAL_SERIES, REAL_MOVIE, REAL_ANIME, realAddons, realLibrary } from './lib.mjs';
 
 const TV = !args.has('--phone');
 const FLAVOR = TV ? 'tv' : 'mobile';
@@ -25,49 +26,142 @@ assert(/^emulator-\d+$/.test(SERIAL), `refusing to wipe app data on ${SERIAL}: t
 
 const adb = (...a) => execFileSync(ADB, ['-s', SERIAL, ...a], { maxBuffer: 64 << 20, timeout: 120_000 });
 const sh = (cmd) => adb('shell', cmd).toString().trim();
-const key = async (...names) => { for (const k of names) { sh(`input keyevent KEYCODE_${k}`); await sleep(350); } };
-const shot = (name) => { try { fs.writeFileSync(path.join(r.dir, name + '.png'), adb('exec-out', 'screencap', '-p')); } catch {} };
+/** A short wait inside a polling loop (tallied apart from the fixed sleeps). */
+const pause = (ms) => { tally('poll', ms); return new Promise((res) => setTimeout(res, ms)); };
 
-// ---- UI tree (Compose exposes text / content-desc / focus to uiautomator). Can fail while video animates.
-function dump() {
-  try {
-    sh('uiautomator dump /sdcard/k.xml');
-    const xml = adb('exec-out', 'cat', '/sdcard/k.xml').toString();
-    return [...xml.matchAll(/<node ([^>]*?)\/?>/g)].map(([, a]) => {
-      const at = (n) => (a.match(new RegExp(` ${n}="([^"]*)"`)) || [])[1] || '';
-      const [x1, y1, x2, y2] = (at('bounds').match(/\d+/g) || [0, 0, 0, 0]).map(Number);
-      const unesc = (s) => s.replace(/&amp;/g, '&').replace(/&lt;/g, '<').replace(/&gt;/g, '>').replace(/&quot;/g, '"').replace(/&#10;/g, ' ').replace(/&#(\d+);/g, (_, n) => String.fromCodePoint(+n)).replace(/&amp;/g, '&');
-      return { text: unesc(at('text')), desc: unesc(at('content-desc')), focused: at('focused') === 'true', x: (x1 + x2) >> 1, y: (y1 + y2) >> 1, w: x2 - x1, h: y2 - y1, b: [x1, y1, x2, y2] };
-    });
-  } catch { return null; }
+// ---- the test agent (android-native/testagent): one UiAutomation connection kept open on the device, reached through
+// `adb forward`. `uiautomator dump` costs ~2.1 s a read (a new process, a new connection and a wait for the screen to be
+// quiet for 1 s, up to 10 s while video plays); the agent answers in ~25 ms. Requests are synchronous like the adb calls
+// they replace: a worker thread does the HTTP while this thread waits on a shared buffer. Screenshots are sent through the
+// worker without waiting (the agent captures when the request arrives) and are on disk before the suite ends.
+const AGENT = FWD + 10, AGENT_PKG = 'com.kolnoa.testagent';
+const AGENT_APK = path.join(ROOT, 'android-native', 'testagent', 'build', 'outputs', 'apk', 'debug', 'testagent-debug.apk');
+const SAB = new SharedArrayBuffer(32 << 20), CTL = new Int32Array(SAB, 0, 2), DATA = new Uint8Array(SAB, 8);
+const worker = new Worker(`
+  const { workerData: { sab, port }, parentPort } = require('node:worker_threads');
+  const fs = require('node:fs');
+  const ctl = new Int32Array(sab, 0, 2), data = new Uint8Array(sab, 8);
+  const get = (p) => fetch('http://127.0.0.1:' + port + p, { signal: AbortSignal.timeout(15000) }).then((r) => r.ok ? r.arrayBuffer() : Promise.reject(new Error(r.status)));
+  let pending = 0, drained = null;
+  const reply = (seq, n) => { ctl[1] = n; Atomics.store(ctl, 0, seq); Atomics.notify(ctl, 0); };
+  parentPort.on('message', async (m) => {
+    if (m.shot) {
+      pending++;
+      const go = () => get('/shot').then((b) => fs.writeFileSync(m.shot, Buffer.from(b))).catch(() => {}).finally(() => { if (!--pending && drained) drained(); });
+      return m.delay ? setTimeout(go, m.delay) : go();
+    }
+    if (m.drain) { if (pending) await new Promise((r) => (drained = r)); drained = null; return reply(m.seq, 0); }
+    let n = -1;
+    try { const b = new Uint8Array(await get(m.path)); data.set(b); n = b.length; } catch {}
+    reply(m.seq, n);
+  });
+`, { eval: true, workerData: { sab: SAB, port: AGENT } });
+worker.unref();
+let seq = 0;
+function agent(p, ms = 20_000) {
+  const id = ++seq, end = Date.now() + ms;
+  worker.postMessage(p === 'drain' ? { drain: true, seq: id } : { path: p, seq: id });
+  for (let v; (v = Atomics.load(CTL, 0)) !== id;) if (Date.now() > end || Atomics.wait(CTL, 0, v, end - Date.now()) === 'timed-out' && Atomics.load(CTL, 0) !== id) return null;
+  return CTL[1] < 0 ? null : Buffer.from(DATA.subarray(0, CTL[1]));
 }
+let agentProc;
+async function agentUp() {
+  agentProc?.kill();
+  try { sh(`am force-stop ${AGENT_PKG}`); } catch {}
+  execFileSync(ADB, ['-s', SERIAL, 'forward', `tcp:${AGENT}`, 'tcp:7912']);
+  const p = agentProc = spawn(ADB, ['-s', SERIAL, 'shell', `am instrument -w -e port 7912 ${AGENT_PKG}/.Agent`], { stdio: 'ignore' });
+  agentGone = false; p.on('exit', () => { if (p === agentProc) agentGone = true; });
+  const up = await waitFor(async () => ok(`http://127.0.0.1:${AGENT}/ping`, 1000), 30_000, 100);
+  assert(up, 'the test agent did not start on the device');
+}
+// The agent's screen reading lives as long as the adb connection that started it: when that drops, the agent still answers
+// but sees nothing. Each step first starts it again if so.
+let agentGone = false;
+process.on('exit', () => { try { agentProc?.kill(); } catch {} });
+const press = (k) => timed('key', agent)(`/key?k=${k}`);
+const touch = (x, y) => timed('key', agent)(`/tap?x=${Math.round(x)}&y=${Math.round(y)}`);
+/** Until the screen stops changing (two reads 50 ms apart the same), at most `max` ms: what a fixed sleep after a key or
+ *  tap waited for. The first read is 100 ms after the input, so a frame that has not drawn yet is never taken as settled. */
+async function settle(max) {
+  const end = Date.now() + max;
+  await pause(Math.min(100, max));
+  for (let prev = timed('dump', agent)('/dump')?.toString(); Date.now() < end;) {
+    await pause(50);
+    const cur = timed('dump', agent)('/dump')?.toString();
+    if (cur && cur === prev) return;
+    prev = cur;
+  }
+}
+const key = async (...names) => { for (const k of names) { press(k); await settle(350); } };
+const shot = (name, delay = 0) => worker.postMessage({ shot: path.join(r.dir, name + '.png'), delay });
+
+// ---- UI tree (Compose exposes text / content-desc / focus to accessibility): the nodes `uiautomator dump` lists.
+const dump = timed('dump', () => {
+  const b = agent('/dump');
+  const j = b && JSON.parse(b.toString());
+  if (!j) return null;
+  return j.map(({ t, d, f, b: [x1, y1, x2, y2] }) => ({ text: t.replace(/\n/g, ' '), desc: d.replace(/\n/g, ' '), focused: f, x: (x1 + x2) >> 1, y: (y1 + y2) >> 1, w: x2 - x1, h: y2 - y1, b: [x1, y1, x2, y2] }));
+});
 const label = (n) => `${n.text} ${n.desc}`.trim();
 const find = (re, nodes = dump()) => nodes?.find((n) => re.test(n.text) || re.test(n.desc));
-const waitText = (re, ms = 20_000) => waitFor(async () => find(re), ms, 800);
+const waitText = (re, ms = 20_000) => waitFor(async () => find(re), ms, 100);
 const tap = async (re, ms = 15_000) => {
-  const n = await waitText(re, ms);
+  // Where it stays: an element that slides or fades in is found before it has stopped moving (same place 50 ms apart).
+  const n = await waitFor(async () => { const a = find(re); if (!a) return null; await pause(50); const c = find(re); return c && c.b.join() === a.b.join() && c; }, ms, 100);
   assert(n, `nothing on screen matches ${re}`);
-  sh(`input tap ${n.x} ${n.y}`); await sleep(600);
+  touch(n.x, n.y); await settle(600);
   return label(n);
 };
-/** The focused element's label. uiautomator reports the focused clickable with an empty text and its Text children as separate nodes,
- *  so the label is the clickable's own text plus the text of every node inside its bounds. */
+/** The focused element's label. The focused clickable has an empty text and its Text children are separate nodes, so the
+ *  label is the clickable's own text plus the text of every node inside its bounds. (From the whole tree: Compose answers
+ *  a direct "which node has focus" lookup from a record that can lag behind, so the agent has no shortcut for it.) */
 const focusedLabel = () => {
   const nodes = dump(); if (!nodes) return null;
   return nodes.filter((n) => n.focused).map((f) => [label(f), ...nodes.filter((n) => n !== f && !n.focused && n.b[0] >= f.b[0] && n.b[1] >= f.b[1] && n.b[2] <= f.b[2] && n.b[3] <= f.b[3]).map(label)].filter(Boolean).join(' ')).join(' | ');
 };
+/** Until the focused element matches (what a fixed sleep and one read checked before); null if it never does. */
+const focusIs = (re, ms = 2000) => waitFor(async () => { const f = focusedLabel(); return f && re.test(f) && f; }, ms, 50);
 const OPPOSITE = { DPAD_UP: 'DPAD_DOWN', DPAD_DOWN: 'DPAD_UP', DPAD_LEFT: 'DPAD_RIGHT', DPAD_RIGHT: 'DPAD_LEFT' };
 /** Presses `dir` until the focused element matches (D-pad navigation, like a remote); if it runs out, tries the opposite way
- *  (focus can enter a list at either end — e.g. the side menu lands on the profile avatar at the bottom). */
-async function focus(re, dir, max = 14, batch = 1) {
+ *  (focus can enter a list at either end — e.g. the side menu lands on the profile avatar at the bottom). After each press it
+ *  waits until focus has moved and held for one more read (at most the 350 ms it used to sleep): never a stale read. */
+async function focus(re, dir, max = 14) {
   for (const d of [dir, OPPOSITE[dir]]) {
     for (let i = 0; i <= max; i++) {
       const f = focusedLabel();
       if (f && re.test(f)) return f;
-      sh(`input keyevent ${Array(batch).fill('KEYCODE_' + d).join(' ')}`); await sleep(350 * batch);
+      press(d);
+      const end = Date.now() + 350;
+      await pause(40);
+      while (Date.now() < end) {
+        const g = focusedLabel();
+        if (g !== null && g !== f) { await pause(40); if (focusedLabel() === g) break; } else await pause(40);
+      }
     }
   }
   throw new Error(`focus never reached ${re} pressing ${dir} (focused: ${focusedLabel()})`);
+}
+/** TV: from the side menu into the page, Right until the remote has left the menu. A page that is still fading in (the
+ *  screen change takes 0.7 s) does not take the focus yet, so each press is checked, not assumed. */
+const RAIL = /^(Home|Live TV|Discover|Search|Library|Recordings|Settings)$/;
+async function intoPage() {
+  // Right after a page opens focus moves on its own for a moment (none, then the page, then back to the side menu): from where
+  // it holds still (the same element 300 ms apart).
+  let prev = null;
+  await waitFor(async () => { const f = focusedLabel(); const still = !!f && f === prev; prev = f; return still; }, 3000, 300);
+  for (let i = 0; i < 6 && RAIL.test(focusedLabel() || ''); i++) { press('DPAD_RIGHT'); await waitFor(async () => !RAIL.test(focusedLabel() || ''), 400, 50); }
+}
+/** On the Live TV wall: its own "TV guide" button (text; the player has only an icon described so). The channel's name is
+ *  on both, so it cannot tell them apart. */
+const onWall = () => (dump() || []).some((n) => n.text === 'TV guide');
+/** Back from the player to the wall: Back first closes what is open over the video (a menu, the controls). */
+async function toWall() { for (let i = 0; i < 4 && !onWall(); i++) { await key('BACK'); await waitFor(async () => onWall(), 1500, 100); } return onWall(); }
+/** The remote onto a channel tile of the Live TV wall: down into the grid, then along its row. */
+async function toTile(re) {
+  // Back from the player can leave the remote in the side menu: from "Live TV" Right goes into the page.
+  if (!/Kolnoa Test|Second \d|TV guide|channels|watched/i.test(focusedLabel() || '')) { await focus(/^Live TV/, 'DPAD_UP', 8); await intoPage(); }
+  if (!/Kolnoa Test|Second \d/.test(focusedLabel() || '')) await focus(/Kolnoa Test|Second \d/, 'DPAD_DOWN', 6);
+  return focus(re, 'DPAD_LEFT', 6);
 }
 
 /** Shows the player controls without toggling them: a tap would hide them if they were up; Down only ever shows them. */
@@ -78,68 +172,110 @@ async function showControls(re) {
 }
 /** Phone: swipe the page up until `re` is on screen. */
 async function scrollTo(re, tries = 14) {
-  for (let i = 0; i < tries && !find(re); i++) { const { w, h } = frame(); sh(`input swipe ${w >> 1} ${Math.round(h * 0.75)} ${w >> 1} ${Math.round(h * 0.3)} 300`); await sleep(700); }
+  for (let i = 0; i < tries && !find(re); i++) { const { w, h } = frame(); sh(`input swipe ${w >> 1} ${Math.round(h * 0.75)} ${w >> 1} ${Math.round(h * 0.3)} 300`); await settle(700); }
   return find(re);
 }
 
-// ---- playback check: raw frames 2.5 s apart; a region clear of the spinner and control bars must change.
-function frame() {
-  const b = adb('exec-out', 'screencap');
-  const w = b.readUInt32LE(0), h = b.readUInt32LE(4);
-  const hdr = b.length - w * h * 4; // 12 or 16 bytes depending on the Android version
-  return { w, h, px: b.subarray(hdr) };
-}
+// ---- playback check: a region clear of the spinner and control bars must change between two frames at most 2.5 s apart.
+// Frames come from the agent every ~100-200 ms, each every 4th pixel (the sampling below then reads one pixel in 8, as the
+// full-size screencap with a step of 7 did); a change shows as soon as it happens instead of after a fixed 2.5 s.
+const SCALE = 4;
+const frame = timed('frame', () => {
+  const b = agent(`/frame?s=${SCALE}`);
+  assert(b, 'no frame from the test agent');
+  const fw = b.readUInt32LE(0), fh = b.readUInt32LE(4);
+  return { w: fw * SCALE, h: fh * SCALE, fw, fh, px: b.subarray(8), t: Date.now() }; // w, h: the screen as it is turned now
+});
 function changed(a, b, [x0, y0, x1, y1] = [0.06, 0.22, 0.38, 0.62]) {
+  const st = Math.max(1, Math.round(7 / SCALE));
   let diff = 0, n = 0;
-  for (let y = Math.floor(a.h * y0); y < a.h * y1; y += 7) for (let x = Math.floor(a.w * x0); x < a.w * x1; x += 7) {
-    const i = (y * a.w + x) * 4; n++;
+  for (let y = Math.floor(a.fh * y0); y < a.fh * y1; y += st) for (let x = Math.floor(a.fw * x0); x < a.fw * x1; x += st) {
+    const i = (y * a.fw + x) * 4; n++;
     if (Math.abs(a.px[i] - b.px[i]) + Math.abs(a.px[i + 1] - b.px[i + 1]) + Math.abs(a.px[i + 2] - b.px[i + 2]) > 30) diff++;
   }
   return diff / n;
 }
 async function playing(ms = 40_000, reg) {
-  return waitFor(async () => { const a = frame(); await sleep(2500); const c = changed(a, frame(), reg); return c > 0.02 && c; }, ms, 1000);
+  const end = Date.now() + ms, win = [];
+  for (;;) {
+    let f = null; try { f = frame(); } catch {}
+    if (f) {
+      while (win.length && f.t - win[0].t > 2500) win.shift();
+      const c = win.length ? changed(win[0], f, reg) : 0;
+      if (c > 0.02) return c;
+      win.push(f);
+    }
+    if (Date.now() > end) return null;
+    await pause(100);
+  }
 }
 // The player logs to logcat (tag KolnoaPlayer): state=2 is buffering, "discontinuity" a seek / reload.
-const plog = () => sh('logcat -d -s KolnoaPlayer:I').split('\n').filter((l) => l.includes('KolnoaPlayer'));
+const plog = timed('logcat', () => sh('logcat -d -s KolnoaPlayer:I').split('\n').filter((l) => l.includes('KolnoaPlayer')));
 // Logcat time "12-03 20:20:08.245" → ms of the day.
 const at = (l) => { const m = / (\d\d):(\d\d):(\d\d)\.(\d{3}) /.exec(l); return m ? ((+m[1] * 60 + +m[2]) * 60 + +m[3]) * 1000 + +m[4] : 0; };
 /** Mean brightness (0-255) of a region (fractions of the screen): an empty black box reads ~0. */
 function brightness(f, [x0, y0, x1, y1]) {
+  const st = Math.max(1, Math.round(5 / SCALE));
   let sum = 0, n = 0;
-  for (let y = Math.floor(f.h * y0); y < f.h * y1; y += 5) for (let x = Math.floor(f.w * x0); x < f.w * x1; x += 5) { const i = (y * f.w + x) * 4; sum += (f.px[i] + f.px[i + 1] + f.px[i + 2]) / 3; n++; }
+  for (let y = Math.floor(f.fh * y0); y < f.fh * y1; y += st) for (let x = Math.floor(f.fw * x0); x < f.fw * x1; x += st) { const i = (y * f.fw + x) * 4; sum += (f.px[i] + f.px[i + 1] + f.px[i + 2]) / 3; n++; }
   return sum / n;
 }
 
 // ---- emulator + app
+// A booted emulator is kept as a snapshot (kolnoa_clean, saved after the first cold boot): later runs start from it in
+// seconds instead of a ~30 s cold boot. --read-only runs a second instance of the same AVD (a shard), which saves nothing.
+const SNAP = 'kolnoa_clean';
+const hasSnap = () => fs.existsSync(path.join(os.homedir(), '.android', 'avd', `${AVD}.avd`, 'snapshots', SNAP, 'snapshot.pb'));
+// The device's clock is the host's: a snapshot wakes up at the time it was saved (an hour or more behind), and the guide,
+// "now", catch-up and recordings all go by it.
+const setClock = () => sh(`cmd alarm set-time ${Date.now()}`);
 async function emulator() {
-  if (execFileSync(ADB, ['devices']).toString().includes(SERIAL)) return;
-  fs.rmSync(path.join(os.tmpdir(), 'AndroidEmulator'), { recursive: true, force: true }); // stale crash-report prompts block boot
-  spawn(path.join(SDK, 'emulator', 'emulator.exe'), ['-avd', AVD, '-ports', `${PORT},${PORT + 1}`, '-no-window', '-no-audio', '-no-boot-anim', '-no-snapshot', '-no-metrics', '-gpu', arg('gpu', 'host')], // emulator 37 dropped the swiftshader GLES backend on this machine
-    { detached: true, stdio: 'ignore' }).unref();
-  const up = await waitFor(async () => { try { return sh('getprop sys.boot_completed') === '1'; } catch { return false; } }, 300_000, 3000);
-  assert(up, `${AVD} did not boot`);
-  await sleep(5000);
+  if (execFileSync(ADB, ['devices']).toString().includes(SERIAL + '\tdevice')) return setClock(), 'running';
+  // Stale crash-report prompts block boot. (test/all.mjs clears them once, before its two emulators start: the folder is
+  // shared by every emulator that is running.)
+  if (!process.env.KOLNOA_ALL) fs.rmSync(path.join(os.tmpdir(), 'AndroidEmulator'), { recursive: true, force: true });
+  const snap = hasSnap() && !args.has('--cold');
+  spawn(path.join(SDK, 'emulator', 'emulator.exe'), ['-avd', AVD, '-ports', `${PORT},${PORT + 1}`, '-no-window', '-no-audio', '-no-boot-anim', '-no-metrics', '-gpu', arg('gpu', 'host'), // emulator 37 dropped the swiftshader GLES backend on this machine
+    ...(snap ? ['-snapshot', SNAP, '-no-snapshot-save'] : ['-no-snapshot-load', '-no-snapshot-save']), ...(args.has('--read-only') ? ['-read-only'] : [])],
+    { detached: true, stdio: ['ignore', ...Array(2).fill(fs.openSync(path.join(OUT, `emulator-${AVD}.log`), 'w'))] }).unref(); // (why it did not boot)
+  const up = await waitFor(async () => { try { return sh('getprop sys.boot_completed') === '1'; } catch { return false; } }, 300_000, 500);
+  assert(up, `${AVD} did not boot (test/.out/emulator-${AVD}.log)`);
+  if (snap) return setClock(), 'snapshot';
+  await sleep(5000); // a cold boot settles (launcher, package manager) before the snapshot is taken
+  if (!args.has('--read-only')) try { execFileSync(ADB, ['-s', SERIAL, 'emu', 'avd', 'snapshot', 'save', SNAP], { timeout: 120_000 }); } catch {}
+  return 'cold boot';
 }
 async function launch() {
   sh(`am force-stop ${PKG}`);
-  sh(`am start -n ${PKG}/com.kolnoa.app.MainActivity`);
+  sh(`am start -W -n ${PKG}/com.kolnoa.app.MainActivity`); // -W: until the window is drawn and takes keys (a key sooner is lost)
   execFileSync(ADB, ['-s', SERIAL, 'forward', `tcp:${FWD}`, 'tcp:8787']);
-  assert(await waitFor(async () => (await fetch(`http://127.0.0.1:${FWD}/api/state`)).ok, 60_000), 'engine on the device never answered');
+  assert(await waitFor(async () => (await fetch(`http://127.0.0.1:${FWD}/api/state`)).ok, 60_000, 100), 'engine on the device never answered');
 }
 
+/** A step that, when it fails, keeps a picture of the screen (fail-NN.png) and says what was on it and where the remote was. */
+let fails = 0;
+const step = (name, fn) => r.step(name, async () => {
+  if (agentGone) { console.log('  (the test agent\'s adb connection dropped: started again)'); await agentUp(); }
+  try { return await fn(); } catch (e) {
+    try { const n = String(++fails).padStart(2, '0'); shot(`fail-${n}`); e.message += ` [fail-${n}.png; focus: ${focusedLabel()}; on screen: ${(dump() || []).map(label).filter(Boolean).join(' | ').slice(0, 300)}]`; } catch {}
+    throw e;
+  }
+});
 await provider();
-await r.step('emulator boots', async () => { await emulator(); return `${SERIAL} Android ${sh('getprop ro.build.version.release')}`; });
-await r.step('install app', async () => {
-  if (args.has('--build')) execFileSync(path.join(ROOT, 'android-native', 'gradlew.bat'), [`assemble${TV ? 'Tv' : 'Mobile'}Debug`, '-PwithX86'], { cwd: path.join(ROOT, 'android-native'), stdio: 'inherit', shell: true });
+await step('emulator boots', async () => { const how = await emulator(); return `${SERIAL} Android ${sh('getprop ro.build.version.release')} (${how})`; });
+await step('install app', async () => {
+  if (args.has('--build')) execFileSync(path.join(ROOT, 'android-native', 'gradlew.bat'), [`assemble${TV ? 'Tv' : 'Mobile'}Debug`, ':testagent:assembleDebug', '-PwithX86'], { cwd: path.join(ROOT, 'android-native'), stdio: 'inherit', shell: true });
   assert(fs.existsSync(APK), `no APK at ${APK} (use --build)`);
+  assert(fs.existsSync(AGENT_APK), `no test agent at ${AGENT_APK} (gradlew :testagent:assembleDebug, or use --build)`);
   // A release build (other signing key, e.g. left by an update test) blocks installing the debug one over it; the data is wiped anyway.
   try { adb('install', '-r', '-d', APK); } catch { try { adb('uninstall', PKG); } catch {} adb('install', APK); }
   sh(`pm clear ${PKG}`);
+  adb('install', '-r', AGENT_APK);
+  await agentUp();
   return path.relative(ROOT, APK);
 });
 const call = api(`http://127.0.0.1:${FWD}`);
-await r.step('engine starts on the device and accepts the test world', async () => {
+await step('engine starts on the device and accepts the test world', async () => {
   const t0 = Date.now();
   await launch();
   const st = await seed(`http://127.0.0.1:${FWD}`, { host: `10.0.2.2:${new URL(PROVIDER).port}` });
@@ -151,30 +287,30 @@ await r.step('engine starts on the device and accepts the test world', async () 
 });
 
 if (REAL) {
-  await r.step("real: Hen's addons in place of the fake one; a current series and movie half watched", async () => {
+  await step("real: Hen's addons in place of the fake one; a current series and movie half watched", async () => {
     const n = await realAddons(call);
     await realLibrary(call, await testerId(call));
     await launch();
     await waitText(/Tester/, 40_000);
     if (TV) { await focus(/Tester/, 'DPAD_RIGHT', 3); await key('DPAD_CENTER'); } else await tap(/^Tester$/);
     assert(await waitText(/Continue watching/, 60_000), 'Home has no Continue watching row');
-    await sleep(3000); shot('r1-home');
+    await sleep(3000); shot('r1-home'); // (the posters' pictures load meanwhile: this one is for looking at)
     return `${n} addons`;
   });
   // Hen's card (from search, like a catalog row: Continue watching goes straight to the player): the title plays in the
   // card's top, muted, over its backdrop until the first frame — never a black box; Resume hands the same player on.
   const card = async (t) => {
-    if (find(/^Browse$/)) { await key('BACK'); await sleep(1000); } // a card left open by a failed step
+    if (find(/^Browse$/)) { await key('BACK'); await settle(1000); } // a card left open by a failed step
     const name = new RegExp(t.name.replace(/[.*+?^${}()|[\]\\]/g, '\\$&') + (t.addon ? '$' : '')); // anime: not "Jujutsu Kaisen 0" (the film)
     if (TV) {
-      await key('DPAD_LEFT', 'DPAD_LEFT'); await focus(/^Search$/, 'DPAD_DOWN'); await key('DPAD_CENTER'); await sleep(1500);
+      await key('DPAD_LEFT', 'DPAD_LEFT'); await focus(/^Search$/, 'DPAD_DOWN'); await key('DPAD_CENTER'); await waitText(/Search movies/, 10_000);
       await key('DPAD_RIGHT'); await focus(/Search movies/, 'DPAD_UP', 4); await key('DPAD_CENTER'); await sleep(800);
     } else { await tap(/^Search$/); await tap(/Search movies/); }
-    sh('input keyevent KEYCODE_MOVE_END'); for (let i = 0; i < 40; i++) sh('input keyevent KEYCODE_DEL');
+    press('MOVE_END'); for (let i = 0; i < 40; i++) press('DEL');
     sh(`input text ${t.name.replace(/[^A-Za-z ]/g, '').replace(/ /g, '%s')}`);
     await sleep(1000); await key('BACK'); // the keyboard away
     // The poster picture (its description is the name), not the search field or the label under it.
-    const hit = await waitFor(async () => (dump() || []).find((n) => name.test(n.desc)), 40_000, 800);
+    const hit = await waitFor(async () => (dump() || []).find((n) => name.test(n.desc)), 40_000, 200);
     assert(hit, `no ${t.name} in the search results`);
     sh('logcat -c');
     if (TV) { // results start at the left; a series can be in the row under the films
@@ -182,7 +318,7 @@ if (REAL) {
       for (let row = 0; row < 3 && !ok; row++) { await key('DPAD_DOWN'); ok = await focus(new RegExp('(?<!\\w )' + name.source), 'DPAD_LEFT', 8).then(() => true, () => false); }
       assert(ok, `no ${t.name} poster to focus`);
       await key('DPAD_CENTER');
-    } else sh(`input tap ${hit.x} ${hit.y}`); // Down first: the field holds the same words
+    } else touch(hit.x, hit.y); // Down first: the field holds the same words
     const t0 = Date.now();
     const btn = await waitText(/^(Watch|Resume)/, 30_000);
     assert(btn, 'no preview card');
@@ -193,22 +329,28 @@ if (REAL) {
     const top = Math.max(0.02, (logo.b[1] - f0.w * (TV ? 0.32 : 0.5)) / f0.h), bot = (logo.b[1] - 8) / f0.h;
     const reg = TV ? [0.25, top, 0.75, bot] : [0.12, top, 0.88, bot];
     const early = brightness(f0, reg);
-    shot(`r2-card-${t.type}-start`);
+    const kind = t.addon ? 'anime' : t.type;
+    shot(`r2-card-${kind}-start`);
     assert(early > 12, `the card's top is black (brightness ${early.toFixed(1)}) while the source loads`);
     // A disappearing backdrop or a source change can also change pixels. Compare only after a decoded frame.
-    const decoded = await waitFor(async () => plog().find((l) => /preview frame pos=\d+ muted=true/.test(l)), 150_000);
+    const decoded = await waitFor(async () => plog().find((l) => /preview frame pos=\d+ muted=true/.test(l)), 150_000, 500);
     assert(decoded, 'no muted video frame rendered in the card');
     if (t.addon) assert(decoded.includes(`source=${t.addon} `), `the card picked another source: ${decoded}`);
     const moving = await playing(30_000, reg);
     const first = (Date.now() - t0) / 1000;
-    shot(`r2-card-${t.type}-playing`);
+    shot(`r2-card-${kind}-playing`);
     assert(moving, "the title never played in the card's top");
     assert(label(btn).includes('Resume') && (!t.ep || label(btn).includes(t.ep)), `button says ${label(btn)}`);
-    if (TV) await key('DPAD_CENTER'); else await tap(/^Resume/);
+    // Capture the transition before the usual tap/key helper's settling delay.
+    if (TV) press('DPAD_CENTER');
+    else touch(btn.x, btn.y);
+    await sleep(130);
+    shot(`r3-portal-${kind}`);
     await sleep(4500); // wait out rotation and the controls before comparing two landscape frames
     const full = await playing(30_000);
-    shot(`r3-full-${t.type}`);
+    shot(`r3-full-${kind}`);
     const log = plog();
+    assert(!log.some((l) => l.includes('addon request subtitles')), 'a playback-only step requested addon subtitles');
     const h = log.findIndex((l) => / handoff pos=/.test(l)), a = log.findIndex((l) => / adopted pos=/.test(l));
     assert(h >= 0 && a > h, `the player was not handed over: ${log.slice(-8).join(' / ')}`);
     const hp = +/handoff pos=(\d+)/.exec(log[h])[1], ap = +/adopted pos=(\d+)/.exec(log[a])[1];
@@ -221,16 +363,16 @@ if (REAL) {
     assert(ap >= hp && ap - hp <= at(log[a]) - at(log[h]) + 1000, `position jumped: ${hp} → ${ap} ms`);
     assert(hp >= t.at * 1000 - 5000, `the card did not start at the resume point: ${hp} ms`);
     assert(full, 'not playing full screen after Resume');
-    await key('BACK'); await sleep(1500);
+    await key('BACK'); await settle(1500);
     return `backdrop ${early.toFixed(0)}/255 at once; picture moving in the card ${first.toFixed(1)} s after the tap; Resume: same player, ${(hp / 1000).toFixed(1)} → ${(ap / 1000).toFixed(1)} s, no reload/seek`;
   };
-  await r.step(`real: ${REAL_SERIES.name} ${REAL_SERIES.ep} plays in the card; Resume continues it full screen`, () => card(REAL_SERIES));
-  await r.step(`real: ${REAL_MOVIE.name} plays in the card; Resume continues it full screen`, () => card(REAL_MOVIE));
-  await r.step(`real: anime ${REAL_ANIME.name} ${REAL_ANIME.ep}: the automatic source is ${REAL_ANIME.addon}`, () => card(REAL_ANIME));
+  await step(`real: ${REAL_SERIES.name} ${REAL_SERIES.ep} plays in the card; Resume continues it full screen`, () => card(REAL_SERIES));
+  await step(`real: ${REAL_MOVIE.name} plays in the card; Resume continues it full screen`, () => card(REAL_MOVIE));
+  await step(`real: anime ${REAL_ANIME.name} ${REAL_ANIME.ep}: the automatic source is ${REAL_ANIME.addon}`, () => card(REAL_ANIME));
   await finish();
 }
 
-await r.step('profile picker → home with the test catalogs', async () => {
+await step('profile picker → home with the test catalogs', async () => {
   await waitText(/Tester/, 40_000);
   shot('01-profiles');
   if (TV) { await focus(/Tester/, 'DPAD_RIGHT', 3); await key('DPAD_CENTER'); } else await tap(/^Tester$/); // focus starts on "Main"
@@ -238,12 +380,12 @@ await r.step('profile picker → home with the test catalogs', async () => {
   shot('02-home');
 });
 
-await r.step('live TV: open a channel', async () => {
+await step('live TV: open a channel', async () => {
   if (TV) { await key('DPAD_LEFT', 'DPAD_LEFT'); await focus(/Live TV/, 'DPAD_DOWN'); await key('DPAD_CENTER'); }
   else await tap(/^Live TV$/);
   assert(await waitText(/Kolnoa Test 1/, 30_000), 'channel list empty');
   shot('03-channels');
-  if (TV) { await key('DPAD_RIGHT', 'DPAD_RIGHT'); await focus(/Kolnoa Test 1/, 'DPAD_DOWN'); await key('DPAD_CENTER'); } else await tap(/Kolnoa Test 1/); // side menu → group list → channel list
+  if (TV) { await key('DPAD_RIGHT'); await toTile(/Kolnoa Test 1/); await key('DPAD_CENTER'); } else await tap(/Kolnoa Test 1/); // side menu → guide button / chips → the channel wall
   const t0 = Date.now();
   const c = await playing();
   shot('04-live');
@@ -251,12 +393,13 @@ await r.step('live TV: open a channel', async () => {
   return `picture moving after ${((Date.now() - t0) / 1000).toFixed(1)} s`;
 });
 
-await r.step('live TV: pause → behind live → resume', async () => {
+await step('live TV: pause → behind live → resume', async () => {
   // OK opens the channel list now: Right shows the controls (focus on Pause) once the mini-guide that follows a zap is gone.
-  if (TV) { await waitFor(async () => !find(/other channels/), 10_000); await key('DPAD_RIGHT'); await sleep(500); await key('DPAD_CENTER'); }
-  else { sh('input tap 500 300'); await sleep(500); await tap(/^Pause$/); }
-  await sleep(7000);
-  const paused = await waitText(/Paused · .* behind live/, 8000);
+  if (TV) { await waitFor(async () => !find(/other channels/), 10_000, 100); await key('DPAD_RIGHT'); await focusIs(/Pause/, 1500); await key('DPAD_CENTER'); }
+  else { touch(500, 300); await tap(/^Pause$/); }
+  // The note shows as soon as the picture stops (Live.kt); 2 s paused puts it a bit further behind before Play.
+  const paused = await waitText(/Paused · .* behind live/, 15_000);
+  await sleep(2000);
   shot('05-paused');
   assert(paused, 'no "Paused · … behind live" note');
   if (TV) await key('DPAD_CENTER'); else await tap(/^Play$/);
@@ -264,8 +407,8 @@ await r.step('live TV: pause → behind live → resume', async () => {
   return label(paused);
 });
 
-await r.step('live TV: zap to the next channel', async () => {
-  if (TV) await sleep(6000); // the controls hide by themselves while playing (Back would leave the player once they have)
+await step('live TV: zap to the next channel', async () => {
+  if (TV) await waitFor(async () => { const d = dump(); return d && !d.some((x) => /^(Pause|Play)$/.test(label(x))); }, 8000, 100); // the controls hide by themselves 4.5 s after the last key (Back would leave the player once they have)
   await key('CHANNEL_DOWN');
   const on2 = await waitText(/Kolnoa Test 2/, 10_000);
   assert(await playing(30_000), 'channel 2 did not play');
@@ -273,128 +416,128 @@ await r.step('live TV: zap to the next channel', async () => {
   assert(on2, 'channel name never changed to Kolnoa Test 2');
 });
 
-await r.step('live TV: the mini-guide shows another channel without switching; OK / Watch switches to it', async () => {
+await step('live TV: the mini-guide shows another channel without switching; OK / Watch switches to it', async () => {
   // The mini-guide after the zap is gone by now: Info brings it back for 5 s, Right browses at once (the phone's › does the same;
   // a UI dump to find › can take longer than 5 s on the emulator). One dump checks both, browsing lasts 8 s.
-  await sleep(6000); await key('INFO', 'DPAD_RIGHT');
-  const browsing = await waitFor(async () => { const d = dump() || []; return d.some((x) => /OK: watch this channel|Tap Watch to switch/.test(x.text)) && d.some((x) => x.text === 'Kolnoa Test 1'); }, 6000);
+  // Controls that are up hide the mini-guide: wait until both are gone by themselves (the controls 4.5 s after the last input,
+  // the zap's mini-guide 5 s after it), seen twice 300 ms apart (it was a fixed 6 s).
+  const calm = () => { const d = dump(); return d && !d.some((x) => /other channels|^(Pause|Play)$/.test(label(x))); };
+  await waitFor(async () => calm() && (await pause(300), calm()), 10_000, 100);
+  await key('INFO', 'DPAD_RIGHT');
+  const browsing = await waitFor(async () => { const d = dump() || []; return d.some((x) => /OK: watch this channel|Tap Watch to switch/.test(x.text)) && d.some((x) => x.text === 'Kolnoa Test 1'); }, 6000, 100);
   assert(browsing, 'not browsing channel 1 in the mini-guide');
   shot('06a-mini-guide'); // (no playing() check here: it takes seconds, and browsing ends by itself after 8 s)
   if (TV) await key('DPAD_CENTER'); else await tap(/^Watch$/);
-  assert(await waitFor(async () => find(/^Kolnoa Test 1$/) && !find(/OK: watch|Tap Watch/), 8000), 'did not switch to channel 1');
+  assert(await waitFor(async () => find(/^Kolnoa Test 1$/) && !find(/OK: watch|Tap Watch/), 8000, 100), 'did not switch to channel 1');
   assert(await playing(30_000), 'channel 1 did not play');
 });
 
-await r.step('live TV: 0 = last channel', async () => {
+await step('live TV: 0 = last channel', async () => {
   await key('0');
   assert(await waitText(/^Kolnoa Test 2$/, 8000), 'did not go back to channel 2');
   assert(await playing(30_000), 'channel 2 did not play');
 });
 
-await r.step('live TV: the channel list over the video; picking switches', async () => {
+await step('live TV: the channel list over the video; picking switches', async () => {
   if (TV) sh('input keyevent --duration 150 KEYCODE_DPAD_CENTER'); // held like a real remote: the release must not pick a channel
-  else { await waitFor(async () => !find(/other channels/), 10_000); sh('input tap 600 300'); await tap(/^Channel list$/); }
-  await sleep(1200); shot('06c0-after-ok');
+  else { await waitFor(async () => !find(/other channels/), 10_000, 100); touch(600, 300); await tap(/^Channel list$/); }
+  shot('06c0-after-ok', 1200); // (taken 1.2 s after OK, in the background)
   const open = await waitText(/^All channels$/, 15_000); // the UI dump can stall while video plays
   shot('06c-channel-list');
   assert(open, `no channel list (focus: ${focusedLabel()})`);
-  if (TV) assert(/Kolnoa Test 2/.test(focusedLabel() || ''), `the remote is on ${focusedLabel()}, not the playing channel`);
+  if (TV) assert(await focusIs(/Kolnoa Test 2/), `the remote is on ${focusedLabel()}, not the playing channel`);
   assert(await playing(15_000), 'the video stopped behind the list');
-  if (TV) { await key('DPAD_UP'); await sleep(300); assert(/Kolnoa Test 1/.test(focusedLabel() || ''), `focus on ${focusedLabel()}`); await key('DPAD_CENTER'); }
+  if (TV) { await key('DPAD_UP'); assert(await focusIs(/Kolnoa Test 1/), `focus on ${focusedLabel()}`); await key('DPAD_CENTER'); }
   else await tap(/^Kolnoa Test 1$/);
-  assert(await waitFor(async () => { const d = dump(); return d && !d.some((x) => x.desc === 'Playing now'); }, 5000), 'the list stayed open'); // (not "All channels": the mini-guide shows the group too)
+  assert(await waitFor(async () => { const d = dump(); return d && !d.some((x) => x.desc === 'Playing now'); }, 5000, 100), 'the list stayed open'); // (not "All channels": the mini-guide shows the group too)
   assert(await playing(30_000), 'channel 1 did not play');
   // What plays is saved as watched after 3 s (the mini-guide with the name is gone too fast for slow UI dumps)
   const ch1 = (await call('GET', '/api/iptv/channels')).find((c) => c.name === 'Kolnoa Test 1').id;
-  assert(await waitFor(async () => (await call('GET', '/api/state?profile=' + await testerId(call))).profileData.tv.recent?.[0] === ch1, 10_000), 'not on channel 1');
+  assert(await waitFor(async () => (await call('GET', '/api/state?profile=' + await testerId(call))).profileData.tv.recent?.[0] === ch1, 10_000, 200), 'not on channel 1');
 });
 
-await r.step('live TV: Back leaves the player', async () => {
-  for (let i = 0; i < 3 && !find(/Kolnoa Test 1/); i++) await key('BACK');
-  assert(await waitText(/Kolnoa Test 1/, 8000), 'still in the player after Back');
+await step('live TV: Back leaves the player', async () => {
+  await toWall();
+  assert(await waitFor(async () => onWall() && find(/Kolnoa Test 1/), 8000, 100), 'still in the player after Back');
 });
 
-if (TV) await r.step('live TV (TV): the Guide button of a channel row is reachable with the D-pad', async () => {
-  // Back from the player leaves focus in the side menu (the avatar) or nowhere
-  if (!/Kolnoa Test/.test(focusedLabel() || '')) { await focus(/^Live TV/, 'DPAD_UP', 8); await key('DPAD_RIGHT', 'DPAD_RIGHT'); }
-  await focus(/Kolnoa Test 1/, 'DPAD_UP');
-  await key('DPAD_RIGHT');
-  const f = focusedLabel() || '';
-  shot('06b-row-right');
-  assert(/^Guide$/.test(f), `Right from the channel row leaves focus on "${f.slice(0, 60)}": the row's Guide / Favourite buttons cannot be reached with a remote`);
+// A channel's options (programmes and catch-up, its number, favourite): Menu or a long OK on TV, a long press on a phone.
+const options = async (re) => {
+  if (TV) { await toTile(re); await key('MENU'); }
+  else { const n = await waitText(re, 10_000); assert(n, `no ${re} tile`); sh(`input swipe ${n.x} ${n.y} ${n.x} ${n.y} 900`); } // a long press
+  assert(await waitText(/^Programmes$/, 6000), `no options for ${re}`);
+};
+await step("live TV: a channel's options (Menu / long press): programmes, number, favourite", async () => {
+  await options(/Kolnoa Test 1/);
+  shot('06b-channel-options');
+  const opts = (dump() || []).map((n) => n.text).filter((t) => /^(Watch|Programmes|Channel number|Add to favourites|Remove from favourites)$/.test(t));
+  assert(opts.length >= 4, `options: ${opts.join(', ')}`);
+  await key('BACK'); await settle(600);
+  return opts.join(', ');
 });
 
-await r.step('live TV: guide → an earlier programme plays from the archive', async () => {
+await step('live TV: guide → an earlier programme plays from the archive', async () => {
   const before = (providerLog().match(/catchup/g) || []).length;
-  // Touch on both flavours: the D-pad cannot reach the button on TV (previous step)
-  const n = await waitText(/Kolnoa Test 1/, 10_000); const g = dump().filter((x) => x.desc === 'Guide').sort((a, b) => Math.abs(a.y - n.y) - Math.abs(b.y - n.y))[0]; sh(`input tap ${g.x} ${g.y}`);
+  await options(/Kolnoa Test 1/);
+  if (TV) { await focus(/^Programmes/, 'DPAD_DOWN', 4); await key('DPAD_CENTER'); } else await tap(/^Programmes$/);
   assert(await waitText(/On now · watch live/, 15_000), 'guide dialog never showed the current programme');
   shot('07-guide');
-  if (TV) { await key('DPAD_UP', 'DPAD_UP'); await sleep(400); assert(/⏪/.test(focusedLabel() || ''), `focus on ${focusedLabel()}`); await key('DPAD_CENTER'); }
+  if (TV) { await key('DPAD_UP', 'DPAD_UP'); assert(await focusIs(/⏪/), `focus on ${focusedLabel()}`); await key('DPAD_CENTER'); }
   else await tap(/⏪/);
-  const used = await waitFor(async () => (providerLog().match(/catchup/g) || []).length > before, 20_000);
+  const used = await waitFor(async () => (providerLog().match(/catchup/g) || []).length > before, 20_000, 200);
   const c = await playing(40_000);
   shot('07b-archive');
   assert(used, 'the provider never got a catch-up request');
   assert(c, 'the archive did not play');
-  for (let i = 0; i < 3 && !find(/Kolnoa Test 1/); i++) await key('BACK');
+  await toWall();
   return 'catch-up playing';
 });
 
 let ch2Id;
-await r.step('live TV: own channel number 12; the number keys reach it', async () => {
-  for (let i = 0; i < 3 && !find(/Kolnoa Test 1/); i++) await key('BACK');
-  const n = await waitText(/^Kolnoa Test 2$/, 10_000);
-  if (TV) { // the remote only: a tap would put the TV in touch mode for the steps after
-    if (!/Kolnoa Test/.test(focusedLabel() || '')) { await focus(/^Live TV/, 'DPAD_UP', 8); await key('DPAD_RIGHT', 'DPAD_RIGHT'); }
-    await focus(/Kolnoa Test 2/, 'DPAD_DOWN', 4);
-    await focus(/^Channel number$/, 'DPAD_RIGHT', 3);
-    await key('DPAD_CENTER');
-  } else {
-    const b = dump().filter((x) => x.desc === 'Channel number').sort((a, c) => Math.abs(a.y - n.y) - Math.abs(c.y - n.y))[0];
-    assert(b, 'no Channel number button on the row');
-    sh(`input tap ${b.x} ${b.y}`);
-  }
+await step('live TV: own channel number 12; the number keys reach it', async () => {
+  await toWall();
+  await options(/Kolnoa Test 2/); // the remote only on TV: a tap would put the TV in touch mode for the steps after
+  if (TV) { await focus(/^Channel number/, 'DPAD_DOWN', 4); await key('DPAD_CENTER'); } else await tap(/^Channel number$/);
   assert(await waitText(/Number for Kolnoa Test 2/, 6000), 'no number dialog');
-  await sleep(500); sh('input text 12'); await sleep(500);
+  await sleep(500); sh('input text 12'); await settle(500); // (the field takes focus and the keyboard comes up first)
   shot('07c-number');
   await key('ENTER'); // single-line field: Enter = Done = Save
   if (await waitText(/Number for Kolnoa Test 2/, 1500)) await tap(/^Save$/);
   const chs = await call('GET', '/api/iptv/channels');
   ch2Id = chs.find((c) => c.name === 'Kolnoa Test 2').id;
-  const nums = await waitFor(async () => { const x = (await call('GET', '/api/state?profile=' + await testerId(call))).profileData.tv.numbers; return x[ch2Id] === 12 && x; }, 6000);
+  const nums = await waitFor(async () => { const x = (await call('GET', '/api/state?profile=' + await testerId(call))).profileData.tv.numbers; return x[ch2Id] === 12 && x; }, 6000, 200);
   assert(nums, 'number not saved');
-  assert(await waitText(/^12$/, 5000), 'the row does not show 12');
-  if (TV) { await key('DPAD_LEFT', 'DPAD_LEFT'); await focus(/Kolnoa Test 1/, 'DPAD_UP', 4); await key('DPAD_CENTER'); } else await tap(/^Kolnoa Test 1$/);
+  assert(await waitText(/^12$/, 5000), 'the tile does not show 12');
+  if (TV) { await toTile(/Kolnoa Test 1/); await key('DPAD_CENTER'); } else await tap(/^Kolnoa Test 1$/);
   assert(await playing(30_000), 'channel 1 did not play');
   await key('1', '2');
   assert(await waitText(/^Kolnoa Test 2$/, 8000), '1 2 did not reach channel 2');
   assert(await playing(30_000), 'channel 2 did not play');
-  await sleep(3000); // watched long enough to count: the app reopens on it
-  for (let i = 0; i < 3 && !find(/Kolnoa Test 1/); i++) await key('BACK');
+  // Watched long enough to count (3 s, Live.kt): the app reopens on it. Waited for in the saved state rather than slept.
+  assert(await waitFor(async () => (await call('GET', '/api/state?profile=' + await testerId(call))).profileData.tv.recent?.[0] === ch2Id, 10_000, 200), 'channel 2 was not saved as the last watched');
+  await toWall();
   return 'Kolnoa Test 2 = 12';
 });
 
-await r.step('live TV: TV guide grid — pages in time; a future programme is set to record', async () => {
+await step('live TV: TV guide grid — pages in time; a future programme is set to record', async () => {
   if (TV) { // Back from the player can leave focus in the side menu: from there Right goes to the groups, Up from them to the button
     if (!/Kolnoa Test|channels|watched|Kolnoa test/.test(focusedLabel() || '')) { await focus(/^Live TV/, 'DPAD_UP', 8); await key('DPAD_RIGHT'); }
     else await key('DPAD_LEFT');
-    await focus(/^TV guide$/, 'DPAD_UP', 10); await key('DPAD_CENTER');
+    await focus(/^TV guide/, 'DPAD_UP', 10); await key('DPAD_CENTER');
   } else await tap(/^TV guide$/);
   assert(await waitText(/^Show 1-/, 15_000), 'the guide shows no programmes');
   const titles = () => new Set((dump() || []).map((x) => x.text).filter((t) => /^(● )?Show 1-/.test(t)));
   const first = titles();
   shot('07d-guide');
-  if (TV) { assert(/Show 1-/.test(focusedLabel() || ''), `focus on ${focusedLabel()}`); for (let i = 0; i < 8; i++) await key('DPAD_RIGHT'); }
+  if (TV) { assert(await focusIs(/Show 1-/), `focus on ${focusedLabel()}`); for (let i = 0; i < 8; i++) await key('DPAD_RIGHT'); }
   else { await tap(/^Later$/); await tap(/^Later$/); }
-  await sleep(800);
-  const later = [...titles()].filter((t) => !first.has(t));
+  const later = (await waitFor(async () => { const l = [...titles()].filter((t) => !first.has(t)); return l.length && l; }, 3000, 100)) || [];
   assert(later.length, 'the window did not move');
   shot('07e-guide-later');
   const before = (await call('GET', '/api/recordings')).length;
   const title = TV ? (focusedLabel() || '').match(/Show 1-\d\d:\d\d/)?.[0] : later.at(-1);
   if (TV) await key('DPAD_CENTER'); else await tap(new RegExp('^' + title + '$'));
-  const rec = await waitFor(async () => { const l = await call('GET', '/api/recordings'); return l.length > before && l.at(-1); }, 8000);
+  const rec = await waitFor(async () => { const l = await call('GET', '/api/recordings'); return l.length > before && l.at(-1); }, 8000, 200);
   assert(rec, 'no recording set from the guide');
   await call('POST', `/api/recordings/${rec.id}/stop`).catch(() => {});
   await call('DELETE', `/api/recordings/${rec.id}`).catch(() => {});
@@ -403,21 +546,20 @@ await r.step('live TV: TV guide grid — pages in time; a future programme is se
   return `${later.length} later programmes; set “${rec.title}”`;
 });
 
-await r.step('movie: preview card → Watch → automatic source (404 skipped)', async () => {
-  if (TV) { await key('DPAD_LEFT', 'DPAD_LEFT'); await focus(/^Home$/, 'DPAD_UP'); await key('DPAD_CENTER'); await waitText(/Test movies/, 15_000); await focus(/Test Movie/, 'DPAD_RIGHT', 3); await sleep(1200); shot('06d-poster-focus'); await key('DPAD_CENTER'); } // Right from the rail lands on the first poster once the rows are there
+await step('movie: preview card → Watch → automatic source (404 skipped)', async () => {
+  if (TV) { await key('DPAD_LEFT', 'DPAD_LEFT'); await focus(/^Home$/, 'DPAD_UP'); await key('DPAD_CENTER'); await waitText(/Test movies/, 15_000); await focus(/Test Movie/, 'DPAD_RIGHT', 3); await sleep(1200); shot('06d-poster-focus'); await key('DPAD_CENTER'); } // Right from the rail lands on the first poster once the rows are there (1.2 s: the picture and the focus glow, for looking at)
   else { // tap the poster picture (its label under it is not part of the tile), not the featured banner's title
     await tap(/^Home$/); await waitText(/Test movies/, 15_000);
     const n = (dump() || []).filter((x) => /^Test Movie$/.test(x.desc)).sort((p, q) => q.y - p.y)[0];
-    assert(n, 'no Test Movie poster'); sh(`input tap ${n.x} ${n.y}`); await sleep(600);
+    assert(n, 'no Test Movie poster'); touch(n.x, n.y); await settle(600);
   }
   // The poster opens its card: synopsis, cast, Watch (focused on TV) / Browse; the movie starts muted on top.
   if (!await waitText(/^Watch$|^Resume$/, 20_000)) {
     shot('07-no-card');
-    let out; try { out = sh('uiautomator dump /sdcard/k.xml'); } catch (e) { out = String(e.stderr || e.message); }
-    assert(false, `no preview card with Watch (picture 07-no-card; uiautomator: ${String(out).trim().slice(0, 200)})`);
+    assert(false, `no preview card with Watch (picture 07-no-card; on screen: ${(dump() || []).map(label).filter(Boolean).join(' | ').slice(0, 200)})`);
   }
   assert(await waitText(/Starring/, 5000), 'card has no cast line');
-  await sleep(4000);
+  await waitFor(async () => plog().find((l) => /preview frame pos=/.test(l)), 4000, 200); // the movie's picture in the card (was: 4 s)
   shot('07-card');
   await openWatch();
   const t0 = Date.now();
@@ -430,20 +572,21 @@ await r.step('movie: preview card → Watch → automatic source (404 skipped)',
 
 // Subtitle cues change every 5 s (test/fake-provider.mjs); a picture every ~2.5 s catches each of the six Hebrew lines.
 /** Back until Home shows: the card opens the player from Home, so one Back (two when the controls are up). One more leaves the app. */
-async function toHome() { for (let i = 0; i < 3 && !find(/Test movies/); i++) { await key('BACK'); await sleep(1500); } }
+async function toHome() { for (let i = 0; i < 3 && !find(/Test movies/); i++) { await key('BACK'); await waitText(/Test movies/, 1500); } }
 // Card → Watch. The card's player is handed to the full-screen one (same stream, no new load).
 async function openWatch() {
   assert(await waitText(/^Watch$|^Resume$/, 20_000), 'no preview card with Watch');
   if (TV) await key('DPAD_CENTER'); else await tap(/^Watch$|^Resume$/);
 }
-const subShots = async (name) => { for (let i = 1; i <= 13; i++) { shot(`08s-${name}-${String(i).padStart(2, '0')}`); await sleep(1800); } };
+// (A cue lasts 2-4.5 s of each 5; 13 pictures 2.5 s apart cover 6+ cues, so each of the six Hebrew lines is caught. Content time: it cannot be shorter.)
+const subShots = async (name) => { for (let i = 1; i <= 13; i++) { shot(`08s-${name}-${String(i).padStart(2, '0')}`); await sleep(2500); } };
 
-await r.step('movie: Hebrew punctuation, file typed like most real Hebrew subtitles', async () => {
+await step('movie: Hebrew punctuation, file typed like most real Hebrew subtitles', async () => {
   await subShots('reversed');
   return 'pictures 08s-reversed-*: punctuation on the left end of each Hebrew line, dialogue dashes on the right';
 });
 
-await r.step('movie: Source picker lists the sources', async () => {
+await step('movie: Source picker lists the sources', async () => {
   if (TV) { await key('DPAD_DOWN'); await focus(/Source \d\/\d/, 'DPAD_RIGHT'); await key('DPAD_CENTER'); } // Down shows hidden controls and does nothing when they are up (Center would pause; Left/Right seek)
   else { await key('MEDIA_PAUSE'); await showControls(/Source \d\/\d/); await tap(/Source \d\/\d/); } // paused, the controls stay up and the screen can be read
   const ok = await waitText(/broken link/, 8000);
@@ -452,7 +595,7 @@ await r.step('movie: Source picker lists the sources', async () => {
   await key('BACK');
 });
 
-await r.step('movie: "Picture and speed" menu', async () => {
+await step('movie: "Picture and speed" menu', async () => {
   if (TV) { await key('DPAD_DOWN'); await focus(/Picture and speed/, 'DPAD_RIGHT', 8); await key('DPAD_CENTER'); } // (with the controls hidden, Left/Right would seek the video)
   else { await showControls(/Picture and speed/); await tap(/Picture and speed/); }
   const ok = await waitText(/Fill the screen/, 8000);
@@ -464,11 +607,11 @@ await r.step('movie: "Picture and speed" menu', async () => {
   return `choices on screen: ${seen.join(', ')}`;
 });
 
-await r.step('movie: Fit / Fill / Stretch button in the controls cycles the picture', async () => {
+await step('movie: Fit / Fill / Stretch button in the controls cycles the picture', async () => {
   const seen = [];
   if (TV) { // paused meanwhile: the 2-minute test movie must not run out before the progress step
     await key('MEDIA_PAUSE'); await key('DPAD_DOWN'); await focus(/^Fit$/, 'DPAD_RIGHT', 10);
-    for (const want of [/^Fill$/, /^Stretch$/, /^Fit$/]) { await key('DPAD_CENTER'); await sleep(600); if (want.test(focusedLabel() || '')) seen.push(want.source.slice(1, -1)); if (seen.length === 1) shot('09c-fill'); }
+    for (const want of [/^Fill$/, /^Stretch$/, /^Fit$/]) { await key('DPAD_CENTER'); if (await focusIs(want, 1500)) seen.push(want.source.slice(1, -1)); if (seen.length === 1) shot('09c-fill'); }
     await key('MEDIA_PLAY');
   } else {
     await key('MEDIA_PAUSE'); await showControls(/^Fit$/);
@@ -479,20 +622,20 @@ await r.step('movie: Fit / Fill / Stretch button in the controls cycles the pict
   return 'Fit → Fill → Stretch → Fit (picture 09c: filled)';
 });
 
-if (!TV) await r.step('phone: swipe down on the right half → volume overlay, left half → brightness overlay', async () => {
+if (!TV) await step('phone: swipe down on the right half → volume overlay, left half → brightness overlay', async () => {
   await showControls(/Source \d\/\d/); // the player must be in front
   const { w, h } = frame();
   const vol = () => +/volume is (\d+)/.exec(sh('cmd media_session volume --stream 3 --get'))[1];
   const out = [];
-  for (let i = 0; i < 6; i++) sh('input keyevent KEYCODE_VOLUME_UP'); // start above 0: an earlier run can leave the emulator silent
-  await sleep(1500); // let the system volume panel close
+  // Start above 0 (an earlier run can leave the emulator silent). Set directly: the volume keys bring up the system's volume
+  // panel over the right half, where the swipe goes (and it stays up longer while the test agent is connected).
+  sh('cmd audio set-volume 3 10'); // (cmd media_session volume --set does nothing on Android 16)
   for (const [kind, x] of [['volume', 0.8], ['brightness', 0.2]]) {
     const v0 = vol();
     // Swipe down (quieter / darker).
-    const sw = spawn(ADB, ['-s', SERIAL, 'shell', `input swipe ${Math.round(w * x)} ${Math.round(h * 0.25)} ${Math.round(w * x)} ${Math.round(h * 0.6)} 6000`], { stdio: 'ignore' });
-    await sleep(1500);
-    let seen = null;
-    for (let i = 0; i < 4 && !seen; i++) seen = find(new RegExp('^' + kind + '$'));
+    // (the finger stays down 2.5 s: long enough to read the overlay with the agent; it was 6 s for slow uiautomator reads)
+    const sw = spawn(ADB, ['-s', SERIAL, 'shell', `input swipe ${Math.round(w * x)} ${Math.round(h * 0.25)} ${Math.round(w * x)} ${Math.round(h * 0.6)} 2500`], { stdio: 'ignore' });
+    const seen = await waitText(new RegExp('^' + kind + '$'), 2300);
     shot(`09c-swipe-${kind}`);
     await new Promise((res) => sw.on('exit', res));
     const v1 = vol();
@@ -504,16 +647,17 @@ if (!TV) await r.step('phone: swipe down on the right half → volume overlay, l
   return out.join(', ');
 });
 
-await r.step('movie: progress saved', async () => {
-  await sleep(11_000);
+await step('movie: progress saved', async () => {
+  // The player saves the position when it closes (and every 10 s while playing): leave, then read the library (it was:
+  // play 11 s more, leave, read).
   await toHome();
-  const st = await call('GET', '/api/state?profile=' + await testerId(call));
-  const s = st.profileData?.library?.ktm1?.state;
+  const s = (await waitFor(async () => { const x = (await call('GET', '/api/state?profile=' + await testerId(call))).profileData?.library?.ktm1?.state; return x?.timeOffset > 5 && x; }, 11_000, 200))
+    || (await call('GET', '/api/state?profile=' + await testerId(call))).profileData?.library?.ktm1?.state;
   assert(s?.timeOffset > 5, 'no saved position: ' + JSON.stringify(s));
   return `timeOffset ${Math.round(s.timeOffset)} s`;
 });
 
-await r.step('movie: Hebrew punctuation, file typed right to left (Subtitle check)', async () => {
+await step('movie: Hebrew punctuation, file typed right to left (Subtitle check)', async () => {
   if (TV) {
     await key('DPAD_LEFT', 'DPAD_LEFT'); await focus(/^Home$/, 'DPAD_UP'); await key('DPAD_CENTER'); await waitText(/Test movies/, 15_000);
     // Continue watching (one tile) sits above Test movies now: Right until a row ends, then Down a row, then Right again.
@@ -523,12 +667,12 @@ await r.step('movie: Hebrew punctuation, file typed right to left (Subtitle chec
       prev = prev === 'DPAD_RIGHT' && l === last ? 'DPAD_DOWN' : 'DPAD_RIGHT';
       await key(prev); last = l;
     }
-    assert(/Subtitle check/.test(focusedLabel() || ''), 'could not reach the Subtitle check poster');
+    assert(await focusIs(/Subtitle check/), 'could not reach the Subtitle check poster');
     await key('DPAD_CENTER');
   } else {
     await tap(/^Home$/);
     const { w, h } = frame();
-    sh(`input swipe ${w >> 1} ${Math.round(h * 0.8)} ${w >> 1} ${Math.round(h * 0.35)} 400`); await sleep(1200);
+    sh(`input swipe ${w >> 1} ${Math.round(h * 0.8)} ${w >> 1} ${Math.round(h * 0.35)} 400`); await settle(1200);
     await tap(/Subtitle check/);
   }
   await openWatch();
@@ -540,12 +684,12 @@ await r.step('movie: Hebrew punctuation, file typed right to left (Subtitle chec
 
 // ---- Languages (ktm3): embedded English flagged default, addon Hebrew tagged "Hebrew", two audio tracks.
 async function pickIn(button, item) {
-  if (TV) { await key('DPAD_DOWN'); await focus(new RegExp(button), 'DPAD_RIGHT', 10); await key('DPAD_CENTER'); await sleep(800); await focus(item, 'DPAD_DOWN', 12); await key('DPAD_CENTER'); }
-  else { await key('MEDIA_PAUSE'); await showControls(new RegExp(button)); await tap(new RegExp(button)); await sleep(800); await tap(item); await key('MEDIA_PLAY'); } // paused, uiautomator can read the screen
+  if (TV) { await key('DPAD_DOWN'); await focus(new RegExp(button), 'DPAD_RIGHT', 10); await key('DPAD_CENTER'); await waitText(item, 3000); await focus(item, 'DPAD_DOWN', 12); await key('DPAD_CENTER'); }
+  else { const b = new RegExp(`^${button}$`); await key('MEDIA_PAUSE'); await showControls(b); await tap(b); await tap(item); await key('MEDIA_PLAY'); } // paused, the screen holds still (whole label: "Subtitles synced …" is a message, not the button)
 }
 const switched = async (what, since, ok) => {
-  const got = await waitFor(async () => plog().slice(since).find(ok), 10_000, 700);
-  await sleep(4000);
+  const got = await waitFor(async () => plog().slice(since).find(ok), 10_000, 200);
+  await sleep(4000); // watching for a reload, a jump or a stall after the switch
   const after = plog().slice(since);
   assert(got, `${what}: the player never reported the new track (${after.join(' / ')})`);
   const jumps = after.filter((l) => /discontinuity| state=1 /.test(l));
@@ -557,7 +701,7 @@ const switched = async (what, since, ok) => {
   return `${what}: no reload, no seek${stall ? `, renderer re-enabled in ${stall} ms` : ', no buffering'}`;
 };
 
-await r.step('languages: Hebrew addon subtitles start over the default-flagged English', async () => {
+await step('languages: Hebrew addon subtitles start over the default-flagged English', async () => {
   sh('logcat -c');
   if (TV) {
     await key('DPAD_LEFT', 'DPAD_LEFT'); await focus(/^Home$/, 'DPAD_UP'); await key('DPAD_CENTER'); await waitText(/Test movies/, 15_000);
@@ -567,18 +711,18 @@ await r.step('languages: Hebrew addon subtitles start over the default-flagged E
       prev = prev === 'DPAD_RIGHT' && l === last ? 'DPAD_DOWN' : 'DPAD_RIGHT';
       await key(prev); last = l;
     }
-    assert(/Languages/.test(focusedLabel() || ''), 'could not reach the Languages poster');
+    assert(await focusIs(/Languages/), 'could not reach the Languages poster');
     await key('DPAD_CENTER');
   } else {
     await tap(/^Home$/);
     const { w, h } = frame();
-    sh(`input swipe ${w >> 1} ${Math.round(h * 0.8)} ${w >> 1} ${Math.round(h * 0.35)} 400`); await sleep(1200);
-    if (!find(/Languages/)) { sh(`input swipe ${Math.round(w * 0.8)} ${Math.round(h * 0.5)} ${Math.round(w * 0.2)} ${Math.round(h * 0.5)} 400`); await sleep(1000); }
+    sh(`input swipe ${w >> 1} ${Math.round(h * 0.8)} ${w >> 1} ${Math.round(h * 0.35)} 400`); await settle(1200);
+    if (!find(/Languages/)) { sh(`input swipe ${Math.round(w * 0.8)} ${Math.round(h * 0.5)} ${Math.round(w * 0.2)} ${Math.round(h * 0.5)} 400`); await settle(1000); }
     await tap(/Languages/);
   }
   await openWatch();
   assert(await playing(60_000), 'Languages never played');
-  const ext = await waitFor(async () => plog().find((l) => /external subtitles lang=Hebrew/.test(l)), 20_000, 1000);
+  const ext = await waitFor(async () => plog().find((l) => /external subtitles lang=Hebrew/.test(l)), 20_000, 500);
   await sleep(2500);
   shot('10-languages-hebrew');
   const english = plog().filter((l) => /tracks text=\[[^\]]*\ben/.test(l));
@@ -588,8 +732,10 @@ await r.step('languages: Hebrew addon subtitles start over the default-flagged E
   return `Hebrew chosen${english.length ? ', the embedded English decoded hidden as the timing reference' : ''} (picture 10 should show Hebrew)`;
 });
 
-await r.step('languages: the Hebrew file (2 s late) is synced to the embedded English, during the start', async () => {
+await step('languages: the Hebrew file (2 s late) is synced to the embedded English, during the start', async () => {
   // The English track is read from the file itself as soon as its tracks are known (no need to wait for it to play).
+  // Once a second (each look reads the device's whole log: more often slows the phone while it reads the English track;
+  // the time asserted comes from the log's own stamps, not from when it is looked at).
   const sync = await waitFor(async () => plog().find((l) => /subtitle sync .*"applied":true/.test(l)), 60_000, 1000);
   await sleep(1500); shot('10b-languages-synced');
   const log = plog();
@@ -604,7 +750,7 @@ await r.step('languages: the Hebrew file (2 s late) is synced to the embedded En
   return `offset ${o} s, ${took.toFixed(1)} s after the file was chosen; ${read.replace(/.*subtitle reference /, 'read ')} (picture 10b: Hebrew on time)`;
 });
 
-await r.step('languages: switching subtitles to the embedded English keeps playing in place', async () => {
+await step('languages: switching subtitles to the embedded English keeps playing in place', async () => {
   const n = plog().length;
   await pickIn('Subtitles', /^English/);
   // The English track is already selected (hidden, as the sync reference): picking it just turns the addon file off and shows it.
@@ -615,7 +761,7 @@ await r.step('languages: switching subtitles to the embedded English keeps playi
   return out;
 });
 
-await r.step('languages: switching audio keeps playing in place', async () => {
+await step('languages: switching audio keeps playing in place', async () => {
   const n = plog().length;
   try {
     await pickIn('Audio', /^Hebrew/);
@@ -623,25 +769,26 @@ await r.step('languages: switching audio keeps playing in place', async () => {
   } finally { await toHome(); }
 });
 
-await r.step('recording on the device (no ffmpeg)', async () => {
+await step('recording on the device (no ffmpeg)', async () => {
   const chs = await call('GET', '/api/iptv/channels');
   const now = Date.now();
   const rec = await call('POST', '/api/recordings', { ch: chs[0].id, title: 'Device recording', start: now, end: now + 600_000 });
-  await sleep(20_000);
+  // The recorder counts bytes as it writes (recorder.js): stop once three 2 s segments are on disk (it was: 20 s).
+  await waitFor(async () => (await call('GET', '/api/recordings')).find((x) => x.id === rec.id && x.status === 'recording' && x.bytes > 300_000), 30_000, 250);
   await call('POST', `/api/recordings/${rec.id}/stop`); // recordings keep 3 min of padding unless stopped
-  const done = await waitFor(async () => (await call('GET', '/api/recordings')).find((x) => x.id === rec.id && ['done', 'failed'].includes(x.status)), 30_000, 2000);
+  const done = await waitFor(async () => (await call('GET', '/api/recordings')).find((x) => x.id === rec.id && ['done', 'failed'].includes(x.status)), 30_000, 250);
   assert(done?.status === 'done' && done.bytes > 100_000, 'recording: ' + JSON.stringify(done || (await call('GET', '/api/recordings')).find((x) => x.id === rec.id)));
   return `${(done.bytes / 1e6).toFixed(1)} MB`;
 });
 
-await r.step('settings reachable', async () => {
+await step('settings reachable', async () => {
   if (TV) { await key('DPAD_LEFT', 'DPAD_LEFT'); await focus(/^Settings$/, 'DPAD_DOWN'); await key('DPAD_CENTER'); } else await tap(/^Settings$/);
   assert(await waitText(/Sign in with Stremio|Stremio account/, 10_000), 'Settings has no Stremio section');
   shot('10-settings');
 });
 
-await r.step('profiles: Switch profile → Manage profiles → edit dialog → pick Tester again', async () => {
-  if (TV) { await key('DPAD_RIGHT'); await focus(/Switch profile/, 'DPAD_UP', 3); await key('DPAD_CENTER'); } else await tap(/Switch profile/);
+await step('profiles: Switch profile → Manage profiles → edit dialog → pick Tester again', async () => {
+  if (TV) { await intoPage(); await focus(/Switch profile/, 'DPAD_UP', 3); await key('DPAD_CENTER'); } else await tap(/Switch profile/);
   assert(await waitText(/Who's watching/, 10_000), 'Switch profile did not open the picker');
   if (TV) { await focus(/^Manage profiles$/, 'DPAD_DOWN', 2); await key('DPAD_CENTER'); } else await tap(/^Manage profiles$/);
   assert(await waitText(/^Done$/, 8000), 'manage mode did not start (no Done button)');
@@ -651,7 +798,7 @@ await r.step('profiles: Switch profile → Manage profiles → edit dialog → p
   assert(await waitText(/Edit Tester/, 8000), 'no "Edit Tester" dialog');
   shot('12-edit-profile');
   const fields = ['Name', 'Kids profile', 'Delete profile'].filter((t) => find(new RegExp(t)));
-  for (let i = 0; i < 3 && find(/Edit Tester/); i++) { await key('BACK'); await sleep(800); } // the first Back only hides the on-screen keyboard (the name field is focused on open)
+  for (let i = 0; i < 3 && find(/Edit Tester/); i++) { await key('BACK'); await settle(800); } // the first Back only hides the on-screen keyboard (the name field is focused on open)
   assert(await waitText(/^Done$/, 8000), 'Back from the editor left manage mode');
   if (TV) { await focus(/^Done$/, 'DPAD_DOWN', 3); await key('DPAD_CENTER'); } else await tap(/^Done$/);
   assert(await waitText(/Who's watching/, 8000), 'Done did not return to the picker');
@@ -660,19 +807,19 @@ await r.step('profiles: Switch profile → Manage profiles → edit dialog → p
   return `editor shows: ${fields.join(', ')}`;
 });
 
-await r.step('settings: Browse addons dialog opens', async () => {
+await step('settings: Browse addons dialog opens', async () => {
   // Touch-scroll and tap on both flavours: with the D-pad on TV the focused text fields of the "Add a playlist" form swallow Up/Down (see the report).
   if (TV) { await key('DPAD_LEFT', 'DPAD_LEFT'); await focus(/^Settings$/, 'DPAD_DOWN'); await key('DPAD_CENTER'); } else await tap(/^Settings$/);
   assert(await scrollTo(/Browse addons/), 'no "Browse addons" button in Settings');
   await tap(/Browse addons/);
   assert(await waitText(/^Official$/, 10_000), 'the addon browser did not open');
-  const list = await waitFor(async () => find(/Install|Installed|Set up on stremio/) || find(/Couldn't load the list/), 20_000, 1000);
+  const list = await waitFor(async () => find(/Install|Installed|Set up on stremio/) || find(/Couldn't load the list/), 20_000, 200);
   shot('13-addon-browser');
   await key('BACK');
   return list ? (/Couldn't/.test(label(list)) ? 'dialog opens; list failed to load (no internet?)' : 'dialog opens, Official list loaded') : 'dialog opens; list still loading after 20 s';
 });
 
-await r.step('start: the app opens on Home, not Live TV, by default', async () => {
+await step('start: the app opens on Home, not Live TV, by default', async () => {
   const pid = await testerId(call);
   assert((await call('GET', '/api/state?profile=' + pid)).profileData.settings.startOnLive === false, 'startOnLive is on by default');
   await launch();
@@ -684,11 +831,11 @@ await r.step('start: the app opens on Home, not Live TV, by default', async () =
   return 'Home';
 });
 
-await r.step('with "Start on the last TV channel watched" on, the app starts on the last channel watched', async () => {
+await step('with "Start on the last TV channel watched" on, the app starts on the last channel watched', async () => {
   const pid = await testerId(call);
   await call('PUT', `/api/p/${pid}/settings`, { startOnLive: true });
   await launch();
-  const on = await waitFor(async () => { const d = dump() || []; return d.some((x) => /other channels/.test(x.text)) && (d.find((x) => /^Kolnoa Test \d$/.test(x.text))?.text || '?'); }, 30_000);
+  const on = await waitFor(async () => { const d = dump() || []; return d.some((x) => /other channels/.test(x.text)) && (d.find((x) => /^Kolnoa Test \d$/.test(x.text))?.text || '?'); }, 30_000, 100);
   assert(on, 'did not open in the player');
   assert(on === 'Kolnoa Test 2', `opened on ${on}, not the last channel watched (Kolnoa Test 2)`);
   assert(await playing(30_000), 'the channel did not play');
@@ -698,30 +845,37 @@ await r.step('with "Start on the last TV channel watched" on, the app starts on 
   await call('PUT', `/api/p/${pid}/settings`, { startOnLive: false });
 });
 
-await r.step('playlists: removing one takes its channels, favourites and numbers out of Live TV at once, and after a restart', async () => {
+await step('playlists: removing one takes its channels, favourites and numbers out of Live TV at once, and after a restart', async () => {
   const { first, second, id } = await addSecond(call, `10.0.2.2:${new URL(PROVIDER).port}`);
   const pid = await testerId(call);
   await call('PUT', `/api/p/${pid}/tv`, { ...savedFor(first, second), hidden: [] });
   await call('PUT', `/api/p/${pid}/settings`, { startOnLive: false });
   const openLive = async () => {
     if (TV) { await key('DPAD_LEFT', 'DPAD_LEFT'); await focus(/^Live TV/, 'DPAD_UP', 8); await key('DPAD_CENTER'); } else await tap(/^Live TV$/);
-    assert(await waitText(/^Kolnoa Test 1$/, 20_000), 'Live TV did not open');
-    await sleep(1500);
-    const seen = new Set((dump() || []).map((n) => n.text));
+    assert(await waitText(/^Kolnoa Test 1(,|$)/, 20_000), 'Live TV did not open: ' + focusedLabel());
+    // after the tap on Remove (touch mode) focus can stay in the side menu, which then covers the first tiles
+    if (TV) await intoPage();
+    // (a channel tile is one node: its name can be in its description, "Second 1, now: …", rather than its own text)
+    let seen = new Set();
+    await waitFor(async () => { seen = new Set((dump() || []).flatMap((n) => [n.text, ...n.desc.split(/, now: |, /)])); return seen.has('40') && seen.has('41'); }, 11_500, 100); // the wall settles after a removal
+    await settle(1500); // and the second playlist's tiles, when there is one, have come in too
+    seen = new Set((dump() || []).flatMap((n) => [n.text, ...n.desc.split(/, now: |, /)]));
+    if (!(seen.has('40') && seen.has('41'))) shot('17x-numbers-missing');
     assert(seen.has('40') && seen.has('41'), 'the numbers of the other playlist are gone: ' + [...seen].join(' | '));
     return ['Second 1', 'Second list'].filter((t) => seen.has(t));
   };
   await launch();
   await waitText(/Test movies/, 30_000);
-  assert((await openLive()).includes('Second 1'), 'the second playlist never showed'); // (on a phone its group chip can be off-screen)
+  const firstSeen = await openLive();
+  assert(firstSeen.includes('Second 1'), 'the second playlist never showed: ' + (dump() || []).map(label).filter(Boolean).join(' | ').slice(0, 600)); // (on a phone its group chip can be off-screen)
   shot('15-two-playlists');
   if (TV) { await key('DPAD_LEFT', 'DPAD_LEFT'); await focus(/^Settings$/, 'DPAD_DOWN'); await key('DPAD_CENTER'); } else await tap(/^Settings$/);
   await waitText(/Stremio account/, 15_000);
   assert(await scrollTo(/^Second$/), 'the playlist is not in Settings');
   const d = dump(), row = d.find((n) => n.text === 'Second');
   const b = d.filter((n) => n.desc === 'Remove').sort((p, q) => Math.abs(p.y - row.y) - Math.abs(q.y - row.y))[0];
-  sh(`input tap ${b.x} ${b.y}`);
-  assert(await waitFor(async () => { const x = dump(); return x && !x.some((n) => n.text === 'Second'); }, 10_000), 'still listed in Settings');
+  touch(b.x, b.y);
+  assert(await waitFor(async () => { const x = dump(); return x && !x.some((n) => n.text === 'Second'); }, 10_000, 100), 'still listed in Settings');
   shot('16-removed');
   let left = await openLive();
   shot('17-one-playlist');
@@ -734,16 +888,16 @@ await r.step('playlists: removing one takes its channels, favourites and numbers
   assert(!left.length, 'back after a restart: ' + left);
 });
 
-if (TV) await r.step('playlists (TV): Add playlist with the remote keeps focus on the button and shows "added"', async () => {
+if (TV) await step('playlists (TV): Add playlist with the remote keeps focus on the button and shows "added"', async () => {
   // Bug seen on a real TV: the button turned disabled while adding, focus fell to the side menu, the next OK left Settings.
   await key('DPAD_LEFT', 'DPAD_LEFT'); await focus(/^Settings$/, 'DPAD_DOWN'); await key('DPAD_CENTER');
   await waitText(/Stremio account/, 15_000);
   assert(await scrollTo(/^Playlist URL/), 'no playlist URL field');
-  await tap(/^Playlist URL/);
+  await tap(/^Playlist URL/); await sleep(400); // the keyboard comes up
   sh(`input text 'http://10.0.2.2:${new URL(PROVIDER).port}/list2.m3u'`);
   // Tab steps field → field → button (Up/Down stay inside a text field on the emulator); each Back hides the keyboard Tab opened.
   await key('BACK', 'TAB', 'BACK', 'TAB');
-  assert(/Add playlist/.test(focusedLabel() || ''), `the remote is on ${focusedLabel()}, not Add playlist`);
+  assert(await focusIs(/Add playlist/), `the remote is on ${focusedLabel()}, not Add playlist`);
   await key('DPAD_CENTER');
   assert(await waitText(/Playlist added/, 15_000), 'no "Playlist added" message');
   shot('18-playlist-added');
@@ -755,19 +909,24 @@ if (TV) await r.step('playlists (TV): Add playlist with the remote keeps focus o
 });
 
 // Debug builds read the release feed's address from files/update-api: here the fake one (v99).
-await r.step('updates: a found update pops up on start with its notes; "Remind me later" hides it, also after a restart', async () => {
-  const start = async () => { await launch(); if (await waitText(/other channels/, 10_000)) await key('BACK'); }; // it may open in the last channel
+await step('updates: a found update pops up on start with its notes; "Remind me later" hides it, also after a restart', async () => {
+  // It may open in the last channel (Back leaves it): wait for whichever shows first.
+  const start = async () => { await launch(); if (find(/other channels/, await waitFor(async () => { const d = dump(); return d?.some((x) => /other channels|Test movies|Update available/.test(label(x))) && d; }, 10_000, 100))) await key('BACK'); };
   sh(`am force-stop ${PKG}`);
   sh(`run-as ${PKG} sh -c 'rm -f shared_prefs/kolnoa_update.xml; mkdir -p files; echo http://10.0.2.2:${new URL(PROVIDER).port}/gh/latest > files/update-api'`);
+  const t0 = Date.now();
   await start();
   assert(await waitText(/Update available/, 30_000), 'no update pop-up');
+  const took = Date.now() - t0; // the app looks 4 s after start (Updater.kt), then fetches
   assert(await waitText(/Fake release for the update test/, 3_000), 'the pop-up has no (English) release notes');
   assert(!(dump() || []).some((x) => /מזויפת/.test(x.text)), 'the Hebrew notes were shown on an English device');
   shot('19-update-popup');
-  if (TV) { assert(/^Update/.test(focusedLabel() || ''), `the remote is on ${focusedLabel()}, not Update`); await focus(/Remind me later/, 'DPAD_RIGHT', 3); await key('DPAD_CENTER'); }
+  if (TV) { assert(await focusIs(/^Update/), `the remote is on ${focusedLabel()}, not Update`); await focus(/Remind me later/, 'DPAD_RIGHT', 3); await key('DPAD_CENTER'); }
   else await tap(/^Remind me later$/);
-  assert(await waitFor(async () => !(dump() || []).some((x) => /Update available/.test(x.text)), 5_000), 'the pop-up stayed');
-  await start(); await sleep(9000);
+  assert(await waitFor(async () => !(dump() || []).some((x) => /Update available/.test(x.text)), 5_000, 100), 'the pop-up stayed');
+  return `pop-up ${(took / 1000).toFixed(1)} s after start; not back ${(Math.min(9000, took + 2000) / 1000).toFixed(1)} s after a restart`;
+  // As long as the pop-up took to come the first time, and 2 s more (it was a fixed 9 s): it would have come back by then.
+  const t1 = Date.now(); await start(); await sleep(Math.max(0, Math.min(9000, took + 2000) - (Date.now() - t1)));
   assert(!(dump() || []).some((x) => /Update available/.test(x.text)), 'the pop-up came back after "Remind me later"');
   sh(`run-as ${PKG} rm -f files/update-api`);
 });
@@ -775,13 +934,15 @@ await r.step('updates: a found update pops up on start with its notes; "Remind m
 await finish();
 
 async function finish() {
-  await r.step('app still alive (no crash)', async () => {
+  await step('app still alive (no crash)', async () => {
     const pid = sh(`pidof ${PKG}`);
     const crash = sh(`logcat -d -b crash`);
     assert(pid, 'app process is gone');
     assert(!crash.includes(PKG), crash.slice(0, 800));
     return `pid ${pid}`;
   });
+  agent('drain', 120_000); // the screenshots still being taken
+  agentProc?.kill();
   if (!args.has('--keep')) {
     if (REAL) sh(`pm clear ${PKG}`); // discard the test copy of configured addon URLs
     try { execFileSync(ADB, ['-s', SERIAL, 'emu', 'kill'], { timeout: 20_000 }); } catch {} // the console call can hang on a busy emulator

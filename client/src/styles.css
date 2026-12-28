@@ -478,6 +478,13 @@ input[type=range]::-moz-range-thumb { width: 14px; height: 14px; border-radius: 
 .pv-bg { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: cover; animation: pv-drift 24s ease-out both; }
 @keyframes pv-drift { from { transform: scale(1.12); } to { transform: scale(1); } }
 .pv-media .player { position: absolute; inset: 0; background: transparent; }
+/* backdrop -> black -> picture: the art fades to black, then the first frames fade up out of it (never a hard cut) */
+.pv-media::before { content: ''; position: absolute; inset: 0; background: #000; opacity: 0; transition: opacity .01s; }
+.pv-media:has(.player[data-frame=yes])::before { opacity: 1; }
+.pv-bg { transition: opacity .3s linear; }
+.pv-media:has(.player[data-frame=yes]) .pv-bg { opacity: 0; }
+.player.preview video { opacity: 0; transition: opacity .12s linear; }
+.player.preview[data-frame=yes] video { opacity: 1; transition: opacity .34s .28s linear; }
 .player.preview { pointer-events: none; animation: fade-in .8s var(--ease-out); }
 .player.preview video { object-fit: cover !important; }
 .player.preview .player-top, .player.preview .player-bottom, .player.preview .source-status, .player.preview .toast,
@@ -510,6 +517,9 @@ input[type=range]::-moz-range-thumb { width: 14px; height: 14px; border-radius: 
 .loading-hero { position: absolute; inset: 0; display: grid; place-items: end start; padding: 0 7vw 12vh; pointer-events: none; animation: fade-in .4s var(--ease-out); }
 .lh-bg { position: absolute; inset: 0; background: center / cover no-repeat; filter: blur(2px) brightness(.42) saturate(1.1); transform: scale(1.06); animation: pv-drift 30s ease-out both; }
 .loading-hero::after { content: ''; position: absolute; inset: 0; background: linear-gradient(to top, rgba(0,0,0,.85), rgba(0,0,0,.1) 60%), linear-gradient(to right, rgba(0,0,0,.6), transparent 60%); }
+.loading-hero.out { animation: hero-leave .62s linear forwards; }
+.loading-hero.out::before { content: ''; position: absolute; inset: 0; z-index: 2; background: #000; animation: fade-in .28s linear both; }
+@keyframes hero-leave { 0%, 45% { opacity: 1; } 100% { opacity: 0; } }
 .lh-info { position: relative; z-index: 1; display: grid; gap: 10px; max-width: 560px; animation: pv-rise .6s .1s var(--ease-out) both; }
 .lh-info h2 { font-size: clamp(28px, 4vw, 52px); }
 .lh-info p { margin: 0; color: #ddd; font-size: 17px; }

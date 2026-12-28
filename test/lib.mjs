@@ -10,8 +10,14 @@ export const OUT = path.join(ROOT, 'test', '.out');
 export const RUN = path.join(ROOT, 'test', '.run');
 // FAKE_PORT: Windows reserves whole port ranges on some machines (8885-8984 here), which makes 8901 fail with EACCES.
 export const PROVIDER = `http://127.0.0.1:${process.env.FAKE_PORT || 8901}`;
+// One log per provider: suites running at the same time (test/all.mjs) each have their own provider and count only their requests.
+const PROVIDER_LOG = path.join(OUT, `provider-${process.env.FAKE_PORT || 8901}.log`);
 fs.mkdirSync(OUT, { recursive: true });
-export const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+// Where the time goes: ms per kind of wait or probe, per step (in the suite's JSON) and in total.
+export const prof = {};
+export const tally = (k, ms) => { prof[k] = (prof[k] || 0) + ms; };
+export const timed = (k, f) => (...a) => { const s = performance.now(); try { return f(...a); } finally { tally(k, performance.now() - s); } };
+export const sleep = (ms) => { tally('sleep', ms); return new Promise((r) => setTimeout(r, ms)); };
 export const args = new Set(process.argv.slice(2));
 export const arg = (name, def) => { const a = process.argv.find((x) => x.startsWith(`--${name}=`)); return a ? a.slice(name.length + 3) : def; };
 
@@ -22,9 +28,9 @@ process.on('SIGINT', () => process.exit(130));
 export async function ok(url, ms = 1500) {
   try { return (await fetch(url, { signal: AbortSignal.timeout(ms) })).ok; } catch { return false; }
 }
-export async function waitFor(fn, ms, every = 500) {
+export async function waitFor(fn, ms, every = 200) {
   const end = Date.now() + ms;
-  for (;;) { const v = await fn().catch(() => null); if (v) return v; if (Date.now() > end) return null; await sleep(every); }
+  for (;;) { const v = await fn().catch(() => null); if (v) return v; if (Date.now() > end) return null; tally('poll', every); await new Promise((r) => setTimeout(r, every)); }
 }
 
 /** Starts the fake provider unless one is already running. */
@@ -32,10 +38,10 @@ export async function provider() {
   if (await ok(`${PROVIDER}/list.m3u`)) return;
   const c = spawn(process.execPath, [path.join(ROOT, 'test', 'fake-provider.mjs')], { stdio: ['ignore', 'pipe', 'inherit'] });
   children.push(c);
-  c.stdout.on('data', (d) => fs.appendFileSync(path.join(OUT, 'provider.log'), d));
+  c.stdout.on('data', (d) => fs.appendFileSync(PROVIDER_LOG, d));
   if (!(await waitFor(() => ok(`${PROVIDER}/list.m3u`), 180_000))) throw new Error('fake provider did not start');
 }
-export const providerLog = () => { try { return fs.readFileSync(path.join(OUT, 'provider.log'), 'utf8'); } catch { return ''; } };
+export const providerLog = () => { try { return fs.readFileSync(PROVIDER_LOG, 'utf8'); } catch { return ''; } };
 
 /** A fresh engine on its own data folder and a free port; serves the built client (dist/). */
 export async function engine(name, { port = '0', dev = false, keep = false } = {}) { // keep: a restart on the same data
@@ -103,14 +109,28 @@ export const savedFor = (first, second) => {
 /** --real runs: Hen's own addons (Torrentio RD, Comet, Cinemeta, Hebrew subtitles…) copied from the desktop app's state —
  *  read only, his account / library are never touched — into the test engine, and current titles played through them. */
 export const HENS_STATE = path.join(process.env.APPDATA || '', 'kolnoa', 'data', 'state.json');
-export async function realAddons(call) {
+// Subtitle addons can use small daily quotas, so they are installed only
+// for the step that tests subtitles ({ subs: true }); the card / player steps run without them.
+const seededClients = new WeakSet();
+export function withoutSubtitles(addons) {
+  // Mixed addons must keep their streams and catalogs, but cannot be asked for subs in a playback test.
+  return addons.flatMap((a) => {
+    const resources = a.manifest?.resources || [];
+    const keep = resources.filter((x) => (x.name || x) !== 'subtitles');
+    if (keep.length === resources.length) return [a];
+    return keep.length ? [{ ...a, manifest: { ...a.manifest, resources: keep } }] : [];
+  });
+}
+export async function realAddons(call, { subs = false } = {}) {
   // The engine writes addon changes through to Stremio whenever it has an account.
   const st = await call('GET', '/api/state');
-  assert(!st.account && st.profiles.some((p) => p.name === 'Tester') && st.addons.some((a) => /^kolnoa\.test(\.slow)?$/.test(a.manifest?.id)),
+  assert(!st.account && st.profiles.some((p) => p.name === 'Tester') && (seededClients.has(call) || st.addons.some((a) => /^kolnoa\.test(\.slow)?$/.test(a.manifest?.id))),
     'real addons require the isolated, signed-out test engine');
-  const list = JSON.parse(fs.readFileSync(HENS_STATE, 'utf8')).addons.filter((a) => !/^http:\/\/(127\.0\.0\.1|localhost)/.test(a.transportUrl));
+  const all = JSON.parse(fs.readFileSync(HENS_STATE, 'utf8')).addons.filter((a) => !/^http:\/\/(127\.0\.0\.1|localhost)/.test(a.transportUrl));
+  const list = subs ? all : withoutSubtitles(all);
   assert(list.some((a) => a.manifest?.resources?.some((r) => (r.name || r) === 'stream')), `no stream addon in ${HENS_STATE}`);
   await call('PUT', '/api/addons', list);
+  seededClients.add(call);
   return list.length;
 }
 /** The test profile half-way through both (Continue watching row): the series resumes mid-episode, like Hen's card. */
@@ -138,22 +158,24 @@ export function report(suite) {
   return {
     dir: (() => { const d = path.join(OUT, suite); fs.mkdirSync(d, { recursive: true }); return d; })(),
     async step(name, fn) {
-      const s = Date.now();
+      const s = Date.now(), p0 = { ...prof };
+      const used = () => Object.fromEntries(Object.entries(prof).map(([k, v]) => [k, Math.round(v - (p0[k] || 0))]).filter(([, v]) => v > 0));
       try {
         const detail = await fn();
-        results.push({ name, ok: true, ms: Date.now() - s, detail });
+        results.push({ name, ok: true, ms: Date.now() - s, prof: used(), detail });
         console.log(`  ✓ ${name}${detail ? ` — ${typeof detail === 'string' ? detail : JSON.stringify(detail)}` : ''}`);
         return detail;
       } catch (e) {
-        results.push({ name, ok: false, ms: Date.now() - s, error: e.message });
+        results.push({ name, ok: false, ms: Date.now() - s, prof: used(), error: e.message });
         console.log(`  ✗ ${name} — ${e.message}`);
         return null;
       }
     },
     done() {
       const failed = results.filter((r) => !r.ok).length;
-      fs.writeFileSync(path.join(OUT, `${suite}.json`), JSON.stringify({ suite, at: new Date().toISOString(), seconds: Math.round((Date.now() - t0) / 1000), failed, results }, null, 2));
-      console.log(`${suite}: ${results.length - failed}/${results.length} passed → test/.out/${suite}.json`);
+      const total = Object.fromEntries(Object.entries(prof).map(([k, v]) => [k, Math.round(v / 1000)]));
+      fs.writeFileSync(path.join(OUT, `${suite}.json`), JSON.stringify({ suite, at: new Date().toISOString(), seconds: Math.round((Date.now() - t0) / 1000), failed, prof: total, results }, null, 2));
+      console.log(`${suite}: ${results.length - failed}/${results.length} passed in ${Math.round((Date.now() - t0) / 1000)} s (s per kind: ${JSON.stringify(total)}) → test/.out/${suite}.json`);
       process.exit(failed ? 1 : 0);
     },
   };

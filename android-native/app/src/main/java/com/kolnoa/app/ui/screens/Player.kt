@@ -8,6 +8,9 @@ import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
+import androidx.compose.animation.core.LinearEasing
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
 import androidx.compose.foundation.focusable
 import androidx.compose.foundation.gestures.detectTapGestures
@@ -119,7 +122,8 @@ fun PlayerScreen(nav: NavHostController, type: String, id: String, videoId: Stri
 
     var list by remember { mutableStateOf(if (given != null) listOf(given) else null as List<J>?) }
     var idx by remember { mutableIntStateOf(0) }
-    var started by remember { mutableStateOf(false) }
+    // The card already faded in this frame. Do not play the loading overlay again on handoff.
+    var started by remember { mutableStateOf(adopted?.hasFrame == true) }
     var tracksKnown by remember { mutableStateOf(false) } // the source's tracks are read (during loading, before it plays)
     var loadedKey by remember { mutableStateOf<String?>(null) } // the source the player was given (load / the adopted preview)
     var exhausted by remember { mutableStateOf(false) }
@@ -312,7 +316,8 @@ fun PlayerScreen(nav: NavHostController, type: String, id: String, videoId: Stri
     }
     LaunchedEffect(stream?.let(::streamKey), idx) {
         if (stream == null) return@LaunchedEffect
-        if (adopted != null && loadedKey == null && streamKey(stream) == adopted.streamKey) {
+        // (Not a card's player that is idle: not prepared yet, or failed. Play starts nothing there; it loads like any other.)
+        if (adopted != null && loadedKey == null && streamKey(stream) == adopted.streamKey && player.playbackState != Player.STATE_IDLE) {
             loadedKey = adopted.streamKey
             player.volume = 1f; player.playWhenReady = true
             Log.i(PlayerLog.TAG, "adopted pos=${player.currentPosition} state=${player.playbackState} muted=${player.volume == 0f}")
@@ -477,7 +482,10 @@ fun PlayerScreen(nav: NavHostController, type: String, id: String, videoId: Stri
         SwipeLevelBar(swipe)
 
         // Until the first frame: the title's own art, a calm progress line and what is happening, not a bare spinner.
-        if (!started && !exhausted) Box(Modifier.fillMaxSize()) {
+        // When the picture comes it leaves through black (art -> black -> video), not with a hard cut.
+        val calm = calmMotion()
+        val leave by animateFloatAsState(if (started) 1f else 0f, if (started) tween(if (calm) 360 else 620, easing = LinearEasing) else tween(0), label = "heroLeave")
+        if (!exhausted && leave < 1f) Box(Modifier.fillMaxSize().graphicsLayer { alpha = (2 - leave * 2).coerceIn(0f, 1f) }) {
             meta?.str("background")?.let { AsyncImage(it, null, Modifier.fillMaxSize().graphicsLayer { alpha = 0.42f }, contentScale = ContentScale.Crop) }
             Box(Modifier.fillMaxSize().background(Brush.verticalGradient(listOf(Color.Transparent, Color(0xD9000000)))))
             Column(Modifier.align(Alignment.BottomStart).padding(start = 48.dp, bottom = 72.dp).widthIn(max = 520.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
@@ -489,6 +497,7 @@ fun PlayerScreen(nav: NavHostController, type: String, id: String, videoId: Stri
                 LinearProgressIndicator(Modifier.width(220.dp).height(3.dp).clip(RoundedCornerShape(2.dp)), color = Color.White, trackColor = Color.White.copy(alpha = 0.15f))
                 Text(if (list == null) "Finding the fastest source…" else "Starting…", color = Color.White.copy(alpha = 0.7f), fontSize = 13.sp)
             }
+            if (leave > 0f) Box(Modifier.fillMaxSize().background(Color.Black.copy(alpha = (leave * 2).coerceIn(0f, 1f))))
         }
         else if (buffering && !exhausted) CircularProgressIndicator(Modifier.align(Alignment.Center).size(56.dp), color = K.accent)
         if (list != null && list!!.isEmpty()) Empty("No sources found", "None of your addons has a stream for this title.", Modifier.align(Alignment.Center))

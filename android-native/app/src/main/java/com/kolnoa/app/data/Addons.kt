@@ -1,5 +1,6 @@
 package com.kolnoa.app.data
 
+import kotlinx.coroutines.Deferred
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.coroutineScope
@@ -57,12 +58,49 @@ object Addons {
 
     private fun enc(s: String) = URLEncoder.encode(s, "UTF-8").replace("+", "%20")
 
+    // Subtitle addons often sit on small free API quotas (Wyzie: 1,000 a day). One answer per addon and title, kept for
+    // hours: the next source, a retry or a seek never asks again; a failure isn't asked again for 10 minutes. An addon that
+    // says its limit is reached is left alone until the next 00:00 UTC (when such quotas reset).
+    private const val SUB_TTL = 6 * 3600_000L
+    private val pending = HashMap<String, Deferred<J>>()
+    private val failed = HashMap<String, Long>()
+    fun nextUtcMidnight(t: Long = System.currentTimeMillis()) = (t / 86_400_000L + 1) * 86_400_000L
+    private val limitMessage = Regex("rate.?limit|limit (reached|exceeded)|quota (exceeded|exhausted|reached)|too many requests", RegexOption.IGNORE_CASE)
+    fun isLimitReply(status: Int, text: String) = status == 429 || limitMessage.containsMatchIn(text)
+
     suspend fun fetch(addon: Addon, resource: String, type: String, id: String, extra: Map<String, String> = emptyMap()): J {
         val ex = extra.filterValues { it.isNotEmpty() }.entries.joinToString("&") { (k, v) -> "${enc(k)}=${enc(v)}" }
-        val url = "${addon.base}/$resource/${enc(type)}/${enc(id).replace("%3A", ":")}${if (ex.isEmpty()) "" else "/$ex"}.json"
-        lock.withLock { cache[url]?.let { (at, v) -> if (System.currentTimeMillis() - at < TTL) return v } }
+        val path = "${addon.base}/$resource/${enc(type)}/${enc(id).replace("%3A", ":")}"
+        val url = "$path${if (ex.isEmpty()) "" else "/$ex"}.json"
+        val subs = resource == "subtitles"
+        val key = if (subs) path else url // subtitles: per title, whatever file (hash / filename) asked first
+        val now = System.currentTimeMillis()
+        val request = lock.withLock {
+            cache[key]?.let { (at, v) -> if (now - at < (if (subs) SUB_TTL else TTL)) return v }
+            if (!subs) return@withLock null
+            if (Store.subtitlePause(addon.base) > now) throw java.io.IOException("Daily limit reached, paused until 00:00 UTC")
+            if (now - (failed[key] ?: 0) < TTL) throw java.io.IOException("Recent subtitle request failed")
+            // Switching source cancels the caller, not the shared network request.
+            pending.getOrPut(key) {
+                Store.scope.async {
+                    try {
+                        android.util.Log.i("KolnoaPlayer", "addon request subtitles ${addon.manifest.str("name") ?: "unknown"}")
+                        val v = Http.request("GET", url, subtitleAddon = true) as J
+                        lock.withLock { cache[key] = System.currentTimeMillis() to v }
+                        v
+                    } catch (e: Exception) {
+                        if (e is HttpError && e.status == 429) Store.pauseSubtitles(addon.base, nextUtcMidnight())
+                        else lock.withLock { failed[key] = System.currentTimeMillis() }
+                        throw e
+                    } finally {
+                        lock.withLock { pending.remove(key) }
+                    }
+                }
+            }
+        }
+        if (request != null) return request.await()
         val v = Http.getObj(url)
-        lock.withLock { cache[url] = System.currentTimeMillis() to v }
+        lock.withLock { cache[key] = System.currentTimeMillis() to v }
         return v
     }
 

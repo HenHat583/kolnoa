@@ -53,6 +53,10 @@ object Store {
 
     fun init(ctx: Context) { prefs = ctx.getSharedPreferences("kolnoa", Context.MODE_PRIVATE) }
 
+    // Keep the pause across restarts without persisting configured addon URLs.
+    fun subtitlePause(base: String) = prefs.getLong("subLimit-" + base.hashCode(), 0L)
+    fun pauseSubtitles(base: String, until: Long) = prefs.edit().putLong("subLimit-" + base.hashCode(), until).apply()
+
     private fun applyPublic(p: J) = _s.update {
         it.copy(
             account = p.obj("account"),
@@ -210,7 +214,15 @@ object Store {
 
     // ---- engine calls the screens use directly
     suspend fun channels() = Http.get("$E/api/iptv/channels") as JsonArray
-    suspend fun epg(ids: List<String>, from: Long, to: Long) = Http.request("POST", "$E/api/iptv/epg", jsonOf("ids" to ids, "from" to from, "to" to to)) as J
+    suspend fun epg(ids: List<String>, from: Long, to: Long): J {
+        val request = jsonOf("ids" to ids, "from" to from, "to" to to, "withStatus" to true)
+        while (true) {
+            val result = Http.request("POST", "$E/api/iptv/epg", request) as J
+            val guide = result.obj("guide") ?: return result
+            if (!result.bool("loading") || guide.values.any { it is JsonArray && it.isNotEmpty() }) return guide
+            delay(1500) // cancellable when the user leaves or changes group
+        }
+    }
     suspend fun catchup(ch: String, start: Long, end: Long, wall: String) =
         Http.getObj("$E/api/iptv/catchup?ch=${enc(ch)}&start=$start&end=$end&wall=${enc(wall)}")
     suspend fun dvr(ch: String, viewer: String) = Http.request("POST", "$E/api/dvr", jsonOf("ch" to ch, "viewer" to viewer)) as J

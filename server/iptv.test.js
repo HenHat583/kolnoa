@@ -50,3 +50,12 @@ test('xmltv incremental parse', () => {
   assert.deepEqual(list.map((p) => p.t), ['חדשות & עוד', 'Next']);
   assert.equal(resolveId('', 'KAN 11 HD'), 'kan11.il');
 });
+
+test('guide names: playlist notes dropped, English iptv-org names find the Hebrew guide channel', async () => {
+  const epg = await import('./epg.js');
+  assert.equal(epg.norm('5Gold (1080p)'), epg.norm('5GOLD'));
+  assert.equal(epg.norm('JimJam Europe (720p) [Geo-blocked]'), epg.norm('JimJam Europe'));
+  assert.ok(epg.keysOf('Kan 11 (1080p)').includes(epg.norm('כאן 11')));
+  assert.ok(epg.keysOf('Keshet 12').includes(epg.norm('קשת')));
+  assert.deepEqual(epg.keysOf('Some Channel'), [epg.norm('Some Channel')]);
+});

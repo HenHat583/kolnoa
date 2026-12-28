@@ -159,8 +159,10 @@ async function api(req, res, url) {
   }
   if (p === '/api/iptv/channels') return json(res, iptv.channels());
   if (p === '/api/iptv/epg' && M === 'POST') {
-    const { ids, from, to } = await body(req);
-    return json(res, iptv.guide(ids.slice(0, 3000), +from || Date.now() - 3 * 3600e3, +to || Date.now() + 12 * 3600e3));
+    const { ids, from, to, withStatus } = await body(req);
+    const guide = iptv.guide(ids.slice(0, 3000), +from || Date.now() - 3 * 3600e3, +to || Date.now() + 12 * 3600e3);
+    // An early, empty result is temporary while the engine is reading XMLTV.
+    return json(res, withStatus ? { guide, loading: iptv.epgLoading() } : guide);
   }
   if (p === '/api/iptv/epg-channels') return json(res, iptv.epgChannels());
   if (p === '/api/iptv/epg-map' && M === 'PUT') { iptv.setEpgMap(await body(req)); return json(res, { ok: true }); }

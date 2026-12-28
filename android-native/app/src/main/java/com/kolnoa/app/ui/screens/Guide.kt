@@ -24,6 +24,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.focus.onFocusChanged
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.input.key.KeyEventType
 import androidx.compose.ui.input.key.onPreviewKeyEvent
@@ -77,16 +78,18 @@ fun GuideScreen(nav: NavHostController, startGroup: String) {
     // Guide data for this group, a 6-hour block (+ margins) at a time.
     var epg by remember { mutableStateOf<Map<String, List<Prog>>>(emptyMap()) }
     val bucket = ws / BLOCK
+    var reading by remember(g, bucket) { mutableStateOf(true) }
     LaunchedEffect(g, bucket) {
         val ids = rows.mapNotNull { it.str("id") }
         val from = bucket * BLOCK - 3 * 3600_000L
         val o = runCatching { Store.epg(ids, from, from + BLOCK + 6 * 3600_000L) }.getOrNull()
         if (o != null) epg = ids.associateWith { progs(o, it) }
+        reading = false
     }
     var recs by remember { mutableStateOf<List<J>>(emptyList()) }
     LaunchedEffect(Unit) { recs = runCatching { Store.recordings().map { it as JsonObject } }.getOrDefault(emptyList()) }
 
-    var focused by remember { mutableStateOf<Pair<J, Prog?>?>(null) }
+    var focused by remember(g) { mutableStateOf<Pair<J, Prog?>?>(null) }
     val first = remember { FocusRequester() }
     var focusedOnce by remember { mutableStateOf(false) }
     LaunchedEffect(epg.isNotEmpty()) { if (tv && epg.isNotEmpty() && !focusedOnce) { delay(100); focusedOnce = runCatching { first.requestFocus() }.isSuccess } }
@@ -114,18 +117,31 @@ fun GuideScreen(nav: NavHostController, startGroup: String) {
     val rowH = if (tv) 62.dp else 56.dp
     Column(Modifier.fillMaxSize().background(K.bg).padding(if (tv) PaddingValues(horizontal = 32.dp, vertical = 20.dp) else PaddingValues(horizontal = 8.dp, vertical = 8.dp))) {
         Spacer(Modifier.windowInsetsTopHeight(WindowInsets.statusBars))
+        // Jumps (BobTV-like): now, tonight at nine, tomorrow at nine; the arrows page by an hour.
+        fun at9(days: Int) = Calendar.getInstance().apply { add(Calendar.DAY_OF_YEAR, days); set(Calendar.HOUR_OF_DAY, 21); set(Calendar.MINUTE, 0); set(Calendar.SECOND, 0); set(Calendar.MILLISECOND, 0) }.timeInMillis
+        fun jump(t: Long) { ws = ((t - SLOT) / SLOT * SLOT).coerceIn(minWs, maxWs) }
         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             IconBtn(Icons.AutoMirrored.Filled.ArrowBack, "Back", { nav.popBackStack() })
-            Text("TV guide", color = K.text, fontSize = 22.sp, fontWeight = FontWeight.Bold)
-            Text(SimpleDateFormat("EEEE d MMM", Locale.getDefault()).format(Date(ws)), color = K.muted, modifier = Modifier.weight(1f), maxLines = 1)
+            Text("TV guide", color = K.text, fontSize = if (tv) 26.sp else 22.sp, fontWeight = FontWeight.Bold)
+            if (tv) Text(SimpleDateFormat("EEEE d MMM", Locale.getDefault()).format(Date(ws)), color = K.muted, maxLines = 1)
+            Spacer(Modifier.weight(1f))
             IconBtn(Icons.Filled.ChevronLeft, "Earlier", { page(-2) })
-            IconBtn(Icons.Filled.Schedule, "Now", { ws = nowSlot })
             IconBtn(Icons.Filled.ChevronRight, "Later", { page(2) })
         }
-        LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp), contentPadding = PaddingValues(vertical = 8.dp)) {
+        LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp), contentPadding = PaddingValues(vertical = 6.dp)) {
+            item { Chip("Now", ws == nowSlot, { ws = nowSlot }) }
+            item { Chip("Tonight 21:00", false, { jump(at9(0)) }) }
+            item { Chip("Tomorrow 21:00", false, { jump(at9(1)) }) }
+            item { Spacer(Modifier.width(10.dp)) }
             items(groups) { x -> Chip(groupLabel(x), x == g, { g = x }) }
         }
-        Details(focused, Modifier.fillMaxWidth().height(if (tv) 92.dp else 64.dp))
+        val target = if (ws == nowSlot) System.currentTimeMillis() else ws + SLOT
+        Details(focused?.takeIf { (_, p) -> p == null || (p.e > ws && p.s < we) } ?: rows.firstNotNullOfOrNull { c -> epg[c.str("id")!!]?.firstOrNull { it.s <= target && target < it.e }?.let { c to it } },
+            Modifier.fillMaxWidth().height(if (tv) 112.dp else 84.dp))
+        if (reading && rows.isNotEmpty()) Text("Reading the TV guide…", color = K.muted, fontSize = 13.sp)
+        if (!reading && rows.isNotEmpty() && rows.none { epg[it.str("id")!!].orEmpty().isNotEmpty() })
+            Text("No guide for these channels yet. Kolnoa reads it from your playlist, or from a public guide for its country; you can also set a guide (XMLTV) link for the playlist in Settings.",
+                Modifier.fillMaxWidth().padding(bottom = 8.dp).clip(RoundedCornerShape(12.dp)).background(Color(0x22FBBF24)).padding(12.dp), color = Color(0xFFF3E6C4), fontSize = 13.sp)
         BoxWithConstraints(Modifier.weight(1f).fillMaxWidth()) {
             val trackW = maxWidth - chW
             val perMs = trackW / (spanMin * 60_000f)
@@ -149,7 +165,7 @@ fun GuideScreen(nav: NavHostController, startGroup: String) {
                                 }
                             }
                             Box(Modifier.width(trackW).fillMaxHeight()) {
-                                if (list.isEmpty()) {
+                                if (list.isEmpty() && !reading) {
                                     GuideCell(Modifier.padding(start = 2.dp).fillMaxSize().then(if (idx == 0) Modifier.focusRequester(first) else Modifier),
                                         onFocus = { focused = c to null }, onClick = { watch(id, null) }) { on -> Text("No guide · watch live", color = if (on) K.bg else K.muted, fontSize = 13.sp, maxLines = 1) }
                                 }
@@ -189,7 +205,10 @@ fun GuideScreen(nav: NavHostController, startGroup: String) {
             }
             // now line
             val n = System.currentTimeMillis()
-            if (n in ws until we) Box(Modifier.padding(start = chW).offset(x = x(n)).width(2.dp).fillMaxHeight().background(K.live))
+            if (n in ws until we) {
+                Box(Modifier.padding(start = chW).offset(x = x(n)).width(2.dp).fillMaxHeight().background(K.live))
+                Text(hm(n), Modifier.padding(start = chW).offset(x = x(n) - 22.dp).clip(RoundedCornerShape(50)).background(K.live).padding(horizontal = 6.dp, vertical = 2.dp), color = Color.White, fontSize = 11.sp, fontWeight = FontWeight.Bold)
+            }
         }
     }
 }
@@ -201,7 +220,8 @@ private fun GuideCell(modifier: Modifier, now: Boolean = false, past: Boolean = 
     val shape = RoundedCornerShape(8.dp)
     Box(
         modifier.onFocusChanged { if (it.isFocused) onFocus() }.clip(shape)
-            .background(if (on) K.text else if (now) K.accent.copy(alpha = 0.28f) else K.surface.copy(alpha = if (past) 0.55f else 1f))
+            .background(if (on) Brush.linearGradient(listOf(K.text, K.text)) else if (now) Brush.horizontalGradient(listOf(K.accent.copy(alpha = 0.5f), K.accent.copy(alpha = 0.22f)))
+                else Brush.linearGradient(listOf(K.surface2.copy(alpha = if (past) 0.5f else 1f), K.surface2.copy(alpha = if (past) 0.5f else 1f))))
             .clickable(interactionSource = i, indication = null, onClick = onClick).padding(horizontal = 8.dp, vertical = 4.dp),
         contentAlignment = Alignment.CenterStart,
     ) { content(on) }
@@ -210,12 +230,24 @@ private fun GuideCell(modifier: Modifier, now: Boolean = false, past: Boolean = 
 /** What's under the remote: channel, title, time, description. */
 @Composable
 private fun Details(sel: Pair<J, Prog?>?, modifier: Modifier) {
-    Column(modifier.padding(bottom = 6.dp), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-        val (c, p) = sel ?: return@Column
+    val tv = LocalTv.current
+    Row(
+        modifier.padding(bottom = 8.dp).clip(RoundedCornerShape(16.dp))
+            .background(Brush.horizontalGradient(listOf(K.accent.copy(alpha = 0.26f), K.accent.copy(alpha = 0.05f), K.surface)))
+            .padding(horizontal = 14.dp, vertical = 10.dp),
+        verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(14.dp),
+    ) {
+        val (c, p) = sel ?: return@Row
         val now = System.currentTimeMillis()
         val day = SimpleDateFormat("EEE", Locale.getDefault())
-        Text(listOfNotNull(c.str("name"), p?.let { "${day.format(Date(it.s))} ${hm(it.s)}–${hm(it.e)}" }, p?.takeIf { it.s <= now && now < it.e }?.let { "On now" }).joinToString("  ·  "), color = K.muted, fontSize = 13.sp, maxLines = 1)
-        Text(p?.t ?: "Watch live", color = K.text, fontSize = 18.sp, fontWeight = FontWeight.Bold, maxLines = 1, overflow = TextOverflow.Ellipsis)
-        p?.d?.takeIf { it.isNotBlank() }?.let { Text(it, color = K.muted, fontSize = 13.sp, maxLines = 2, overflow = TextOverflow.Ellipsis) }
+        ChannelLogo(c, if (tv) 72.dp else 52.dp)
+        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                Text(listOfNotNull(c.str("name"), p?.let { "${day.format(Date(it.s))} ${hm(it.s)}–${hm(it.e)}" }).joinToString("  ·  "), color = K.muted, fontSize = 13.sp, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f, fill = false))
+                if (p != null && p.s <= now && now < p.e) Text("ON NOW", Modifier.clip(RoundedCornerShape(4.dp)).background(K.live).padding(horizontal = 6.dp, vertical = 1.dp), color = Color.White, fontSize = 10.sp, fontWeight = FontWeight.Bold)
+            }
+            Text(p?.t ?: "Watch live", color = K.text, fontSize = if (tv) 22.sp else 18.sp, fontWeight = FontWeight.Bold, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            p?.d?.takeIf { it.isNotBlank() }?.let { Text(it, color = K.text.copy(alpha = 0.7f), fontSize = 13.sp, maxLines = 2, overflow = TextOverflow.Ellipsis) }
+        }
     }
 }

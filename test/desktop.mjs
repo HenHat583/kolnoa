@@ -3,6 +3,7 @@
 //   node test/desktop.mjs            node test/desktop.mjs --electron            add --slow for a first source that never answers (10 s budget, then the race)
 import { chromium, _electron } from 'playwright-core';
 import fs from 'node:fs';
+import crypto from 'node:crypto';
 import path from 'node:path';
 import { ROOT, RUN, args, arg, sleep, waitFor, provider, providerLog, engine, seed, addSecond, savedFor, api, testerId, report, assert, REAL_SERIES, REAL_MOVIE, REAL_ANIME, realAddons, realLibrary, PROVIDER } from './lib.mjs';
 import { execFileSync } from 'node:child_process';
@@ -51,17 +52,23 @@ if (electron) {
 }
 page.on('pageerror', (e) => errors.push(`${new URL(page.url()).hash.split('?')[0]} ${e.message}`));
 const call = api(base);
-const shot = (name) => page.screenshot({ path: path.join(r.dir, name + '.png') }).catch(() => {});
+// Screenshots straight from the browser (CDP): Playwright's page.screenshot can wait out its whole 30 s timeout while a
+// video plays, even after the picture is saved.
+let cdp;
+const shot = async (name) => {
+  const file = path.join(r.dir, name + '.png');
+  try { cdp ??= await page.context().newCDPSession(page); fs.writeFileSync(file, Buffer.from((await cdp.send('Page.captureScreenshot', { format: 'png' })).data, 'base64')); }
+  catch { await page.screenshot({ path: file, timeout: 5000 }).catch(() => {}); }
+};
 const video = (sel) => page.evaluate((sel) => {
   const v = document.querySelector(sel);
   return v && { t: +v.currentTime.toFixed(1), paused: v.paused, w: v.videoWidth, rs: v.readyState, src: v.currentSrc || v.src, err: v.error?.message };
 }, sel);
+// Playing: a picture, and the clock moves on (it was read again after a fixed 2 s; now as soon as it has moved, within 2.5 s).
 const advancing = async (sel, ms = 30_000) => {
-  const a = await waitFor(async () => { const v = await video(sel); return v && v.w > 0 && v.t > 0.5 && v; }, ms);
+  const a = await waitFor(async () => { const v = await video(sel); return v && v.w > 0 && v.t > 0.5 && v; }, ms, 100);
   if (!a) return null;
-  await sleep(2000);
-  const b = await video(sel);
-  return b.t > a.t ? b : null;
+  return waitFor(async () => { const b = await video(sel); return b && b.t > a.t && b; }, 2500, 100);
 };
 
 await r.step('seed test world', async () => {
@@ -81,6 +88,10 @@ await r.step('profile picker → home', async () => {
 });
 
 if (REAL) {
+  // Every request this run makes to a subtitle addon (Hen's are on daily quotas): counted, reported at the end.
+  const subCalls = new Map();
+  // keyed per addon (host + a hash of its path: the config in it is never printed)
+  page.on('request', (q) => { const u = new URL(q.url()); if (/\/subtitles\/(movie|series)\//.test(u.pathname)) { const k = u.host + '#' + crypto.createHash('sha1').update(u.pathname.split('/subtitles/')[0]).digest('hex').slice(0, 6); subCalls.set(k, (subCalls.get(k) || 0) + 1); } });
   await r.step("real: Hen's addons in place of the fake one; Continue watching has a current series and movie", async () => {
     const n = await realAddons(call);
     await realLibrary(call, await testerId(call));
@@ -102,11 +113,12 @@ if (REAL) {
     await poster.click();
     await page.waitForSelector('.pv-body .meta-line', { timeout: 30_000 });
     const bg = await page.waitForFunction(() => { const i = document.querySelector('.pv-media .pv-bg'); return i?.complete && i.naturalWidth > 0; }, null, { timeout: 15_000 }).then(() => true, () => false);
-    await shot(`r2-card-${t.type}-start`);
+    const kind = t.addon ? 'anime' : t.type;
+    await shot(`r2-card-${kind}-start`);
     assert(bg, 'no backdrop in the card while the source loads');
     const v1 = await waitFor(() => page.evaluate(() => {
       const v = document.querySelector('.pv-media .player.preview video');
-      if (!v || v.paused || !v.videoWidth || v.currentTime <= 1 || getComputedStyle(v).visibility !== 'visible') return null;
+      if (!v || v.paused || !v.videoWidth || v.currentTime <= 1 || v.closest('.player')?.dataset.frame !== 'yes') return null;
       const url = new URL(v.currentSrc);
       const offset = url.pathname === '/transcode' ? Number(url.searchParams.get('t')) : 0;
       window.__card = v;
@@ -118,7 +130,7 @@ if (REAL) {
     if (t.src) assert(t.src.test(v1.src), `not the ${t.addon} stream: ${v1.src.slice(0, 160)}`);
     const first = (Date.now() - t0) / 1000;
     await sleep(3000);
-    await shot(`r2-card-${t.type}-playing`);
+    await shot(`r2-card-${kind}-playing`);
     assert(v1.muted, 'the card plays with sound');
     assert(Math.abs(v1.t - t.at) <= 12, `wrong start or placeholder: ${v1.t.toFixed(1)} s, expected near ${t.at} s`);
     const label = await page.locator('.pv-body .btn.primary').innerText();
@@ -132,7 +144,7 @@ if (REAL) {
       const v = document.querySelector('.player video');
       return { same: v === window.__card, events: window.__reloads, t: offset + v.currentTime, muted: v.muted, paused: v.paused, now: performance.now(), w: v.getBoundingClientRect().width };
     }, v1.offset);
-    await shot(`r3-full-${t.type}`);
+    await shot(`r3-full-${kind}`);
     const wall = (v2.now - before[0]) / 1000, moved = v2.t - before[1];
     assert(v2.same && !v2.events.length, 'Watch changed playback: ' + v2.events.join(', '));
     assert(!v2.paused && !v2.muted, `full screen: paused ${v2.paused}, muted ${v2.muted}`);
@@ -152,13 +164,23 @@ if (REAL) {
   await r.step(`real: ${REAL_MOVIE.name} plays in the card; Resume continues it full screen`, () => card(REAL_MOVIE));
   await r.step(`real: anime ${REAL_ANIME.name} ${REAL_ANIME.ep}: the automatic source is ${REAL_ANIME.addon}`, () => card(REAL_ANIME));
   await r.step('real: Hebrew subtitles from the subtitle addons, shown automatically', async () => {
-    await page.goto(base + '/#/search?q=' + encodeURIComponent(REAL_SERIES.name)); await page.locator('.poster', { hasText: REAL_SERIES.name }).first().click();
+    assert(subCalls.size === 0, 'a playback-only step requested addon subtitles');
+    const n = await realAddons(call, { subs: true }); // only now: one request per subtitle addon for this run
+    await page.goto(base + '/#/search?q=' + encodeURIComponent(REAL_SERIES.name)); await page.reload();
+    await page.locator('.poster', { hasText: REAL_SERIES.name }).first().click({ timeout: 30_000 });
     await page.waitForSelector('.pv-body .meta-line', { timeout: 30_000 });
     await page.click('.pv-body .btn.primary', { timeout: 15_000 });
     const txt = await waitFor(async () => { const t = await page.locator('.subtitles').innerText().catch(() => ''); return /[\u0590-\u05FF]/.test(t) && t; }, 120_000);
     await shot('r4-subtitles');
     assert(txt, 'no Hebrew subtitle on screen');
-    return txt.split('\n')[0].slice(0, 60);
+    return `${n} addons; ` + txt.split('\n')[0].slice(0, 60);
+  });
+  await r.step('real: subtitle addons asked once per title (daily quotas)', async () => {
+    await sleep(3000);
+    const all = [...subCalls].map(([h, n]) => `${h} ${n}`).join(', ');
+    const sense = [...subCalls].filter(([h]) => /subsense/.test(h)).reduce((n, [, c]) => n + c, 0);
+    assert([...subCalls.values()].every((n) => n <= 1), `repeated: ${all}`);
+    return `SubSense addon requests ${sense} (upstream Wyzie requests not visible); all: ${all || 'none'}`;
   });
   await r.step('no uncaught page errors', async () => { assert(!errors.length, errors.slice(0, 5).join(' | ')); });
   await close();
@@ -189,6 +211,9 @@ await r.step('preview card: plays the movie muted; Watch continues it full scree
   await page.waitForSelector('.pv-body .meta-line', { timeout: 10_000 });
   const body = await page.locator('.pv-body').innerText();
   assert(/two-minute test pattern/.test(body) && /Starring/.test(body) && /Kolnoa Tester/.test(body) && /Browse/.test(body), body);
+  // The moment the picture comes: backdrop -> black -> video (frames a few hundred ms apart).
+  await page.waitForFunction(() => { const v = document.querySelector('.pv-media .player.preview video'); return v && v.readyState >= 2 && (v.closest('.player').dataset.frame === 'yes' || (v.style.visibility !== 'hidden' && v.currentTime > 0)); }, null, { timeout: 40_000, polling: 'raf' }).catch(() => {});
+  for (const k of ['a', 'b', 'c']) { await page.locator('.pv-media').screenshot({ path: path.join(r.dir, `01b-fade-${k}.png`) }); await sleep(120); }
   const v1 = await waitFor(() => page.evaluate(() => { const v = document.querySelector('.pv-media .player.preview video'); return v && v.currentTime > 1 && { src: v.currentSrc, t: v.currentTime, muted: v.muted }; }), 40_000);
   assert(v1, 'the movie did not play in the card');
   assert(v1.src.endsWith('/good.mp4'), 'the card played the unavailable clip instead of the movie');
@@ -196,6 +221,7 @@ await r.step('preview card: plays the movie muted; Watch continues it full scree
   await shot('01c-preview-card');
   await page.evaluate(() => { window.__card = document.querySelector('.pv-media video'); });
   await page.click('.pv-body button:has-text("Watch")');
+  for (const k of ['a', 'b', 'c', 'd']) { await page.screenshot({ path: path.join(r.dir, `01d-portal-${k}.png`) }); await sleep(60); } // the portal, mid-way
   await page.waitForSelector('.pv.full', { timeout: 5_000 });
   await sleep(1500);
   const v2 = await page.evaluate(() => { const v = document.querySelector('.player video'); return { same: v === window.__card, src: v.currentSrc, t: v.currentTime, muted: v.muted, paused: v.paused, hash: location.hash }; });
@@ -236,7 +262,8 @@ await r.step('movie: automatic source', async () => {
   const v = await waitFor(async () => { const v = await video('.player video'); return v?.src.includes('good.mp4') && v.t > 1 && v; }, 40_000);
   const secs = ((Date.now() - t0) / 1000).toFixed(1); // before the screenshot, which can take a while with video running
   await shot('02-movie');
-  assert(v, `good source never played: ${JSON.stringify(await video('.player video'))} status=${await page.locator('.source-status').innerText().catch(() => '-')}`);
+  // (the message only when it failed: its innerText would wait 30 s for a status line that is not there once playing)
+  if (!v) assert(false, `good source never played: ${JSON.stringify(await video('.player video'))} status=${await page.locator('.source-status').innerText({ timeout: 2000 }).catch(() => '-')}`);
   return `good source playing ${secs} s after Play`;
 });
 
@@ -271,10 +298,11 @@ await r.step('movie: Fit / Fill / Stretch buttons in the controls; Z cycles', as
 
 await r.step('movie: progress saved to continue watching', async () => {
   await page.evaluate(() => { const v = document.querySelector('.player video'); v.currentTime = 40; });
-  await sleep(12_000);
+  // Playing on from 40 s, then leave: the player saves when it closes (and every 10 s while playing). It was: 12 s more.
+  await waitFor(async () => (await video('.player video'))?.t > 40.5, 15_000, 100);
   await page.goto(base + '/#/');
-  const st = await call('GET', '/api/state?profile=' + await testerId(call));
-  const it = st.profileData?.library?.ktm1;
+  const it = (await waitFor(async () => { const x = (await call('GET', '/api/state?profile=' + await testerId(call))).profileData?.library?.ktm1; return x?.state?.timeOffset > 30 && x; }, 5000))
+    || (await call('GET', '/api/state?profile=' + await testerId(call))).profileData?.library?.ktm1;
   assert(it?.state?.timeOffset > 30, `library state: ${JSON.stringify(it?.state)}`);
   return `timeOffset ${Math.round(it.state.timeOffset)} s`;
 });
@@ -486,10 +514,13 @@ await r.step('live: channel list and first frame', async () => {
 
 await r.step('live: pause, resume behind live, back to live', async () => {
   await page.mouse.move(700, 400);
-  await page.keyboard.press('Space'); await sleep(8000); await page.keyboard.press('Space'); await sleep(2500);
+  // Paused until the picture is 12 s behind live, where the label shows (LivePlayer.jsx); it was a fixed 8 s pause and 2.5 s.
+  await page.keyboard.press('Space');
+  await waitFor(async () => page.locator('.behind-label').count(), 15_000, 100);
+  await page.keyboard.press('Space');
   const behind = await page.locator('.behind-label').innerText().catch(() => '');
   await shot('07-behind');
-  assert(behind, 'no "behind live" label after an 8 s pause');
+  assert(behind, 'no "behind live" label after a pause'); 
   await page.mouse.move(650, 420); await sleep(300);
   await page.getByRole('button', { name: 'Jump to live' }).click();
   const live = await waitFor(async () => !(await page.locator('.live-badge.behind').count()), 15_000);
@@ -508,7 +539,7 @@ await r.step('live: seek to programme start uses provider catch-up', async () =>
       const set = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set;
       set.call(r, +r.min + 60); r.dispatchEvent(new Event('input', { bubbles: true })); r.dispatchEvent(new PointerEvent('pointerup', { bubbles: true }));
     });
-    used = await waitFor(async () => (providerLog().match(/catchup/g) || []).length > before, 15_000);
+    used = await waitFor(async () => (providerLog().match(/catchup/g) || []).length > before, 15_000, 100);
   }
   const v = await advancing('.live-player video', 30_000);
   await shot('08-catchup');
@@ -539,7 +570,7 @@ await r.step('live: 0 = last channel', async () => {
   await sleep(1000);
   await page.keyboard.press('0');
   const c = await waitFor(async () => (await chOf()) === ch1, 5000);
-  assert(c, `still on ${await chOf()}`);
+  if (!c) assert(false, `still on ${await chOf()}`);
   return `${ch2} → ${ch1}`;
 });
 
@@ -573,13 +604,14 @@ await r.step('live: own channel number (12) wins and the number keys reach it', 
   const pid = await testerId(call);
   const nums = (await call('GET', '/api/state?profile=' + pid)).profileData.tv.numbers;
   assert(nums[ch2] === 12, 'saved numbers: ' + JSON.stringify(nums));
-  assert(c, `1 2 went to ${await chOf()}`);
+  if (!c) assert(false, `1 2 went to ${await chOf()}`);
   return `${ch2} = 12`;
 });
 
 await r.step('start: the app opens on Home, not Live TV, by default', async () => {
-  await sleep(4000); // recent is saved once zapping settles
   const pid = await testerId(call);
+  // Recent is saved once zapping settles: wait for it (it was a fixed 4 s); the next step needs it.
+  assert(await waitFor(async () => (await call('GET', '/api/state?profile=' + pid)).profileData.tv.recent?.[0] === ch2, 10_000), 'the last channel watched was not saved');
   assert((await call('GET', '/api/state?profile=' + pid)).profileData.settings.startOnLive === false, 'startOnLive is on by default');
   await page.goto('about:blank'); await page.goto(base + '/');
   await page.waitForSelector('text=Test movies', { timeout: 15_000 }); await page.waitForTimeout(3000);
@@ -600,15 +632,34 @@ await r.step('live: with "Start on the last TV channel watched" on, the app star
   return decodeURIComponent(h);
 });
 
-await r.step('recording: record 20 s of a live channel, stop', async () => {
+await r.step('recording: record a live channel, stop', async () => {
   const now = Date.now();
   const rec = await call('POST', '/api/recordings', { ch: ch1, title: 'Test recording', start: now, end: now + 600_000 });
-  await sleep(20_000);
+  // The recorder counts bytes as it writes (recorder.js): stop once three 2 s segments are on disk (it was: 20 s).
+  await waitFor(async () => (await call('GET', '/api/recordings')).find((x) => x.id === rec.id && x.status === 'recording' && x.bytes > 300_000), 30_000, 250);
   await call('POST', `/api/recordings/${rec.id}/stop`); // recordings keep 3 min of padding unless stopped
-  const done = await waitFor(async () => (await call('GET', '/api/recordings')).find((x) => x.id === rec.id && x.status === 'done'), 30_000, 2000);
+  const done = await waitFor(async () => (await call('GET', '/api/recordings')).find((x) => x.id === rec.id && x.status === 'done'), 30_000, 250);
   assert(done, 'recording not done: ' + JSON.stringify((await call('GET', '/api/recordings')).find((x) => x.id === rec.id)));
   assert(done.bytes > 100_000, `only ${done.bytes} bytes`);
   return `${(done.bytes / 1e6).toFixed(1)} MB`;
+});
+
+await r.step('live: the TV guide is one click from Live TV, filled, with the programme pointed at shown large', async () => {
+  await page.goto(base + '/#/tv?g=__all');
+  await page.click('.lt-guide', { timeout: 15_000 });
+  await page.waitForSelector('.guide-prog:not(.none)', { timeout: 20_000 });
+  const n = await page.locator('.guide-prog:not(.none)').count();
+  await page.locator('.guide-prog:not(.none)').nth(Math.min(3, n - 1)).hover(); await sleep(400);
+  const hero = await page.locator('.guide-hero h2').innerText();
+  await shot('08g-guide');
+  assert(n >= 4 && hero.trim(), `guide: ${n} programmes, hero "${hero}"`);
+  const future = page.locator('button.guide-prog:not(.now):not(.past)');
+  const chosen = future.last();
+  const title = await chosen.locator('b').innerText();
+  await chosen.click();
+  await future.first().hover();
+  assert(await page.locator('.guide-hero h2').innerText() === title, 'crossing another row changed the recording target');
+  return `${n} programmes; hero: ${hero}`;
 });
 
 await r.step('playlists: removing one takes its channels, favourites and numbers out of Live TV at once', async () => {
@@ -628,14 +679,15 @@ await r.step('playlists: removing one takes its channels, favourites and numbers
   const check = async (when) => {
     for (const g of ['__all', '__fav']) {
       await go('#/tv?g=' + g);
-      assert(await waitFor(async () => (await rows()) === one, 8000), `${when}, ${g}: ${await rows()}`);
+      if (!(await waitFor(async () => (await rows()) === one, 8000))) assert(false, `${when}, ${g}: ${await rows()}`);
     }
     assert(!(await page.locator('.tv-groups').innerText()).includes('Second list'), `${when}: its group is still listed`);
   };
   await check('after removing');
   await shot('08f-one-playlist');
   // A change made now saves whole lists: it must not bring the removed channels back.
-  await page.locator('.ch-row .fav').first().click(); await sleep(500);
+  await page.locator('.ch-row .fav').first().click();
+  await waitFor(async () => (await call('GET', '/api/state?profile=' + pid)).profileData.tv.favorites.length === 1, 3000);
   const tv = (await call('GET', '/api/state?profile=' + pid)).profileData.tv;
   assert(!JSON.stringify(tv).includes(id) && tv.favorites.length === 1, 'saved: ' + JSON.stringify(tv));
   await page.locator('.tv-groups .group').first().waitFor();

@@ -184,7 +184,21 @@ function pruneChannelData() {
   store.get().iptv.epgMap = keys(store.get().iptv.epgMap);
 }
 
-let epgBusy = false, epgRun = 0;
+// tvg-id "Kan11.il@SD" (iptv-org) → "il": the most common country of a playlist's channels, as an epgshare01 guide.
+// ponytail: one guide per playlist, its main country; channels from other countries stay without one.
+export const FALLBACK_GUIDE = (cc) => `https://epgshare01.online/epgshare01/epg_ripper_${cc.toUpperCase()}1.xml.gz`;
+export function fallbackGuides(srcs) {
+  const out = new Set();
+  for (const s of srcs) {
+    const n = {};
+    for (const c of content.get(s.id)?.channels || []) { const cc = /\.([a-z]{2})(?:@|$)/i.exec(c.epgId || '')?.[1]?.toLowerCase(); if (cc) n[cc] = (n[cc] || 0) + 1; }
+    const top = Object.entries(n).sort((a, b) => b[1] - a[1])[0];
+    if (top) out.add(FALLBACK_GUIDE(top[0]));
+  }
+  return [...out];
+}
+
+let epgBusy = false, epgRun = 0, refreshingAtStartup = false;
 export async function reloadEpg() {
   const run = ++epgRun;
   epgBusy = true;
@@ -192,11 +206,14 @@ export async function reloadEpg() {
     const list = sources().filter((s) => s.enabled && (s.epgUrl || content.get(s.id)?.epgUrl))
       .map((s) => [s.epgUrl || content.get(s.id).epgUrl, { 'User-Agent': uaOf(s) }]);
     const chans = enabled().flatMap((s) => content.get(s.id).channels);
-    const keep = { ids: new Set([...chans.map((c) => c.epgId).filter(Boolean), ...Object.values(store.get().iptv.epgMap || {})]), names: new Set(chans.map((c) => epg.norm(c.name))) };
+    // A playlist without a guide of its own (iptv-org's lists have none) gets the public guide of its channels' country.
+    for (const u of fallbackGuides(enabled().filter((s) => !s.epgUrl && !content.get(s.id)?.epgUrl))) if (!list.some(([x]) => x === u)) list.push([u, { 'User-Agent': DEFAULT_UA }]);
+    const keep = { ids: new Set([...chans.map((c) => c.epgId).filter(Boolean), ...Object.values(store.get().iptv.epgMap || {})]), names: new Set(chans.flatMap((c) => epg.keysOf(c.name))) };
     await epg.loadAll(list, (url, e) => console.warn('EPG', e.message), keep, () => run === epgRun); // a slower, older reload must not bring a removed guide back
   } finally { if (run === epgRun) epgBusy = false; }
 }
-export const epgStatus = () => ({ loading: epgBusy, ...epg.stats() });
+export const epgLoading = () => refreshingAtStartup || epgBusy;
+export const epgStatus = () => ({ loading: epgLoading(), ...epg.stats() });
 
 export async function init() {
   pruneChannelData(); // left over by versions that didn't clean up
@@ -205,9 +222,11 @@ export async function init() {
   }
   // Refresh stale sources in the background, then (re)load guides.
   (async () => {
+    refreshingAtStartup = true;
     for (const src of sources().filter((s) => s.enabled && (!content.has(s.id) || Date.now() - (s.updatedAt || 0) > STALE_MS))) {
       try { await refresh(src); } catch (e) { src.error = e.message; store.save(); }
     }
+    refreshingAtStartup = false;
     await reloadEpg();
   })();
   setInterval(() => { for (const s of sources()) if (Date.now() - (s.updatedAt || 0) > STALE_MS) refresh(s).catch(() => {}); reloadEpg(); }, 12 * 3600e3).unref();

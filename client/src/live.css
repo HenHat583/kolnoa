@@ -244,3 +244,120 @@ html.kn-tv .topbar { padding-top: 8px; padding-bottom: 8px; }
 .dvr-future { position: absolute; top: 50%; height: 5px; transform: translateY(-50%); background: repeating-linear-gradient(45deg, rgba(255,255,255,.08) 0 4px, transparent 4px 8px); border-radius: 2px; pointer-events: none; }
 .dvr-tip { position: absolute; bottom: 14px; transform: translateX(-50%); background: rgba(20,18,31,.95); border: 1px solid var(--line); border-radius: 6px; padding: 2px 6px; font-size: 12px; font-weight: 600; pointer-events: none; }
 .behind-label { font-size: 13px; color: var(--muted); font-variant-numeric: tabular-nums; margin-left: 4px; }
+
+/* ---- Live TV, the channel wall (0.9.8; layout inspired by BobTV's Live TV page: chips, guide button, logo tiles) */
+.lt { padding: 0 24px 32px; display: flex; flex-direction: column; gap: 14px; }
+.lt-head { display: flex; flex-wrap: wrap; align-items: center; gap: 10px 12px; padding-top: 4px; }
+.lt-head h1 { font-size: 26px; margin-inline-end: 6px; }
+.lt-spacer { flex: 1; }
+.lt-guide { display: inline-flex; align-items: center; gap: 12px; padding: 9px 20px 9px 16px; border-radius: 14px; color: var(--text);
+  background: linear-gradient(135deg, rgba(var(--glow), .34), rgba(var(--glow), .12)); border: 1px solid rgba(var(--glow), .55);
+  box-shadow: 0 10px 34px -14px rgba(var(--glow), .9); transition: transform .16s var(--ease-out), box-shadow .2s, background .2s; }
+.lt-guide span { display: grid; line-height: 1.2; }
+.lt-guide b { font-size: 16px; }
+.lt-guide small { color: #d8d3f3; font-size: 12px; }
+.lt-guide:hover, .lt-guide:focus-visible { background: linear-gradient(135deg, rgba(var(--glow), .5), rgba(var(--glow), .2)); box-shadow: 0 14px 44px -12px rgba(var(--glow), 1); }
+.lt-guide:active { transform: scale(.97); }
+.lt-search { display: flex; align-items: center; gap: 8px; padding: 8px 14px; border-radius: 999px; background: var(--bg-3); border: 1px solid var(--line); color: var(--muted); min-width: 220px; }
+.lt-search:focus-within { border-color: var(--accent); }
+.lt-search input { flex: 1; background: none; border: 0; outline: 0; color: var(--text); min-width: 0; }
+.lt-chips { display: flex; gap: 8px; overflow-x: auto; padding: 2px 2px 6px; scrollbar-width: thin; background: none; border: 0; border-radius: 0; }
+.chip-g { flex: none; display: inline-flex; align-items: baseline; gap: 7px; padding: 8px 15px; border-radius: 999px; background: var(--bg-3); border: 1px solid var(--line); color: var(--muted); font-weight: 500; white-space: nowrap; transition: background .2s, color .2s, transform .16s var(--ease-out); }
+.chip-g small { color: inherit; opacity: .7; font-size: 12px; }
+.chip-g:hover, .chip-g:focus-visible { color: var(--text); background: #24242c; }
+.chip-g:active { transform: scale(.97); }
+.chip-g.on { background: var(--text); color: var(--bg); border-color: transparent; }
+.lt-chips .group { flex: 0 0 auto; }
+.lt-chips .group:hover { background: #24242c; }
+.lt-chips .group.on:hover { background: var(--text); }
+
+/* the stage: the channel picked plays here with what's on and its day */
+.lt-stage { display: block; background: var(--bg-2); border: 1px solid var(--line); border-radius: 18px; overflow: hidden; }
+.lt-stage .preview { flex: none; display: grid; grid-template-columns: minmax(0, 1.08fr) minmax(0, 1fr); grid-template-rows: auto minmax(0, 1fr); height: min(42vh, 440px); }
+.lt-stage .live-player { grid-row: 1 / 3; height: 100%; aspect-ratio: auto; }
+.lt-stage .preview-info { border-bottom: 1px solid var(--line); padding: 16px 20px 14px; gap: 7px; }
+.lt-stage .preview-title { font-size: 22px; }
+.lt-stage .preview-title .ch-num { font-size: 15px; color: var(--accent-2); min-width: 0; }
+.lt-stage .prog-now { font-size: 17px; }
+.lt-stage .schedule { min-height: 0; }
+.lt-stage .actions { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; margin-top: 4px; }
+
+/* the wall: logo tiles, the programme's progress, the name and what's on under each */
+.lt-grid { list-style: none; margin: 4px 0 0; padding: 0; display: grid; grid-template-columns: repeat(auto-fill, minmax(176px, 1fr)); gap: 22px 16px; }
+.ch-tile { position: relative; display: block; border-radius: 0; }
+.ch-tile:hover, .ch-tile.on { background: none; }
+.ch-tile .ch-main { width: 100%; display: flex; flex-direction: column; align-items: stretch; gap: 0; padding: 0; text-align: start; }
+.tile-art { position: relative; aspect-ratio: 16 / 10; border-radius: 14px; display: grid; place-items: center; overflow: hidden;
+  background: radial-gradient(120% 90% at 50% 10%, #2a2a34, #15151b 70%); box-shadow: inset 0 0 0 1px rgba(255,255,255,.06);
+  transition: transform .2s var(--ease-out), box-shadow .2s var(--ease-out); }
+.tile-logo { max-width: 64%; max-height: 58%; object-fit: contain; filter: drop-shadow(0 4px 14px rgba(0,0,0,.45)); }
+.tile-logo.fallback { font-size: 26px; font-weight: 700; color: #b9b6c9; text-transform: uppercase; letter-spacing: .02em; }
+.tile-art .ch-num { position: absolute; top: 8px; inset-inline-start: 10px; min-width: 0; text-align: start; font-size: 12px; font-weight: 600; color: rgba(255,255,255,.7); }
+.tile-badge { position: absolute; bottom: 7px; inset-inline-end: 9px; font-size: 12px; opacity: .75; }
+.tile-live { position: absolute; bottom: 8px; inset-inline-start: 10px; font-size: 11px; font-weight: 700; letter-spacing: .04em; text-transform: uppercase; color: #fff; display: flex; align-items: center; gap: 6px; }
+.tile-live::before { content: ''; width: 7px; height: 7px; border-radius: 50%; background: #e11d48; box-shadow: 0 0 10px #e11d48; }
+.tile-prog { display: block; height: 3px; margin: 9px 2px 0; border-radius: 2px; background: rgba(255,255,255,.1); overflow: hidden; }
+.tile-prog i { display: block; height: 100%; background: var(--accent-2); border-radius: 2px; }
+.ch-tile b { margin: 7px 2px 0; font-size: 14px; font-weight: 600; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.ch-tile small { margin: 1px 2px 0; font-size: 12.5px; color: #a9a6ba; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+@media (hover: hover) and (pointer: fine) { .ch-tile .ch-main:hover .tile-art { transform: translateY(-3px); box-shadow: inset 0 0 0 1px rgba(255,255,255,.14), 0 16px 34px -18px rgba(var(--glow), .9); } }
+.ch-tile .ch-main:focus-visible { outline: none; }
+.ch-tile .ch-main:focus-visible .tile-art { box-shadow: 0 0 0 3px var(--text), 0 16px 40px -14px rgba(var(--glow), 1); transform: scale(1.04); }
+.ch-tile.on .tile-art { box-shadow: 0 0 0 2px var(--accent), 0 16px 40px -16px rgba(var(--glow), 1); background: radial-gradient(120% 90% at 50% 10%, rgba(var(--glow), .42), #16141f 72%); }
+.ch-tile .ch-main:active .tile-art { transform: scale(.97); }
+.ch-tile .fav { position: absolute; top: 2px; inset-inline-end: 4px; font-size: 16px; opacity: 0; transition: opacity .15s; color: rgba(255,255,255,.75); }
+.ch-tile .fav.on { opacity: 1; color: #fbbf24; }
+.ch-tile:hover .fav, .ch-tile .fav:focus-visible { opacity: 1; }
+@media (max-width: 900px) {
+  .lt { padding: 0 12px 24px; }
+  .lt-stage .preview { grid-template-columns: 1fr; grid-template-rows: auto auto auto; height: auto; }
+  .lt-stage .live-player { grid-row: auto; aspect-ratio: 16 / 9; height: auto; }
+  .lt-stage .schedule { max-height: 220px; }
+  .lt-grid { grid-template-columns: repeat(auto-fill, minmax(128px, 1fr)); gap: 16px 10px; }
+  .lt-search { min-width: 0; flex: 1 1 100%; order: 5; }
+}
+
+/* ---- the guide, 0.9.8 */
+.guide { gap: 10px; }
+.guide-bar { flex-wrap: wrap; }
+.guide-jumps { display: flex; gap: 6px; margin-inline-start: 8px; }
+.guide-jumps .chip-g { cursor: pointer; }
+.guide-jumps .on-now { color: #fff; background: rgba(225,29,72,.22); border-color: rgba(225,29,72,.6); }
+.guide-groups { margin-top: -4px; }
+/* Reserve the same space for programmes with and without a description. Otherwise
+   hovering a cell can move it out from under the pointer before mouseup. */
+.guide-hero { display: flex; align-items: center; gap: 18px; padding: 16px 20px; border-radius: 18px; flex: 0 0 158px; min-height: 0;
+  background: linear-gradient(110deg, rgba(var(--glow), .26), rgba(var(--glow), .06) 55%, transparent), var(--bg-2); border: 1px solid var(--line); animation: fade-in .25s var(--ease-out); }
+.guide-hero .ch-logo { border-radius: 14px; background: rgba(255,255,255,.08); padding: 6px; }
+.gh-text { flex: 1; min-width: 0; display: grid; grid-template-columns: minmax(0, 1fr); gap: 4px; }
+.gh-text small { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.gh-text h2 { font-size: clamp(20px, 2.2vw, 30px); margin: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.gh-text p { color: #cfcbe0; font-size: 14px; max-width: 90ch; margin: 0; -webkit-line-clamp: 2; }
+.gh-prog { margin: 4px 0 0; width: min(100%, 280px); }
+.guide-hero .actions { display: flex; flex-wrap: wrap; gap: 8px; justify-content: flex-end; }
+.guide-empty { display: flex; align-items: center; gap: 10px; padding: 12px 16px; border-radius: 12px; background: rgba(251,191,36,.08); border: 1px solid rgba(251,191,36,.3); color: #f3e6c4; font-size: 14px; }
+.guide-head { height: 38px; }
+.guide-corner { flex-basis: 220px; display: flex; align-items: center; padding: 0 12px; font-size: 12px; color: var(--muted); text-transform: capitalize; }
+.guide-times span.day { color: var(--text); font-weight: 600; text-transform: capitalize; }
+.guide-now-tag { position: absolute !important; top: 7px !important; transform: translateX(-50%); padding: 2px 8px !important; border: 0 !important; border-radius: 999px; background: #e11d48; color: #fff !important; font-weight: 700; z-index: 2; }
+.guide-row { height: 62px; }
+.guide-ch { flex-basis: 220px; gap: 10px; font-size: 14px; font-weight: 500; }
+.guide-prog { overflow: clip; border-radius: 10px; border-color: transparent; background: var(--bg-3); transition: background .15s, box-shadow .15s; color: var(--text); }
+/* A long programme may begin behind the fixed channel column. Keep its label in view. */
+.guide-prog b, .guide-prog small { position: sticky; left: 228px; width: fit-content; max-width: 100%; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.guide-prog b { font-size: 13.5px; }
+.guide-prog.now { background: linear-gradient(90deg, rgba(var(--glow), .42), rgba(var(--glow), .2)); border-color: transparent; box-shadow: inset 0 0 0 1px rgba(var(--glow), .7); }
+.guide-prog.now small { color: #e6e1fb; }
+.guide-prog-bar { position: absolute; left: 0; bottom: 0; height: 3px; background: #fff; opacity: .85; }
+.guide-prog.sel, .guide-prog:focus-visible { box-shadow: 0 0 0 2px var(--text); outline: none; }
+.guide-prog:hover { border-color: transparent; background: #2a2a33; }
+.guide-prog.now:hover { background: linear-gradient(90deg, rgba(var(--glow), .55), rgba(var(--glow), .28)); }
+.guide-prog.none { background: transparent; border: 1px dashed var(--line); color: var(--muted); }
+.guide-now { width: 2px; box-shadow: 0 0 12px rgba(225,29,72,.8); }
+@media (max-width: 760px) {
+  .guide-hero { flex-wrap: wrap; flex-basis: 168px; gap: 8px; padding: 12px 14px; }
+  .gh-text p { display: none; }
+  .guide-hero .ch-logo { width: 48px !important; height: 48px !important; }
+  .guide-hero .actions { justify-content: flex-start; width: 100%; }
+  .guide-row { height: 56px; }
+}

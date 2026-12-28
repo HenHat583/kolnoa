@@ -6,6 +6,8 @@ import android.view.TextureView
 import android.widget.FrameLayout
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.CubicBezierEasing
+import androidx.compose.animation.core.LinearEasing
+import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -31,7 +33,6 @@ import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.layout.boundsInWindow
 import androidx.compose.ui.layout.onGloballyPositioned
-import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -107,6 +108,9 @@ fun videoOf(meta: J, item: J?): String? {
         ?: videos.firstOrNull { (it.int("season") ?: 0) != 0 && it.str("id") !in watched && released(it) } ?: videos.firstOrNull())?.str("id")
 }
 private val EASE = CubicBezierEasing(0.2f, 0.9f, 0.25f, 1f)
+/** The portal on Watch: quick to leave the card, long soft landing on the full screen (iOS-sheet-like curve). */
+private val PORTAL = CubicBezierEasing(0.32f, 0.72f, 0f, 1f)
+const val PORTAL_MS = 520
 
 // After a decoder failure, try a conventional HD stream from that same addon before more 4K / HEVC variants.
 private val hd = Regex("""\b(1080p|720p|[xh][. ]?264|avc)\b""", RegexOption.IGNORE_CASE)
@@ -187,14 +191,14 @@ private fun Card(nav: NavHostController, req: Preview.Req) {
         // Like the full player: a source gets 10 s to show a picture (a 4K remux the device can't decode may hang without
         // an error), then the next one; the backdrop stays meanwhile.
         delay(10_000)
-        while (!showing && !handed && at == streams.lastIndex) delay(500)
-        if (!showing && !handed && at < streams.lastIndex) at++
+        while (!showing && !full && at == streams.lastIndex) delay(500)
+        if (!showing && !full && at < streams.lastIndex) at++
     }
     DisposableEffect(source) {
         val index = at
         val l = object : Player.Listener {
             private fun skip() {
-                if (handed || at != index || source == null) return
+                if (full || at != index || source == null) return
                 showing = false
                 player.pause()
                 at++
@@ -219,42 +223,59 @@ private fun Card(nav: NavHostController, req: Preview.Req) {
         onDispose { player.removeListener(l) }
     }
 
-    // ---- folder-like open (from the poster), and the grow into the full-screen player on Watch.
+    // ---- folder-like open (from the poster), and the "portal" on Watch: the playing picture itself grows out of the card
+    // into the whole screen (same ExoPlayer, still playing, its sound coming up), then the player screen takes it over.
+    val calm = calmMotion()
     val open = remember { Animatable(0f) }
     LaunchedEffect(Unit) { open.animateTo(1f, tween(460, easing = EASE)) }
     var cardBox by remember { mutableStateOf<Rect?>(null) }
-    val conf = LocalConfiguration.current
+    var mediaBox by remember { mutableStateOf<Rect?>(null) }
+    var screenBox by remember { mutableStateOf<Rect?>(null) }
     val close = { Preview.req = null }
     var pending by remember { mutableStateOf<Boolean?>(null) } // Watch pressed before a source was found
+    val grow = remember { Animatable(0f) }
+    val scope = rememberCoroutineScope()
     val watch = { panel: Boolean ->
         val s = streams.getOrNull(at)
         val p = if (panel) "episodes" else null
         if (videoId != null && !full) when {
             s != null -> {
                 full = true
-                handed = true
-                Log.i(PlayerLog.TAG, "handoff pos=${player.currentPosition} state=${player.playbackState} playing=${player.isPlaying}")
-                Handoff.give(Handoff.Given(player, "$type/$id/$videoId", streamKey(s), showing))
-                nav.navigate(Routes.player(type, id, videoId, stream = b64(s), panel = p))
+                scope.launch {
+                    // Weak boxes (calmMotion): straight to the player, the card just fades over it.
+                    if (!calm) grow.animateTo(1f, tween(PORTAL_MS, easing = PORTAL)) { player.volume = value }
+                    Log.i(PlayerLog.TAG, "handoff pos=${player.currentPosition} state=${player.playbackState} playing=${player.isPlaying}")
+                    Handoff.give(Handoff.Given(player, "$type/$id/$videoId", streamKey(s), showing))
+                    handed = true // Back during the animation must still release the card's player.
+                    nav.navigate(Routes.player(type, id, videoId, stream = b64(s), panel = p))
+                    // The player screen sits under the dialog now, on the same picture: give it a moment to draw, then go.
+                    if (calm) grow.animateTo(1f, tween(220)) else delay(300)
+                    Preview.req = null
+                }
             }
-            fetched -> { full = true; nav.navigate(Routes.player(type, id, videoId, panel = p)) } // none played here: the player tries / says so
+            fetched -> { full = true; nav.navigate(Routes.player(type, id, videoId, panel = p)); scope.launch { grow.animateTo(1f, tween(240)); Preview.req = null } } // none played here: the player tries / says so
             else -> pending = panel // pressed before the sources came in
         }
     }
     LaunchedEffect(fetched, pending) { pending?.let { if (fetched) watch(it) } }
-    LaunchedEffect(full) { if (full) { delay(350); Preview.req = null } }
-    val grow = remember { Animatable(0f) }
-    LaunchedEffect(full) { if (full) grow.animateTo(1f, tween(320, easing = EASE)) }
+
+    // ---- the picture comes in through black: backdrop -> black -> video, never a hard cut.
+    val reveal by animateFloatAsState(if (showing) 1f else 0f, if (showing) tween(if (calm) 360 else 640, easing = LinearEasing) else tween(0), label = "reveal")
+    // The portal: the media box goes where the screen is (fitted, centred), its corners straighten, the rest fades away.
+    val portal = full && !calm && streams.getOrNull(at) != null
+    val g = if (portal) grow.value else 0f
+    val fade = if (portal) 0f else grow.value
 
     val watchFocus = remember { FocusRequester() }
     LaunchedEffect(Unit) { delay(80); runCatching { watchFocus.requestFocus() } }
 
     Dialog(close, DialogProperties(usePlatformDefaultWidth = false, decorFitsSystemWindows = false)) {
-        Box(Modifier.fillMaxSize().background(Color.Black.copy(alpha = 0.62f * open.value * (1 - grow.value))).clickable(remember { MutableInteractionSource() }, null) { close() }, contentAlignment = Alignment.Center) {
+        Box(Modifier.fillMaxSize().onGloballyPositioned { screenBox = it.boundsInWindow() }
+            .background(Color.Black.copy(alpha = ((0.62f + 0.38f * g) * open.value * (1 - fade)).coerceIn(0f, 1f))).clickable(remember { MutableInteractionSource() }, null) { close() }, contentAlignment = Alignment.Center) {
             Column(
                 Modifier
                     .widthIn(max = if (tv) 880.dp else 640.dp).fillMaxWidth(if (tv) 0.7f else 0.94f)
-                    .onGloballyPositioned { cardBox = it.boundsInWindow() }
+                    .onGloballyPositioned { if (!full) cardBox = it.boundsInWindow() }
                     .graphicsLayer {
                         val c = cardBox
                         val r = req.from
@@ -265,26 +286,33 @@ private fun Card(nav: NavHostController, req: Preview.Req) {
                             scaleX = s0 + (1 - s0) * p; scaleY = scaleX
                             translationX = (r.center.x - c.center.x) * (1 - p); translationY = (r.center.y - c.center.y) * (1 - p)
                         }
-                        if (c != null && grow.value > 0f) { // Watch: to the whole screen
-                            val g = grow.value
-                            val sw = conf.screenWidthDp.dp.toPx() / c.width
-                            scaleX = 1 + (sw - 1) * g; scaleY = scaleX
+                        val m = mediaBox
+                        val sc = screenBox
+                        if (c != null && m != null && sc != null && g > 0f) {
+                            val k = minOf(sc.width / m.width, sc.height / m.height) // fitted: 16:9 fills a TV, sits mid-screen on a phone
+                            val z = 1 + (k - 1) * g
+                            scaleX = z; scaleY = z
+                            // the media box's centre travels to the screen's, the card scaling about its own centre
+                            translationX = (m.center.x + (sc.center.x - m.center.x) * g) - c.center.x - z * (m.center.x - c.center.x)
+                            translationY = (m.center.y + (sc.center.y - m.center.y) * g) - c.center.y - z * (m.center.y - c.center.y)
                         }
-                        alpha = (0.3f + 0.7f * p) * (1 - grow.value) // fades into the player growing underneath
+                        alpha = (0.3f + 0.7f * p) * (1 - fade)
                     }
-                    .clip(RoundedCornerShape(18.dp)).background(K.surface)
+                    .clip(RoundedCornerShape((18f * (1 - g)).dp)).background(K.surface.copy(alpha = 1 - g))
                     .clickable(remember { MutableInteractionSource() }, null) {}, // taps on the card don't close it
             ) {
                 // A title without any artwork still gets a lit panel, not a black box, until its picture comes.
-                Box(Modifier.fillMaxWidth().aspectRatio(16f / 9f).background(Brush.radialGradient(listOf(K.accent.copy(alpha = 0.45f), K.surface))).clickable(remember { MutableInteractionSource() }, null) { watch(true) }) {
+                Box(Modifier.fillMaxWidth().aspectRatio(16f / 9f).onGloballyPositioned { if (!full) mediaBox = it.boundsInWindow() }
+                    .background(Brush.radialGradient(listOf(K.accent.copy(alpha = 0.45f), K.surface))).clickable(remember { MutableInteractionSource() }, null) { watch(true) }) {
                     val bg = meta.str("background") ?: req.meta.str("background") ?: meta.str("poster") ?: req.meta.str("poster")
                     // The surface is there from the start (the player needs it to draw a first frame); the backdrop covers it until
                     // then, so a slow source shows artwork, never an empty black box.
-                    CardVideo(player, Modifier.fillMaxSize().graphicsLayer { alpha = if (showing) 1f else 0f })
-                    if (bg != null && !showing) AsyncImage(bg, null, Modifier.fillMaxSize().graphicsLayer { val z = 1.1f - 0.1f * open.value; scaleX = z; scaleY = z }, contentScale = ContentScale.Crop)
-                    Box(Modifier.align(Alignment.BottomCenter).fillMaxWidth().fillMaxHeight(0.6f).background(Brush.verticalGradient(listOf(Color.Transparent, K.surface.copy(alpha = 0.75f), K.surface))))
+                    if (reveal > 0f) Box(Modifier.fillMaxSize().background(Color.Black))
+                    CardVideo(player, Modifier.fillMaxSize().graphicsLayer { alpha = ((reveal - 0.5f) * 2).coerceIn(0f, 1f) })
+                    if (bg != null && reveal < 0.5f) AsyncImage(bg, null, Modifier.fillMaxSize().graphicsLayer { val z = 1.1f - 0.1f * open.value; scaleX = z; scaleY = z; alpha = 1 - reveal * 2 }, contentScale = ContentScale.Crop)
+                    Box(Modifier.align(Alignment.BottomCenter).fillMaxWidth().fillMaxHeight(0.6f).graphicsLayer { alpha = 1 - g }.background(Brush.verticalGradient(listOf(Color.Transparent, K.surface.copy(alpha = 0.75f), K.surface))))
                 }
-                Column(Modifier.offset(y = (-56).dp).padding(horizontal = 28.dp).verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                Column(Modifier.offset(y = (-56).dp).graphicsLayer { alpha = (1 - g * 3).coerceIn(0f, 1f) }.padding(horizontal = 28.dp).verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(10.dp)) {
                     val logo = meta.str("logo")
                     var logoOk by remember { mutableStateOf(true) }
                     if (logo != null && logoOk) AsyncImage(logo, meta.str("name"), Modifier.height(if (tv) 90.dp else 64.dp).widthIn(max = 360.dp), alignment = Alignment.CenterStart, onError = { logoOk = false })
@@ -302,7 +330,7 @@ private fun Card(nav: NavHostController, req: Preview.Req) {
                         val label = (if (resume > 0) "Resume" else "Watch") + (video?.let { " " + episodeLabel(it) } ?: "")
                         // Never disabled (TV focus would jump away): it waits for the source instead.
                         KButton(label, { watch(false) }, Modifier.focusRequester(watchFocus), Icons.Filled.PlayArrow, primary = true)
-                        KButton("Browse", { close(); nav.navigate(Routes.detail(type, id)) }, icon = Icons.Filled.Info)
+                        KButton("Browse", { if (!full) { close(); nav.navigate(Routes.detail(type, id)) } }, icon = Icons.Filled.Info)
                     }
                 }
             }

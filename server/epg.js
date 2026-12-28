@@ -7,7 +7,8 @@ const fresh = () => ({ programmes: new Map(), byName: new Map(), names: new Map(
 let cur = fresh();
 
 // No \p{…}: Node on Android is built without ICU property data. Strips punctuation/symbols, keeps letters in any script.
-export const norm = (s) => String(s || '').toLowerCase().replace(/\b(hd|fhd|uhd|sd|4k|hevc|h265)\b|[\s!-/:-@[-`{-~ -¿ -⁯℀-⯿　-〿\u{1f000}-\u{1faff}]+/gu, '');
+// "(1080p)", "[Geo-blocked]", "(Israel)" are playlist notes, not part of the name.
+export const norm = (s) => String(s || '').toLowerCase().replace(/\([^)]*\)|\[[^\]]*\]/g, '').replace(/\b(hd|fhd|uhd|sd|4k|hevc|h265)\b|[\s!-/:-@[-`{-~ -¿ -⁯℀-⯿　-〿\u{1f000}-\u{1faff}]+/gu, '');
 
 const ENT = { amp: '&', lt: '<', gt: '>', quot: '"', apos: "'" };
 const unxml = (s) => s.replace(/<!\[CDATA\[([\s\S]*?)\]\]>/g, '$1')
@@ -86,7 +87,19 @@ export async function loadAll(list, onError, keep, current = () => true) {
   cur = t;
 }
 
-export const resolveId = (epgId, name) => (epgId && cur.programmes.has(epgId) ? epgId : cur.byName.get(norm(name)) || epgId);
+// Playlists in English (iptv-org) vs Israeli guides in Hebrew: the main channels by their other name (normalized keys).
+// ponytail: a hand list for Israel only; a per-country table or the guide's own <display-name> aliases if more are needed.
+const ALIASES = Object.fromEntries(Object.entries({
+  kan11: 'כאן 11', keshet12: 'קשת', channel12: 'קשת', reshet13: 'רשת', channel13: 'רשת', now14: 'ערוץ 14 HD', channel14: 'ערוץ 14 HD', channel9: 'ערוץ 9',
+  channel24: 'ערוץ 24 בשידור חי', i24newshebrew: 'עברית i24', kaneducational: 'כאן חינוכית', knessetchannel: 'ערוץ הכנסת', economychannel: 'ערוץ הכלכלה',
+  comedychannel: 'ערוץ ההומור', arutzhakochavim: 'ערוץ הכוכבים', arutzhayeladim: 'ערוץ הילדים', vacationchannel: 'ערוץ הנופש', karaokechannel: 'ערוץ הקריוקי',
+  realitychannel: 'ערוץ הריאליטי', hidabroot: 'ערוץ הידברות', baby: 'בייבי HD', junior: 'ג’וניור', logi: 'לוגי', yoyo: 'יויו', yalduti: 'ילדותי',
+  yaldutisongs: 'שירי ילדותי', vivaistanbul: 'ויוה איסטנבול', vivatelenovelas: 'ויוה טלנובלות', musicil: 'מוזיקה il', makan: 'מכאן', kan33: 'מכאן',
+}).map(([k, v]) => [k, norm(v)]));
+/** Every key a channel name may be listed under in a guide. */
+export const keysOf = (name) => { const n = norm(name); return ALIASES[n] ? [n, ALIASES[n]] : [n]; };
+const byAnyName = (name) => keysOf(name).map((k) => cur.byName.get(k)).find(Boolean);
+export const resolveId = (epgId, name) => (epgId && cur.programmes.has(epgId) ? epgId : byAnyName(name) || epgId);
 
 export function forChannel(epgId, name, from, to) {
   const list = cur.programmes.get(resolveId(epgId, name)) || [];

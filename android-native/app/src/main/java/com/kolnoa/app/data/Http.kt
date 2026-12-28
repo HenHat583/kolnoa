@@ -35,7 +35,7 @@ object Http {
         })
     }
 
-    suspend fun request(method: String, url: String, body: JsonElement? = null, headers: Map<String, String> = emptyMap()): JsonElement {
+    suspend fun request(method: String, url: String, body: JsonElement? = null, headers: Map<String, String> = emptyMap(), subtitleAddon: Boolean = false): JsonElement {
         val b = Request.Builder().url(url)
         headers.forEach { (k, v) -> b.header(k, v) }
         val rb = body?.toString()?.toRequestBody(JSON) ?: if (method == "GET" || method == "DELETE") null else "".toRequestBody(JSON)
@@ -43,6 +43,11 @@ object Http {
         val res = client.newCall(b.build()).await()
         val text = withContext(Dispatchers.IO) { res.body?.string().orEmpty() }
         val parsed = runCatching { json.parseToJsonElement(text) }.getOrNull()
+        if (subtitleAddon) {
+            // Some addons return an error object with status 200. Avoid matching subtitle titles or URLs.
+            val error = if (parsed is JsonObject) listOf("error", "message", "status").mapNotNull { parsed[it] }.joinToString() else text
+            if (Addons.isLimitReply(res.code, error)) throw HttpError(429, "Daily limit reached")
+        }
         if (!res.isSuccessful) {
             val msg = (parsed as? JsonObject)?.str("error") ?: "HTTP ${res.code}"
             throw HttpError(res.code, msg)

@@ -1,4 +1,6 @@
 // Stremio addon protocol client: manifest / catalog / meta / stream / subtitles over HTTP.
+import { isLimitReply, nextUtcMidnight } from '../../../server/subtitle-quota.js';
+export { isLimitReply, nextUtcMidnight };
 
 export const baseOf = (transportUrl) => transportUrl.replace(/\/manifest\.json$/, '');
 
@@ -38,17 +40,56 @@ const extraString = (extra) => Object.entries(extra || {})
 const TTL = 10 * 60 * 1000;
 const cache = new Map();
 
+// Subtitle addons often sit on small free API quotas (Wyzie: 1,000 a day). One answer per addon and title, kept for hours:
+// the next source, a retry, a seek or the card growing into the player never asks again. An addon that says its limit
+// is reached is left alone until the next 00:00 UTC (when such quotas reset), also across restarts.
+const SUB_TTL = 6 * 3600e3;
+const LIMITED = 'kolnoa:subs-limited';
+// Configuration paths can contain credentials. Persist only a short identifier and the reset time.
+const quotaId = (base) => {
+  let id = 0;
+  for (let i = 0; i < base.length; i++) id = (31 * id + base.charCodeAt(i)) | 0;
+  return String(id);
+};
+const limited = {};
+try { Object.assign(limited, JSON.parse(localStorage.getItem(LIMITED))); } catch {}
+
 export async function fetchResource(addon, resource, type, id, extra) {
   const ex = extraString(extra);
-  const url = `${baseOf(addon.transportUrl)}/${resource}/${encodeURIComponent(type)}/${encodeURIComponent(id).replace(/%3A/gi, ':')}${ex ? '/' + ex : ''}.json`;
-  const hit = cache.get(url);
-  if (hit && Date.now() - hit.at < TTL) return hit.p;
-  const p = fetch(url).then((r) => {
+  const base = baseOf(addon.transportUrl);
+  const path = `${base}/${resource}/${encodeURIComponent(type)}/${encodeURIComponent(id).replace(/%3A/gi, ':')}`;
+  const url = `${path}${ex ? '/' + ex : ''}.json`;
+  const subs = resource === 'subtitles';
+  const key = subs ? path : url; // subtitles: per title, whatever file (hash / filename) asked first
+  const hit = cache.get(key);
+  if (hit && hit.until > Date.now()) return hit.p;
+  const quota = subs && quotaId(base);
+  const limitError = () => new Error(`${addon.manifest.name}: daily limit reached, paused until 00:00 UTC`);
+  if (subs && limited[quota] > Date.now()) throw limitError();
+  const p = fetch(url).then(async (r) => {
+    if (subs) {
+      const text = await r.text().catch(() => '');
+      let data;
+      try { data = JSON.parse(text); } catch {}
+      const error = data ? JSON.stringify([data.error, data.message, data.status]) : text;
+      if (isLimitReply(r.status, error)) {
+        limited[quota] = nextUtcMidnight();
+        try { localStorage.setItem(LIMITED, JSON.stringify(limited)); } catch {}
+        throw limitError();
+      }
+      if (r.ok && data) return data;
+      if (r.ok) throw new Error('Invalid subtitle response');
+    }
     if (!r.ok) throw new Error(`${addon.manifest.name}: HTTP ${r.status}`);
     return r.json();
   });
-  cache.set(url, { p, at: Date.now() });
-  p.catch(() => cache.delete(url));
+  const entry = { p, until: Date.now() + (subs ? SUB_TTL : TTL) };
+  cache.set(key, entry);
+  p.catch(() => {
+    if (cache.get(key) !== entry) return;
+    if (subs && !(limited[quota] > Date.now())) entry.until = Date.now() + TTL;
+    else cache.delete(key); // use the addon reset time, even just before midnight
+  });
   return p;
 }
 

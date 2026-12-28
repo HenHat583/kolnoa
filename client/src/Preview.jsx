@@ -56,6 +56,26 @@ const EASE = 'cubic-bezier(.2,.9,.25,1)';
 // The transform that puts box `f` where `r` is (centre to centre, uniform scale): like an app folder opening from its icon.
 const from = (r, f) => `translate(${r.left + r.width / 2 - (f.left + f.width / 2)}px, ${r.top + r.height / 2 - (f.top + f.height / 2)}px) scale(${r.width / f.width})`;
 
+// Watch: the small picture that is playing in the card grows into the whole screen, like stepping through a portal. The
+// card is already the full-screen player (same <video>, still playing); it starts drawn exactly over the card's picture,
+// clipped to it with the card's rounded corners, and opens out to the screen while the room around goes dark.
+const PORTAL_EASE = 'cubic-bezier(.32,.72,0,1)', PORTAL_MS = 520;
+function portal(el, r) {
+  if (!r) return;
+  if (matchMedia('(prefers-reduced-motion: reduce)').matches) {
+    const fade = el.animate([{ opacity: 0 }, { opacity: 1 }], { duration: 200, easing: EASE });
+    return () => fade.cancel();
+  }
+  const f = el.getBoundingClientRect();
+  const k = Math.max(r.width / f.width, r.height / f.height); // covers the card's picture...
+  const ix = Math.max(0, (f.width - r.width / k) / 2), iy = Math.max(0, (f.height - r.height / k) / 2); // ...clipped to it
+  el.animate([
+    { transform: `translate(${r.left + r.width / 2 - (f.left + f.width / 2)}px, ${r.top + r.height / 2 - (f.top + f.height / 2)}px) scale(${k})`, clipPath: `inset(${iy}px ${ix}px round ${18 / k}px)` },
+    { transform: 'none', clipPath: 'inset(0px 0px round 0px)' },
+  ], { duration: PORTAL_MS, easing: PORTAL_EASE });
+  el.parentElement?.animate([{ backgroundColor: 'rgba(5,5,8,.6)' }, { backgroundColor: '#000' }], { duration: PORTAL_MS * 0.8, easing: 'ease-out' });
+}
+
 function PreviewCard({ p }) {
   const addons = useAddons();
   const library = useLibrary();
@@ -65,14 +85,14 @@ function PreviewCard({ p }) {
   const card = useRef(), watchBtn = useRef(), before = useRef(null), closing = useRef(false);
   useEffect(() => { getMeta(addons, p.type, p.id).then(setMeta, setErr); }, []);
 
-  // Open: grow out of the poster. Watch: grow from the card to the whole screen.
+  // Open: grow out of the poster. Watch: the portal (portal()).
   useLayoutEffect(() => {
     const el = card.current;
     if (!el) return;
-    const f = el.getBoundingClientRect();
-    const r = p.full ? before.current : p.rect;
+    if (p.full) return portal(el, before.current);
+    const r = p.rect;
     if (!r) return;
-    el.animate([{ transform: from(r, f), opacity: p.full ? 1 : 0.3, borderRadius: '20px' }, { transform: 'none', opacity: 1 }], { duration: p.full ? 380 : 460, easing: EASE });
+    el.animate([{ transform: from(r, el.getBoundingClientRect()), opacity: 0.3, borderRadius: '20px' }, { transform: 'none', opacity: 1 }], { duration: 460, easing: EASE });
   }, [p.full]);
   useEffect(() => { if (!p.full) setTimeout(() => watchBtn.current?.focus({ preventScroll: true }), 60); }, [!!meta, p.full]);
 
@@ -108,7 +128,7 @@ function PreviewCard({ p }) {
   // Watch: the card becomes the player, which is already playing (muted in the card, from the resume point).
   const watch = (withPanel) => {
     if (!target) return;
-    before.current = card.current.getBoundingClientRect();
+    before.current = card.current.querySelector('.pv-media').getBoundingClientRect();
     setPanel(withPanel ? (ep ? 'episodes' : 'about') : null);
     emit({ ...p, full: true, hash: target });
     location.hash = target;

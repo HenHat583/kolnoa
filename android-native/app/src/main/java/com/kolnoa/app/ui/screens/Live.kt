@@ -16,6 +16,13 @@ import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.lazy.grid.GridCells
+import androidx.compose.foundation.lazy.grid.GridItemSpan
+import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
+import androidx.compose.foundation.lazy.grid.items
+import androidx.compose.foundation.lazy.grid.rememberLazyGridState
+import androidx.compose.foundation.combinedClickable
+import androidx.compose.foundation.interaction.collectIsFocusedAsState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
@@ -96,6 +103,9 @@ internal fun ChannelLogo(c: J, size: androidx.compose.ui.unit.Dp) {
 }
 
 // ---------------------------------------------------------------- channel browser
+// The channel wall (0.9.8, layout inspired by BobTV's Live TV): the groups as chips, the TV guide one press away beside the
+// title, every channel a logo tile with its programme's progress, its name and what is on under it. OK / tap watches;
+// Menu, a long OK or a long press: programmes and catch-up, the channel's number, favourite.
 @Composable
 fun LiveScreen(nav: NavHostController) {
     val st by Store.state.collectAsStateWithLifecycle()
@@ -134,90 +144,120 @@ fun LiveScreen(nav: NavHostController) {
 
     var guideFor by remember { mutableStateOf<J?>(null) }
     var numberFor by remember { mutableStateOf<J?>(null) }
+    var optionsFor by remember { mutableStateOf<J?>(null) }
     numberFor?.let { c -> NumberDialog(c, org.numberOf(c.str("id")!!), st.tv) { numberFor = null } }
     guideFor?.let { c ->
         ProgrammeDialog(c, onWatch = { from -> guideFor = null; nav.navigate(Routes.watch(c.str("id")!!, group, from)) }) { guideFor = null }
     }
-    val channelList: @Composable (Modifier) -> Unit = { m ->
-        val state = rememberLazyListState()
-        LaunchedEffect(group) { state.scrollToItem(0) }
-        LazyColumn(m, state = state, verticalArrangement = Arrangement.spacedBy(4.dp), contentPadding = PaddingValues(vertical = 8.dp)) {
-            items(list, key = { it.str("id")!! }) { c -> ChannelRow(c, org.numberOf(c.str("id")!!), progs(epg, c.str("id")!!), c.str("id") in favs, { open(c) }, { toggleFav(c) }, { guideFor = c }, { numberFor = c }) }
-            if (list.isEmpty()) item { Empty("No channels here") }
-        }
+    optionsFor?.let { c ->
+        val id = c.str("id")!!
+        val num = org.numberOf(id)
+        PickerDialog(c.str("name") ?: "", listOf(null to listOf(
+            TrackChoice("Watch", "Live now", false) { optionsFor = null; open(c) },
+            TrackChoice("Programmes", if ((c.int("archive") ?: 0) > 0) "Today's guide · earlier ones from the archive" else "Today's guide · record what's coming", false) { optionsFor = null; guideFor = c },
+            TrackChoice("Channel number", num?.let { "Now $it · the number keys jump to it" } ?: "The number keys jump to it", false) { optionsFor = null; numberFor = c },
+            TrackChoice(if (id in favs) "Remove from favourites" else "Add to favourites", "", id in favs) { optionsFor = null; toggleFav(c) },
+        ))) { optionsFor = null }
     }
-    if (tv) {
-        Row(Modifier.fillMaxSize().padding(start = 24.dp, top = 24.dp, end = 24.dp)) {
-            LazyColumn(Modifier.width(280.dp).fillMaxHeight(), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                item { SectionTitle("Live TV") }
-                item { KButton("TV guide", { nav.navigate(Routes.guide(group)) }, Modifier.padding(bottom = 8.dp), icon = Icons.Filled.CalendarMonth) }
-                items(groups) { g ->
-                    val i = rememberInteraction()
-                    Text(
-                        groupLabel(g), Modifier.fillMaxWidth().focusRing(i, RoundedCornerShape(10.dp), 1.03f).clip(RoundedCornerShape(10.dp))
-                            .background(if (g == group) K.surface2 else Color.Transparent)
-                            .clickable(interactionSource = i, indication = null) { group = g }.padding(horizontal = 14.dp, vertical = 11.dp),
-                        color = if (g == group) K.text else K.muted, maxLines = 1, overflow = TextOverflow.Ellipsis,
-                    )
+    val now = System.currentTimeMillis()
+    val onNow = list.count { c -> progs(epg, c.str("id")!!).any { it.s <= now && now < it.e } }
+    val pad = if (tv) 28.dp else 12.dp
+    val gridState = rememberLazyGridState()
+    LaunchedEffect(group) { gridState.scrollToItem(0) }
+    LazyVerticalGrid(
+        GridCells.Adaptive(if (tv) 188.dp else 104.dp), Modifier.fillMaxSize(), gridState,
+        contentPadding = PaddingValues(start = pad, end = pad, top = if (tv) 22.dp else 0.dp, bottom = 28.dp),
+        horizontalArrangement = Arrangement.spacedBy(if (tv) 18.dp else 10.dp), verticalArrangement = Arrangement.spacedBy(if (tv) 20.dp else 14.dp),
+    ) {
+        item(span = { GridItemSpan(maxLineSpan) }) {
+            Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                if (!tv) Spacer(Modifier.windowInsetsTopHeight(WindowInsets.statusBars))
+                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(16.dp)) {
+                    Text("Live TV", color = K.text, fontSize = if (tv) 30.sp else 24.sp, fontWeight = FontWeight.Bold)
+                    if (tv) GuideButton(onNow) { nav.navigate(Routes.guide(group)) }
                 }
-            }
-            Spacer(Modifier.width(20.dp))
-            channelList(Modifier.weight(1f).fillMaxHeight())
-        }
-    } else {
-        Column(Modifier.fillMaxSize().padding(horizontal = 12.dp)) {
-            Spacer(Modifier.windowInsetsTopHeight(WindowInsets.statusBars))
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                LazyRow(Modifier.weight(1f), horizontalArrangement = Arrangement.spacedBy(8.dp), contentPadding = PaddingValues(vertical = 10.dp)) {
+                if (!tv) GuideButton(onNow, Modifier.fillMaxWidth()) { nav.navigate(Routes.guide(group)) }
+                LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp), contentPadding = PaddingValues(vertical = 6.dp)) {
                     items(groups) { g -> Chip(groupLabel(g), g == group, { group = g }) }
                 }
-                IconBtn(Icons.Filled.CalendarMonth, "TV guide", { nav.navigate(Routes.guide(group)) })
             }
-            channelList(Modifier.weight(1f))
         }
+        items(list, key = { it.str("id")!! }) { c ->
+            val id = c.str("id")!!
+            ChannelTile(c, org.numberOf(id), progs(epg, id), id in favs, { open(c) }, { optionsFor = c })
+        }
+        if (list.isEmpty()) item(span = { GridItemSpan(maxLineSpan) }) { Empty("No channels here") }
     }
 }
 
 @Composable
 private fun rememberSaveableString(initial: String) = androidx.compose.runtime.saveable.rememberSaveable { mutableStateOf(initial) }
 
+/** The way into the TV guide, beside the page's name: lit, with how many channels have something on now. */
 @Composable
-private fun ChannelRow(c: J, num: Int?, guide: List<Prog>, fav: Boolean, onOpen: () -> Unit, onFav: () -> Unit, onGuide: () -> Unit, onNumber: () -> Unit) {
+private fun GuideButton(onNow: Int, modifier: Modifier = Modifier, onClick: () -> Unit) {
     val i = rememberInteraction()
-    val tv = LocalTv.current
+    val focused by i.collectIsFocusedAsState()
+    val shape = RoundedCornerShape(16.dp)
+    Row(
+        modifier.focusRing(i, shape, 1.04f).clip(shape)
+            .background(if (focused) Brush.linearGradient(listOf(K.text, K.text)) else Brush.linearGradient(listOf(K.accent.copy(alpha = 0.45f), K.accent.copy(alpha = 0.16f))))
+            .border(1.dp, K.accent.copy(alpha = if (focused) 0f else 0.6f), shape)
+            .clickable(interactionSource = i, indication = null, onClick = onClick).padding(horizontal = 18.dp, vertical = 10.dp),
+        verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp),
+    ) {
+        val fg = if (focused) K.bg else K.text
+        Icon(Icons.Filled.CalendarMonth, null, tint = fg, modifier = Modifier.size(24.dp))
+        Column {
+            Text("TV guide", color = fg, fontWeight = FontWeight.Bold, fontSize = 16.sp)
+            Text(if (onNow > 0) "What's on now · $onNow channels" else "Every channel, now and later", color = fg.copy(alpha = 0.75f), fontSize = 12.sp, maxLines = 1)
+        }
+    }
+}
+
+/** A channel: its logo on a softly lit field (number, catch-up, favourite on it), the programme's progress, name, what's on. */
+@OptIn(androidx.compose.foundation.ExperimentalFoundationApi::class)
+@Composable
+private fun ChannelTile(c: J, num: Int?, guide: List<Prog>, fav: Boolean, onOpen: () -> Unit, onOptions: () -> Unit) {
+    val i = rememberInteraction()
+    val focused by i.collectIsFocusedAsState()
     val now = System.currentTimeMillis()
     val cur = guide.firstOrNull { it.s <= now && now < it.e }
-    // The channel itself and its buttons are siblings, so the remote's Right moves from the channel to Guide and Favourite.
-    Row(
-        Modifier.fillMaxWidth().clip(RoundedCornerShape(12.dp)).background(K.surface).padding(end = 8.dp),
-        verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp),
-    ) {
-        // Phone: the number is a chip you tap to change it (no room for a fourth button); TV: the # button, reachable with Right.
-        if (!tv) Text(
-            num?.toString() ?: "#",
-            Modifier.padding(start = 8.dp).width(40.dp).clip(RoundedCornerShape(8.dp)).background(K.surface2)
-                .clickable(onClick = onNumber).semantics { contentDescription = "Channel number" }.padding(vertical = 8.dp),
-            color = K.muted, fontSize = 14.sp, textAlign = TextAlign.Center,
-        )
-        Row(
-            Modifier.weight(1f).focusRing(i, RoundedCornerShape(12.dp), 1.02f).clip(RoundedCornerShape(12.dp))
-                .clickable(interactionSource = i, indication = null, onClick = onOpen).padding(horizontal = 12.dp, vertical = 8.dp),
-            verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp),
-        ) {
-            if (tv) Text(num?.toString() ?: "", Modifier.width(40.dp), color = K.muted, fontSize = 14.sp)
-            ChannelLogo(c, 48.dp)
-            Column(Modifier.weight(1f)) {
-                Text(c.str("name") ?: "", color = K.text, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                if (cur != null) {
-                    Text("${hm(cur.s)} ${cur.t}", color = K.muted, fontSize = 13.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                    LinearProgressIndicator({ ((now - cur.s).toFloat() / (cur.e - cur.s)).coerceIn(0f, 1f) }, Modifier.fillMaxWidth().padding(top = 4.dp).height(3.dp), color = K.accent, trackColor = K.surface2, drawStopIndicator = {})
+    val shape = RoundedCornerShape(14.dp)
+    var held by remember { mutableStateOf(false) } // a long OK opened the options: its release must not also watch
+    Column(
+        Modifier
+            .onPreviewKeyEvent { e ->
+                val k = e.nativeKeyEvent
+                when {
+                    e.type == KeyEventType.KeyDown && k.keyCode == AKey.KEYCODE_MENU -> { onOptions(); true }
+                    e.type == KeyEventType.KeyDown && (k.keyCode == AKey.KEYCODE_DPAD_CENTER || k.keyCode == AKey.KEYCODE_ENTER) && k.repeatCount == 1 -> { held = true; onOptions(); true }
+                    e.type == KeyEventType.KeyDown && k.repeatCount > 1 && (k.keyCode == AKey.KEYCODE_DPAD_CENTER || k.keyCode == AKey.KEYCODE_ENTER) -> true
+                    else -> false
                 }
             }
-            if ((c.int("archive") ?: 0) > 0) Icon(Icons.Filled.History, "Catch-up", tint = K.muted, modifier = Modifier.size(18.dp))
+            .combinedClickable(interactionSource = i, indication = null, onLongClick = onOptions, onClick = { if (held) held = false else onOpen() })
+            .semantics { contentDescription = (c.str("name") ?: "") + (cur?.let { ", now: ${it.t}" } ?: "") },
+    ) {
+        Box(
+            Modifier.fillMaxWidth().aspectRatio(16f / 10f).focusRing(i, shape, 1.06f).clip(shape)
+                .background(if (focused) Brush.radialGradient(listOf(K.accent.copy(alpha = 0.55f), Color(0xFF17141F))) else Brush.radialGradient(listOf(Color(0xFF2A2A34), Color(0xFF15151B))))
+                .border(1.dp, Color.White.copy(alpha = if (focused) 0.5f else 0.06f), shape),
+            contentAlignment = Alignment.Center,
+        ) {
+            var bad by remember(c.str("logo")) { mutableStateOf(false) }
+            val logo = c.str("logo")
+            if (!logo.isNullOrBlank() && !bad) AsyncImage(logo, null, Modifier.fillMaxWidth(0.64f).fillMaxHeight(0.58f), contentScale = ContentScale.Fit, onError = { bad = true })
+            else Text((c.str("name") ?: "").substringBefore("(").trim().take(3).uppercase(), color = Color(0xFFB9B6C9), fontSize = 22.sp, fontWeight = FontWeight.Bold)
+            Text(num?.toString() ?: "", Modifier.align(Alignment.TopStart).padding(start = 9.dp, top = 6.dp), color = Color.White.copy(alpha = 0.7f), fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+            if (fav) Icon(Icons.Filled.Star, "Favourite", tint = K.star, modifier = Modifier.align(Alignment.TopEnd).padding(6.dp).size(16.dp))
+            if ((c.int("archive") ?: 0) > 0) Icon(Icons.Filled.History, "Catch-up", tint = Color.White.copy(alpha = 0.7f), modifier = Modifier.align(Alignment.BottomEnd).padding(6.dp).size(15.dp))
         }
-        IconBtn(Icons.AutoMirrored.Filled.List, "Guide", onGuide, size = 38.dp)
-        if (tv) IconBtn(Icons.Filled.Tag, "Channel number", onNumber, size = 38.dp)
-        IconBtn(if (fav) Icons.Filled.Star else Icons.Filled.StarBorder, "Favourite", onFav, size = 38.dp)
+        Box(Modifier.padding(top = 8.dp, start = 2.dp, end = 2.dp).fillMaxWidth().height(3.dp).clip(RoundedCornerShape(2.dp)).background(Color.White.copy(alpha = 0.1f))) {
+            if (cur != null) Box(Modifier.fillMaxWidth(((now - cur.s).toFloat() / (cur.e - cur.s)).coerceIn(0f, 1f)).fillMaxHeight().background(K.accent2))
+        }
+        Text(c.str("name") ?: "", Modifier.padding(top = 6.dp, start = 2.dp), color = K.text, fontWeight = FontWeight.SemiBold, fontSize = 14.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+        Text(cur?.t ?: (c.str("group") ?: ""), Modifier.padding(start = 2.dp), color = K.muted, fontSize = 12.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
     }
 }
 
