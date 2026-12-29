@@ -71,6 +71,14 @@ const advancing = async (sel, ms = 30_000) => {
   return waitFor(async () => { const b = await video(sel); return b && b.t > a.t && b; }, 2500, 100);
 };
 
+// A subtitle can already have text behind the full-screen loading artwork.
+const visibleSubtitle = () => page.evaluate(() => {
+  const player = document.querySelector('.player:not(.preview)[data-frame="yes"]');
+  const video = player?.querySelector('video');
+  if (!video || video.paused || video.readyState < 2 || player.querySelector('.loading-hero')) return '';
+  return player.querySelector('.subtitles')?.innerText || '';
+});
+
 await r.step('seed test world', async () => {
   const st = await seed(base, { addon: slow ? 'slow' : 'addon' });
   const pid = st.profiles.find((p) => p.name === 'Tester').id;
@@ -170,7 +178,7 @@ if (REAL) {
     await page.locator('.poster', { hasText: REAL_SERIES.name }).first().click({ timeout: 30_000 });
     await page.waitForSelector('.pv-body .meta-line', { timeout: 30_000 });
     await page.click('.pv-body .btn.primary', { timeout: 15_000 });
-    const txt = await waitFor(async () => { const t = await page.locator('.subtitles').innerText().catch(() => ''); return /[\u0590-\u05FF]/.test(t) && t; }, 120_000);
+    const txt = await waitFor(async () => { const t = await visibleSubtitle(); return /[\u0590-\u05FF]/.test(t) && t; }, 120_000);
     await shot('r4-subtitles');
     assert(txt, 'no Hebrew subtitle on screen');
     return `${n} addons; ` + txt.split('\n')[0].slice(0, 60);
@@ -255,6 +263,7 @@ await r.step('details page: fits the window, only the episode list scrolls', asy
 });
 
 await r.step('movie: automatic source', async () => {
+  const before = providerLog().length;
   await page.goto(base + '/#/detail/movie/ktm1');
   await page.locator('a.btn.primary.big').first().click({ timeout: 15_000 });
   const t0 = Date.now();
@@ -264,11 +273,13 @@ await r.step('movie: automatic source', async () => {
   await shot('02-movie');
   // (the message only when it failed: its innerText would wait 30 s for a status line that is not there once playing)
   if (!v) assert(false, `good source never played: ${JSON.stringify(await video('.player video'))} status=${await page.locator('.source-status').innerText({ timeout: 2000 }).catch(() => '-')}`);
+  const requests = providerLog().slice(before);
+  assert(requests.includes('clip: preflight') && !requests.includes('clip: playback'), 'debrid clip must only reach the engine range check');
   return `good source playing ${secs} s after Play`;
 });
 
 await r.step('movie: Hebrew subtitles (windows-1255) shown automatically', async () => {
-  const txt = await waitFor(async () => { const t = await page.locator('.subtitles').innerText().catch(() => ''); return /שלום/.test(t) && t; }, 20_000);
+  const txt = await waitFor(async () => { const t = await visibleSubtitle(); return /שלום/.test(t) && t; }, 20_000);
   await shot('03-subtitles');
   assert(txt, 'no Hebrew subtitle text on screen');
   return txt.replace(/\n/g, ' / ');
@@ -502,8 +513,9 @@ await r.step('player: the episodes panel at the side lists the season and switch
 await r.step('live: channel list and first frame', async () => {
   ch1 = (await call('GET', '/api/iptv/channels'))[0].id;
   await page.goto(base + '/#/tv?g=__all');
-  await page.waitForSelector('.ch-row', { timeout: 20_000 });
-  const rows = await page.locator('.ch-row').count();
+  await page.waitForSelector('.bob-tile', { timeout: 20_000 });
+  const rows = await page.locator('.bob-tile').count();
+  await shot('06a-live-tv');
   await page.goto(base + '/#/tv/watch?g=__all&ch=' + encodeURIComponent(ch1));
   const t0 = Date.now();
   const v = await advancing('.live-player video', 30_000);
@@ -523,7 +535,7 @@ await r.step('live: pause, resume behind live, back to live', async () => {
   assert(behind, 'no "behind live" label after a pause'); 
   await page.mouse.move(650, 420); await sleep(300);
   await page.getByRole('button', { name: 'Jump to live' }).click();
-  const live = await waitFor(async () => !(await page.locator('.live-badge.behind').count()), 15_000);
+  const live = await waitFor(async () => !(await page.locator('.bob-livetag.behind').count()), 15_000);
   assert(live, 'did not return to live');
   return `paused → ${behind} → live`;
 });
@@ -555,14 +567,14 @@ await r.step('live: Enter opens the channel list over the video; picking switche
   await advancing('.live-player video', 30_000);
   await page.evaluate(() => document.activeElement?.blur());
   await page.keyboard.press('Enter');
-  await page.waitForSelector('.ch-picker', { timeout: 5000 });
-  const rows = await page.locator('.ch-picker-list button').count();
+  await page.waitForSelector('.bob-chl', { timeout: 5000 });
+  const rows = await page.locator('.bob-chl button').count();
   assert(await advancing('.live-player video', 10_000), 'the video stopped behind the list');
   await shot('08b-channel-list');
   await page.keyboard.press('ArrowDown'); await page.keyboard.press('Enter');
   ch2 = await waitFor(async () => { const c = await chOf(); return c !== ch1 && c; }, 5000);
   assert(ch2, 'channel did not change');
-  assert(!(await page.locator('.ch-picker').count()), 'the list stayed open');
+  assert(!(await page.locator('.bob-chl').count()), 'the list stayed open');
   return `${rows} channels listed, picked ${ch2}`;
 });
 
@@ -574,28 +586,28 @@ await r.step('live: 0 = last channel', async () => {
   return `${ch2} → ${ch1}`;
 });
 
-await r.step('live: mini-guide browses other channels without switching, Enter watches', async () => {
-  await page.keyboard.press('ArrowDown'); // zap: the mini-guide shows
-  await page.waitForSelector('.mini-guide', { timeout: 5000 });
-  await page.waitForFunction((id) => location.hash.includes(encodeURIComponent(id)), ch2, { timeout: 5000 });
-  await sleep(500); // the mini-guide follows the zap a moment after the address does
-  await page.keyboard.press('ArrowRight');
-  await page.waitForSelector('.mini-guide.browsing', { timeout: 3000 });
-  const shown = await page.locator('.mini-guide b').first().innerText();
-  const still = await chOf();
-  await shot('08c-mini-guide');
-  assert(still === ch2, 'browsing switched the channel');
-  await page.keyboard.press('Enter');
-  const c = await waitFor(async () => (await chOf()) === ch1, 5000);
-  assert(c, `Enter did not switch to ${shown}`);
-  return `browsed to “${shown}” while ${ch2} played, Enter → ${ch1}`;
+await r.step('live: ↓ zaps and the panel shows the channel, LIVE, what is on and next (BobTV)', async () => {
+  const names = Object.fromEntries((await call('GET', '/api/iptv/channels')).map((c) => [c.id, c.name]));
+  await page.keyboard.press('ArrowDown');
+  const c = await waitFor(async () => { const x = await chOf(); return x !== ch1 && x; }, 5000);
+  assert(c, 'did not zap');
+  await page.waitForFunction((n) => document.querySelector('.bob-osd .bob-name b')?.textContent === n, names[c], { timeout: 5000 });
+  const live = await page.locator('.bob-osd .bob-livetag').count();
+  await shot('08c-panel');
+  assert(live, 'no LIVE badge');
+  await page.keyboard.press('ArrowUp');
+  assert(await waitFor(async () => (await chOf()) === ch1, 5000), 'up did not come back');
+  return `${names[c]} on the panel, ↑ back to ${names[ch1]}`;
 });
 
 await r.step('live: own channel number (12) wins and the number keys reach it', async () => {
-  await page.goto(base + '/#/tv?g=__all&ch=' + encodeURIComponent(ch2));
-  const input = page.locator('.tv-preview .num-edit input');
+  await page.goto(base + '/#/tv?g=__all');
+  const names = Object.fromEntries((await call('GET', '/api/iptv/channels')).map((c) => [c.id, c.name]));
+  await page.locator('.bob-tile').filter({ has: page.getByText(names[ch2], { exact: true }) }).first().locator('button').first().click({ button: 'right', timeout: 15_000 });
+  await page.locator('.bob-menu button', { hasText: 'Programmes' }).click();
+  const input = page.locator('.bob-chinfo .num-edit input');
   await input.fill('12'); await input.press('Enter');
-  await page.waitForFunction(() => document.querySelector('.tv-preview .preview-title .ch-num')?.textContent === '12', null, { timeout: 5000 });
+  await page.waitForFunction(() => document.querySelector('.bob-chinfo .preview-title .ch-num')?.textContent === '12', null, { timeout: 5000 });
   await shot('08d-number');
   await page.goto(base + '/#/tv/watch?g=__all&ch=' + encodeURIComponent(ch1));
   await page.waitForSelector('.live-player');
@@ -646,20 +658,24 @@ await r.step('recording: record a live channel, stop', async () => {
 
 await r.step('live: the TV guide is one click from Live TV, filled, with the programme pointed at shown large', async () => {
   await page.goto(base + '/#/tv?g=__all');
-  await page.click('.lt-guide', { timeout: 15_000 });
-  await page.waitForSelector('.guide-prog:not(.none)', { timeout: 20_000 });
-  const n = await page.locator('.guide-prog:not(.none)').count();
-  await page.locator('.guide-prog:not(.none)').nth(Math.min(3, n - 1)).hover(); await sleep(400);
-  const hero = await page.locator('.guide-hero h2').innerText();
+  await page.locator('a.bob-glass', { hasText: 'TV guide' }).click({ timeout: 15_000 });
+  const cv = page.locator('.bob-grid canvas');
+  await cv.waitFor({ timeout: 20_000 });
+  const ids = (await call('GET', '/api/iptv/channels')).map((c) => c.id);
+  const n = Object.entries(await call('POST', '/api/iptv/epg', { ids, from: Date.now(), to: Date.now() + 6 * 3600e3 })).filter(([k]) => k !== '_lines').reduce((a, [, l]) => a + l.length, 0);
+  await sleep(1500);
+  const b = await cv.boundingBox();
+  // (the horizontal guide: channels from y = 42, 75.6 px each; the line at x = 381; later programmes to its right)
+  await page.mouse.move(b.x + 381, b.y + 42 + 38); await sleep(500);
+  const hero = await page.locator('.bob-ghead h1').innerText();
   await shot('08g-guide');
-  assert(n >= 4 && hero.trim(), `guide: ${n} programmes, hero "${hero}"`);
-  const future = page.locator('button.guide-prog:not(.now):not(.past)');
-  const chosen = future.last();
-  const title = await chosen.locator('b').innerText();
-  await chosen.click();
-  await future.first().hover();
-  assert(await page.locator('.guide-hero h2').innerText() === title, 'crossing another row changed the recording target');
-  return `${n} programmes; hero: ${hero}`;
+  assert(n >= 4 && hero.trim(), `guide: ${n} programmes, head "${hero}"`);
+  await page.mouse.click(b.x + Math.min(b.width - 40, 1100), b.y + 42 + 38); await sleep(400);
+  const title = await page.locator('.bob-ghead h1').innerText();
+  assert(await page.locator('.bob-glass', { hasText: /^Record/ }).count(), 'no Record for a later programme');
+  await page.mouse.move(b.x + 900, b.y + 42 + 38 + 75.6 * 2); await sleep(300);
+  assert(await page.locator('.bob-ghead h1').innerText() === title, 'crossing another row changed the recording target');
+  return `${n} programmes; head: ${hero}; later: ${title}`;
 });
 
 await r.step('playlists: removing one takes its channels, favourites and numbers out of Live TV at once', async () => {
@@ -667,7 +683,7 @@ await r.step('playlists: removing one takes its channels, favourites and numbers
   const { first, second, id } = await addSecond(call);
   await call('PUT', `/api/p/${pid}/tv`, { ...savedFor(first, second), hidden: [] });
   await page.goto('about:blank'); await page.goto(base + '/#/tv?g=__all');
-  const rows = async () => (await page.locator('.ch-row').evaluateAll((l) => l.map((x) => `${x.querySelector('.ch-num').textContent} ${x.querySelector('b').textContent}`))).sort().join(', ');
+  const rows = async () => (await page.locator('.bob-tile').evaluateAll((l) => l.map((x) => `${x.dataset.num} ${x.querySelector('b').textContent}`))).sort().join(', ');
   const go = (h) => page.evaluate((h) => { location.hash = h; }, h); // inside the running app: no reload
   const both = '40 Kolnoa Test 1, 41 Kolnoa Test 2, 50 Second 1, 51 Second 2', one = '40 Kolnoa Test 1, 41 Kolnoa Test 2';
   assert(await waitFor(async () => (await rows()) === both, 15_000), 'before: ' + await rows());
@@ -681,16 +697,16 @@ await r.step('playlists: removing one takes its channels, favourites and numbers
       await go('#/tv?g=' + g);
       if (!(await waitFor(async () => (await rows()) === one, 8000))) assert(false, `${when}, ${g}: ${await rows()}`);
     }
-    assert(!(await page.locator('.tv-groups').innerText()).includes('Second list'), `${when}: its group is still listed`);
+    assert(!(await page.locator('.bob-chips').innerText()).includes('Second list'), `${when}: its group is still listed`);
   };
   await check('after removing');
   await shot('08f-one-playlist');
   // A change made now saves whole lists: it must not bring the removed channels back.
-  await page.locator('.ch-row .fav').first().click();
+  await page.locator('.bob-tile').first().hover(); await page.locator('.bob-tile .bob-fav').first().click();
   await waitFor(async () => (await call('GET', '/api/state?profile=' + pid)).profileData.tv.favorites.length === 1, 3000);
   const tv = (await call('GET', '/api/state?profile=' + pid)).profileData.tv;
   assert(!JSON.stringify(tv).includes(id) && tv.favorites.length === 1, 'saved: ' + JSON.stringify(tv));
-  await page.locator('.tv-groups .group').first().waitFor();
+  await page.locator('.bob-chips .bob-chip').first().waitFor();
   await call('PUT', `/api/p/${pid}/tv`, savedFor(first, []));
   await page.reload();
   await check('after a reload');

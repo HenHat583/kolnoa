@@ -5,6 +5,7 @@ import path from 'node:path';
 import crypto from 'node:crypto';
 import * as store from './store.js';
 import * as epg from './epg.js';
+import * as pics from './guidepics.js';
 import { DATA, rmQuiet } from './paths.js';
 
 const DIR = path.join(DATA, 'iptv');
@@ -76,6 +77,7 @@ function fromM3U(src, text) {
     }
   }
   out.series = [...shows.values()];
+  out.channels = pics.bobChannels(out.channels);
   return out;
 }
 
@@ -254,12 +256,22 @@ export function channelById(id) {
   return ch && { ...ch, epgId: mapped || ch.epgId, ua: ch.ua || uaOf(src), headers: ch.referer ? { Referer: ch.referer } : null, src };
 }
 
+// Programmes by channel id; `p` = a programme's picture (FreeTV, Israeli channels), `_lines` = what a channel without a guide shows.
 export function guide(ids, from, to) {
-  const out = {};
+  const out = {}, lines = {}, free = [];
   for (const id of ids) {
     const ch = channelById(id);
-    if (ch) out[id] = epg.forChannel(ch.epgId, ch.name, from, to);
+    if (!ch) continue;
+    const row = pics.rowOf(ch, epg.resolveId(ch.epgId, ch.name));
+    if (row?.[2]) free.push(row[2]);
+    let list = epg.forChannel(ch.epgId, ch.name, from, to);
+    // (a few channels are only in FreeTV's own guide)
+    if (!list.length && row?.[2]) list = pics.held(row[2]).filter((p) => p.e > from && p.s < to);
+    out[id] = row?.[2] ? pics.withPictures(list, row[2]) : list;
+    if (!list.length && pics.lineOf(row)) lines[id] = pics.lineOf(row);
   }
+  pics.fetchPictures(free);
+  if (Object.keys(lines).length) out._lines = lines;
   return out;
 }
 

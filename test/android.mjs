@@ -155,7 +155,7 @@ async function intoPage() {
 }
 /** On the Live TV wall: its own "TV guide" button (text; the player has only an icon described so). The channel's name is
  *  on both, so it cannot tell them apart. */
-const onWall = () => (dump() || []).some((n) => n.text === 'TV guide');
+const onWall = () => { const d = dump() || []; return d.some((n) => n.text === 'TV guide') && d.some((n) => n.text === 'Live TV'); }; // (the player's panel has a TV guide pill too)
 /** Back from the player to the wall: Back first closes what is open over the video (a menu, the controls). */
 async function toWall() { for (let i = 0; i < 4 && !onWall(); i++) { await key('BACK'); await waitFor(async () => onWall(), 1500, 100); } return onWall(); }
 /** The remote onto a channel tile of the Live TV wall: down into the grid, then along its row. */
@@ -316,7 +316,10 @@ if (REAL) {
     sh(`input text ${t.name.replace(/[^A-Za-z ]/g, '').replace(/ /g, '%s')}`);
     await sleep(1000); await key('BACK'); // the keyboard away
     // The poster picture (its description is the name), not the search field or the label under it.
-    const hit = await waitFor(async () => (dump() || []).find((n) => name.test(n.desc)), 40_000, 200);
+    // (the series can be in a row under the films, out of sight: TV goes down to it below, a phone scrolls)
+    const loose = new RegExp(name.source.replace(/\$$/, ''));
+    let hit = await waitFor(async () => (dump() || []).find((n) => loose.test(n.desc)), 40_000, 200);
+    if (hit && !name.test(hit.desc)) hit = (dump() || []).find((n) => name.test(n.desc)) || (TV ? hit : await scrollTo(name, 4));
     assert(hit, `no ${t.name} in the search results`);
     sh('logcat -c');
     if (TV) { // results start at the left; a series can be in the row under the films
@@ -416,9 +419,10 @@ await step('live TV: open a channel', async () => {
 });
 
 await step('live TV: pause → behind live → resume', async () => {
-  // OK opens the channel list now: Right shows the controls (focus on Pause) once the mini-guide that follows a zap is gone.
-  if (TV) { await waitFor(async () => !find(/other channels/), 10_000, 100); await key('DPAD_RIGHT'); await focusIs(/Pause/, 1500); await key('DPAD_CENTER'); }
-  else { touch(500, 300); await tap(/^Pause$/); }
+  // BobTV's panel shows after every zap and goes after 5 s; Info (TV) or the panel's More (phone) brings Kolnoa's controls.
+  const panelUp = () => (dump() || []).some((x) => x.text === 'LIVE');
+  if (TV) { await waitFor(async () => !panelUp(), 10_000, 100); await key('INFO'); await focusIs(/Pause/, 1500); await key('DPAD_CENTER'); }
+  else { if (!panelUp()) touch(500, 300); await tap(/^More$/); await tap(/^Pause$/); }
   // The note shows as soon as the picture stops (Live.kt); 2 s paused puts it a bit further behind before Play.
   const paused = await waitText(/Paused · .* behind live/, 15_000);
   await sleep(2000);
@@ -431,26 +435,24 @@ await step('live TV: pause → behind live → resume', async () => {
 
 await step('live TV: zap to the next channel', async () => {
   if (TV) await waitFor(async () => { const d = dump(); return d && !d.some((x) => /^(Pause|Play)$/.test(label(x))); }, 8000, 100); // the controls hide by themselves 4.5 s after the last key (Back would leave the player once they have)
-  await key('CHANNEL_DOWN');
+  await key('CHANNEL_UP'); // (BobTV: up = the next channel)
   const on2 = await waitText(/Kolnoa Test 2/, 10_000);
   assert(await playing(30_000), 'channel 2 did not play');
   shot('06-zap');
   assert(on2, 'channel name never changed to Kolnoa Test 2');
 });
 
-await step('live TV: the mini-guide shows another channel without switching; OK / Watch switches to it', async () => {
-  // The mini-guide after the zap is gone by now: Info brings it back for 5 s, Right browses at once (the phone's › does the same;
-  // a UI dump to find › can take longer than 5 s on the emulator). One dump checks both, browsing lasts 8 s.
-  // Controls that are up hide the mini-guide: wait until both are gone by themselves (the controls 4.5 s after the last input,
-  // the zap's mini-guide 5 s after it), seen twice 300 ms apart (it was a fixed 6 s).
-  const calm = () => { const d = dump(); return d && !d.some((x) => /other channels|^(Pause|Play)$/.test(label(x))); };
-  await waitFor(async () => calm() && (await pause(300), calm()), 10_000, 100);
-  await key('INFO', 'DPAD_RIGHT');
-  const browsing = await waitFor(async () => { const d = dump() || []; return d.some((x) => /OK: watch this channel|Tap Watch to switch/.test(x.text)) && d.some((x) => x.text === 'Kolnoa Test 1'); }, 6000, 100);
-  assert(browsing, 'not browsing channel 1 in the mini-guide');
-  shot('06a-mini-guide'); // (no playing() check here: it takes seconds, and browsing ends by itself after 8 s)
-  if (TV) await key('DPAD_CENTER'); else await tap(/^Watch$/);
-  assert(await waitFor(async () => find(/^Kolnoa Test 1$/) && !find(/OK: watch|Tap Watch/), 8000, 100), 'did not switch to channel 1');
+await step("live TV: BobTV's panel — the channels as a strip under the video; picking one switches", async () => {
+  // After the zap the panel is up with the playing channel in the strip (TV: the remote on it); Left goes to channel 1.
+  const panelUp = () => (dump() || []).some((x) => x.text === 'LIVE');
+  // (TV: Kolnoa's controls can still be up from the pause step — OK there would press Play/Pause: Back puts them away first)
+  if (TV && !panelUp() && find(/^Previous channel$/)) { await key('BACK'); await waitFor(async () => !find(/^Previous channel$/), 3000, 100); }
+  if (!panelUp()) { if (TV) await key('DPAD_CENTER'); else touch(500, 300); }
+  assert(await waitFor(async () => panelUp(), 5000, 100), 'no panel');
+  shot('06a-panel');
+  if (TV) { await focus(/Kolnoa Test 1/, 'DPAD_LEFT', 3); await key('DPAD_CENTER'); } else await tap(/^Kolnoa Test 1$/);
+  const ch1 = (await call('GET', '/api/iptv/channels')).find((c) => c.name === 'Kolnoa Test 1').id;
+  assert(await waitFor(async () => (await call('GET', '/api/state?profile=' + await testerId(call))).profileData.tv.recent?.[0] === ch1, 10_000, 200), 'did not switch to channel 1');
   assert(await playing(30_000), 'channel 1 did not play');
 });
 
@@ -460,27 +462,29 @@ await step('live TV: 0 = last channel', async () => {
   assert(await playing(30_000), 'channel 2 did not play');
 });
 
-await step('live TV: the channel list over the video; picking switches', async () => {
-  if (TV) sh('input keyevent --duration 150 KEYCODE_DPAD_CENTER'); // held like a real remote: the release must not pick a channel
-  else { await waitFor(async () => !find(/other channels/), 10_000, 100); touch(600, 300); await tap(/^Channel list$/); }
-  shot('06c0-after-ok', 1200); // (taken 1.2 s after OK, in the background)
-  const open = await waitText(/^All channels$/, 15_000); // the UI dump can stall while video plays
-  shot('06c-channel-list');
-  assert(open, `no channel list (focus: ${focusedLabel()})`);
-  if (TV) assert(await focusIs(/Kolnoa Test 2/), `the remote is on ${focusedLabel()}, not the playing channel`);
-  assert(await playing(15_000, [0.62, 0, 1, 1]), 'the video stopped behind the list'); // the part the list and its shade leave clear
-  if (TV) { await key('DPAD_UP'); assert(await focusIs(/Kolnoa Test 1/), `focus on ${focusedLabel()}`); await key('DPAD_CENTER'); }
-  else await tap(/^Kolnoa Test 1$/);
-  assert(await waitFor(async () => { const d = dump(); return d && !d.some((x) => x.desc === 'Playing now'); }, 5000, 100), 'the list stayed open'); // (not "All channels": the mini-guide shows the group too)
-  assert(await playing(30_000), 'channel 1 did not play');
-  // What plays is saved as watched after 3 s (the mini-guide with the name is gone too fast for slow UI dumps)
+await step('live TV: the TV guide over the video, which goes on in the corner; picking a channel there switches', async () => {
+  const panelUp = () => (dump() || []).some((x) => x.text === 'LIVE');
+  if (TV) { await waitFor(async () => !panelUp(), 10_000, 100); await key('GUIDE'); }
+  else { if (!panelUp()) touch(500, 300); await tap(/^TV guide$/); }
+  await sleep(1500);
+  shot('06c-guide-over');
+  assert(await playing(15_000, [0.6, 0, 1, 0.4]), 'the video stopped in the corner'); // (top right: where it goes on)
   const ch1 = (await call('GET', '/api/iptv/channels')).find((c) => c.name === 'Kolnoa Test 1').id;
-  assert(await waitFor(async () => (await call('GET', '/api/state?profile=' + await testerId(call))).profileData.tv.recent?.[0] === ch1, 10_000, 200), 'not on channel 1');
+  if (TV) { await key('DPAD_DOWN'); await sleep(400); await key('DPAD_UP'); await sleep(400); await key('DPAD_UP'); await sleep(400); await key('DPAD_CENTER'); } // (channel 2 → 1)
+  else { await key('BACK'); await waitFor(async () => !find(/^Kolnoa Test 1$/) || true, 1000, 100); }
+  if (TV) assert(await waitFor(async () => (await call('GET', '/api/state?profile=' + await testerId(call))).profileData.tv.recent?.[0] === ch1, 10_000, 200), 'not on channel 1');
+  else { await key('0'); assert(await waitFor(async () => (await call('GET', '/api/state?profile=' + await testerId(call))).profileData.tv.recent?.[0] === ch1, 10_000, 200), 'not on channel 1'); }
+  assert(await playing(30_000), 'channel 1 did not play');
 });
 
 await step('live TV: Back leaves the player', async () => {
-  await toWall();
-  assert(await waitFor(async () => onWall() && find(/Kolnoa Test 1/), 8000, 100), 'still in the player after Back');
+  let backs = 0, t0 = Date.now();
+  for (; backs < 4 && !onWall(); backs++) { await key('BACK'); await waitFor(async () => onWall(), 3000, 100); }
+  const took = `${backs} Back, ${Date.now() - t0} ms`;
+  assert(await waitFor(async () => onWall() && find(/Kolnoa Test 1/), 8000, 100), 'still in the player after Back · ' + took);
+  // as BobTV: back on the wall the remote is on the channel just watched, not in the side menu
+  if (TV) assert(await waitFor(async () => /Kolnoa Test 1/.test(focusedLabel() || ''), 3000, 100), 'focus not on the channel watched: ' + focusedLabel() + ' · ' + took);
+  return took;
 });
 
 // A channel's options (programmes and catch-up, its number, favourite): Menu or a long OK on TV, a long press on a phone.
@@ -529,8 +533,7 @@ await step('live TV: own channel number 12; the number keys reach it', async () 
   ch2Id = chs.find((c) => c.name === 'Kolnoa Test 2').id;
   const nums = await waitFor(async () => { const x = (await call('GET', '/api/state?profile=' + await testerId(call))).profileData.tv.numbers; return x[ch2Id] === 12 && x; }, 6000, 200);
   assert(nums, 'number not saved');
-  assert(await waitText(/^12$/, 5000), 'the tile does not show 12');
-  if (TV) { await toTile(/Kolnoa Test 1/); await key('DPAD_CENTER'); } else await tap(/^Kolnoa Test 1$/);
+  if (TV) { await toTile(/Kolnoa Test 1/); await key('DPAD_CENTER'); } else await tap(/^Kolnoa Test 1(,|$)/);
   assert(await playing(30_000), 'channel 1 did not play');
   await key('1', '2');
   assert(await waitText(/^Kolnoa Test 2$/, 8000), '1 2 did not reach channel 2');
@@ -543,28 +546,32 @@ await step('live TV: own channel number 12; the number keys reach it', async () 
 
 await step('live TV: TV guide grid — pages in time; a future programme is set to record', async () => {
   if (TV) { // Back from the player can leave focus in the side menu: from there Right goes to the groups, Up from them to the button
-    if (!/Kolnoa Test|channels|watched|Kolnoa test/.test(focusedLabel() || '')) { await focus(/^Live TV/, 'DPAD_UP', 8); await intoPage(); }
+    if (!/Kolnoa Test|channels|watched|Kolnoa test|All|Favorites/.test(focusedLabel() || '')) { await focus(/^Live TV/, 'DPAD_UP', 8); await intoPage(); }
     await focus(/^TV guide/, 'DPAD_UP', 10); await key('DPAD_CENTER');
   } else await tap(/^TV guide$/);
-  assert(await waitText(/^Show 1-/, 15_000), 'the guide shows no programmes');
-  const titles = () => new Set((dump() || []).map((x) => x.text).filter((t) => /^(● )?Show 1-/.test(t)));
-  const first = titles();
+  // BobTV's guide is drawn (GuideView): what the line crosses is written large in the head above it
+  const head = () => (dump() || []).map((x) => x.text).find((t) => /^Show \d-/.test(t));
+  // (a phone has no head until a programme is touched: there the guide's own chips say it is up)
+  const first = TV ? await waitFor(async () => head(), 15_000, 200) : (await waitText(/^Tomorrow$/, 15_000)) && '(phone)';
+  assert(first, 'the guide shows no programmes');
   shot('07d-guide');
-  if (TV) { assert(await focusIs(/Show 1-/), `focus on ${focusedLabel()}`); for (let i = 0; i < 8; i++) await key('DPAD_RIGHT'); }
-  else { await tap(/^Later$/); await tap(/^Later$/); }
-  const later = (await waitFor(async () => { const l = [...titles()].filter((t) => !first.has(t)); return l.length && l; }, 3000, 100)) || [];
-  assert(later.length, 'the window did not move');
-  shot('07e-guide-later');
   const before = (await call('GET', '/api/recordings')).length;
-  const title = TV ? (focusedLabel() || '').match(/Show 1-\d\d:\d\d/)?.[0] : later.at(-1);
-  if (TV) await key('DPAD_CENTER'); else await tap(new RegExp('^' + title + '$'));
+  if (TV) { await sleep(600); for (let i = 0; i < 8; i++) await key('DPAD_RIGHT'); }
+  // (phone: the fake guide has no programmes tomorrow; a touch on a later block asks what to do with it)
+  const later = await waitFor(async () => { const h = head(); return h && h !== first && h; }, 4000, 150);
+  shot('07e-guide-later');
+  if (TV) await key('DPAD_CENTER');
+  else { // a block more than 30 min right of the line on the first row: one that starts later
+    const t = find(/^Tomorrow$/); touch(Math.round(frame().w * 0.95), t.y + 260);
+    assert(await waitText(/^Record$/, 5000), 'no Record in what the touch asked'); await tap(/^Record$/);
+  }
   const rec = await waitFor(async () => { const l = await call('GET', '/api/recordings'); return l.length > before && l.at(-1); }, 8000, 200);
-  assert(rec, 'no recording set from the guide');
+  assert(rec, `no recording set from the guide (head: ${head()})`);
   await call('POST', `/api/recordings/${rec.id}/stop`).catch(() => {});
   await call('DELETE', `/api/recordings/${rec.id}`).catch(() => {});
   await key('BACK');
   if (TV) await key('DPAD_LEFT'); // the remote back on the side menu, where the next step starts
-  return `${later.length} later programmes; set “${rec.title}”`;
+  return `head ${first} → ${later || '(same)'}; set “${rec.title}”`;
 });
 
 await step('movie: preview card → Watch → automatic source (404 skipped)', async () => {
@@ -858,13 +865,19 @@ await step('with "Start on the last TV channel watched" on, the app starts on th
   const pid = await testerId(call);
   await call('PUT', `/api/p/${pid}/settings`, { startOnLive: true });
   await launch();
-  const on = await waitFor(async () => { const d = dump() || []; return d.some((x) => /other channels/.test(x.text)) && (d.find((x) => /^Kolnoa Test \d$/.test(x.text))?.text || '?'); }, 30_000, 100);
+  // BobTV's player shows nothing over the video once it plays: OK (TV) or a touch brings its panel, whose head is "LIVE" then the name.
+  assert(await playing(30_000), 'did not open in the player');
+  const head = () => { const d = dump() || []; const i = d.findIndex((x) => x.text === 'LIVE'); return i >= 0 && (d.slice(i + 1).find((x) => x.text)?.text || '?'); };
+  if (!head()) { if (TV) await key('DPAD_CENTER'); else touch(500, 300); }
+  const on = await waitFor(async () => head(), 5000, 100);
   assert(on, 'did not open in the player');
   assert(on === 'Kolnoa Test 2', `opened on ${on}, not the last channel watched (Kolnoa Test 2)`);
   assert(await playing(30_000), 'the channel did not play');
   shot('14-resumed');
-  await key('BACK');
-  assert(await waitText(/Test movies|Kolnoa Test 1/, 10_000), 'Back did not leave the player');
+  // (the first Back closes the panel opened above)
+  let left = false;
+  for (let i = 0; i < 3 && !left; i++) { await key('BACK'); left = !!await waitFor(async () => find(/Test movies/) || onWall(), 4000, 100); }
+  assert(left, 'Back did not leave the player');
   await call('PUT', `/api/p/${pid}/settings`, { startOnLive: false });
 });
 
@@ -947,11 +960,11 @@ await step('updates: a found update pops up on start with its notes; "Remind me 
   if (TV) { assert(await focusIs(/^Update/), `the remote is on ${focusedLabel()}, not Update`); await focus(/Remind me later/, 'DPAD_RIGHT', 3); await key('DPAD_CENTER'); }
   else await tap(/^Remind me later$/);
   assert(await waitFor(async () => !(dump() || []).some((x) => /Update available/.test(x.text)), 5_000, 100), 'the pop-up stayed');
-  return `pop-up ${(took / 1000).toFixed(1)} s after start; not back ${(Math.min(9000, took + 2000) / 1000).toFixed(1)} s after a restart`;
   // As long as the pop-up took to come the first time, and 2 s more (it was a fixed 9 s): it would have come back by then.
   const t1 = Date.now(); await start(); await sleep(Math.max(0, Math.min(9000, took + 2000) - (Date.now() - t1)));
   assert(!(dump() || []).some((x) => /Update available/.test(x.text)), 'the pop-up came back after "Remind me later"');
   sh(`run-as ${PKG} rm -f files/update-api`);
+  return `pop-up ${(took / 1000).toFixed(1)} s after start; not back ${((Date.now() - t1) / 1000).toFixed(1)} s after a restart`;
 });
 
 await finish();

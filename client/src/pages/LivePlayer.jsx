@@ -13,6 +13,7 @@ import { langName, escapeHtml, fmtTime, FITS, usePictureFit } from '../lib/util.
 import { NATIVE, ENGINE } from '../lib/engine.js';
 import { Video } from '../lib/nativeVideo.jsx';
 import { setNativeFullscreen } from '../lib/platform.js';
+import { BobLogo } from './BobGuide.jsx';
 
 const HEVC = !NATIVE && !!document.createElement('video').canPlayType('video/mp4; codecs="hvc1.1.6.L120.90"');
 const MAX_RETRIES = 3;
@@ -34,7 +35,7 @@ export const toggleFullscreen = () => (document.fullscreenElement ? document.exi
 const cueLines = (texts) => texts.flatMap((t) => t.split('\n'))
   .map((line) => `<div dir="auto">${escapeHtml(line.replace(/<(?!\/?[ibu]>)[^>]*>/g, '')).replace(/&lt;(\/?[ibu])&gt;/g, '<$1>')}</div>`).join('');
 
-export default function LivePlayer({ ch, full, art, title, subtitle, onBack, onExpand, onZap, onGuide, onChannels, onLast, onRecord, recording, epg = [], archive }) {
+export default function LivePlayer({ ch, full, art, title, subtitle, onBack, onExpand, onZap, onGuide, onChannels, onLast, onRecord, recording, epg = [], archive, bob }) {
   const settings = useSettings();
   const videoRef = useRef();
   const [sel, setSel] = useState({});
@@ -51,6 +52,7 @@ export default function LivePlayer({ ch, full, art, title, subtitle, onBack, onE
   const [nativeTracks, setNativeTracks] = useState({ audio: [], text: [] });
   const [menu, setMenu] = useState(null);
   const [controls, setControls] = useState(true);
+  const [played, setPlayed] = useState(false);
   const [dvr, setDvr] = useState({ start: 0, end: 0, t: 0 });
   const [from, setFrom] = useState(null); // wall-clock ms when playing from the archive, null = live
   const [ff, setFf] = useState(false); // desktop: this channel needs the ffmpeg session
@@ -265,12 +267,12 @@ export default function LivePlayer({ ch, full, art, title, subtitle, onBack, onE
   const pct = (ms) => `${Math.max(0, Math.min(100, ((ms - span[0]) / (span[1] - span[0] || 1)) * 100))}%`;
 
   return (
-    <div className={`live-player ${full ? 'full' : 'compact'}${controls || paused || status !== 'playing' ? ' show-controls' : ''}`} onMouseMove={bump} onTouchStart={bump}>
+    <div className={`live-player ${full ? 'full' : 'compact'}${full && bob ? ' bob' : ''}${controls || paused || status !== 'playing' ? ' show-controls' : ''}`} onMouseMove={bump} onTouchStart={bump}>
       <Video
         ref={videoRef}
         playsInline
         style={{ objectFit: fit }}
-        onPlaying={() => { setStatus('playing'); setPaused(false); }}
+        onPlaying={() => { setStatus('playing'); setPaused(false); setPlayed(true); }}
         onWaiting={() => setStatus((s) => (s === 'error' ? s : 'loading'))}
         onPause={() => setPaused(true)}
         onEnded={() => from && reopen()}
@@ -289,7 +291,61 @@ export default function LivePlayer({ ch, full, art, title, subtitle, onBack, onE
       )}
       {full && paused && status !== 'error' && <div className="paused-badge"><Icon name="pause" size={15} />Paused, {fmtTime(behind)} behind live</div>}
 
-      {full && (
+      {full && bob && !played && status !== 'error' && (
+        // while it opens (BobTV LiveOverlay): the logo on its field, the name, the spinner, Cancel
+        <div className="bob-opening">
+          <BobLogo src={bob.logo} round={18} name={bob.name} className="bob-logo big" />
+          <h2>{bob.name}</h2>
+          <Spinner />
+          <button className="bob-pill" onClick={onBack}>Cancel</button>
+        </div>
+      )}
+      {full && bob && (
+        <div className="bob-osd" onClick={(e) => e.stopPropagation()}>
+          <button className="bob-back" onClick={onBack} aria-label="Back"><Icon name="back" size={30} /></button>
+          {recording && <span className="rec-dot bob-rec"><Icon name="dot" size={14} />REC</span>}
+          <div className="bob-info">
+            <div className="bob-name"><b>{bob.name}</b><button className={'bob-livetag' + (atLive ? '' : ' behind')} onClick={goLive} aria-label="Jump to live">LIVE</button>{!atLive && <span className="behind-label">−{fmtTime(behind)}</span>}</div>
+            {bob.now && <div className="bob-now"><span>{bob.now[0]}</span><bdi>{bob.now[1]}</bdi></div>}
+            {bob.next && <div className="bob-next"><span>{bob.next[0]}</span><bdi>{bob.next[1]}</bdi></div>}
+          </div>
+          {showBar ? (
+            <div className="seek dvr bob-bar">
+              <div className="dvr-track">
+                <i className="dvr-future" style={{ left: pct(now), right: 0 }} />
+                {!archive && <i className="dvr-future" style={{ left: 0, width: pct(bufStart) }} />}
+                <input type="range" min={Math.floor(span[0] / 1000)} max={Math.ceil(span[1] / 1000)} step="1" value={Math.round(shown)} aria-label="Position in programme" style={{ '--p': pct(shown * 1000) }}
+                  onChange={(e) => setScrub(Math.min(+e.target.value, Date.now() / 1000))}
+                  onPointerUp={() => { if (scrub != null) { seekWall(scrub * 1000); setScrub(null); } }}
+                  onKeyUp={() => { if (scrub != null) { seekWall(scrub * 1000); setScrub(null); } }} />
+                {scrub != null && <b className="dvr-tip" style={{ left: pct(scrub * 1000) }}>{hm(scrub * 1000)}</b>}
+              </div>
+            </div>
+          ) : <div className="bob-bar"><i style={{ width: `${Math.max(0, bob.part) * 100}%` }} /></div>}
+          <div className="bob-buttons buttons">
+            <button className="bob-ico" onClick={togglePlay} aria-label={paused ? 'Play' : 'Pause'}><Icon name={paused ? 'play' : 'pause'} size={30} /></button>
+            {onZap && <button className="bob-ico" onClick={() => onZap(-1)} aria-label="Previous channel"><Icon name="up" size={30} /></button>}
+            {onZap && <button className="bob-ico" onClick={() => onZap(1)} aria-label="Next channel"><Icon name="down" size={30} /></button>}
+            <span className="bob-vol">
+              <button className="bob-ico" onClick={toggleMute} aria-label={muted ? 'Unmute' : 'Mute'}><Icon name={muted ? 'mute' : 'volume'} size={28} /></button>
+              {!NATIVE && <input type="range" min="0" max="1" step="0.05" value={muted ? 0 : volume} onChange={(e) => setVol(+e.target.value)} aria-label="Volume" style={{ '--p': `${(muted ? 0 : volume) * 100}%` }} />}
+            </span>
+            {canBack && <button className="bob-ico small" onClick={() => skip(-STEP)} aria-label="Back 10 seconds"><Icon name="rewind" size={22} /></button>}
+            {!atLive && <button className="bob-ico small" onClick={() => skip(STEP)} aria-label="Forward 10 seconds"><Icon name="ffwd" size={22} /></button>}
+            <div className="spacer" />
+            {archive && prog && <button className="bob-ico small" onClick={() => seekWall(prog.s)} aria-label="Start over" title="Start over"><Icon name="restart" size={22} /></button>}
+            {onLast && <button className="bob-ico small" onClick={onLast} aria-label="Last channel" title="Last channel (0)"><Icon name="swap" size={22} /></button>}
+            {onRecord && <button className={'bob-ico small rec-btn' + (recording ? ' on' : '')} onClick={onRecord} aria-label={recording ? 'Recording' : 'Record'}><Icon name="rec" size={22} /></button>}
+            {hasSubs && <button className={'bob-ico small' + (menu === 'subs' ? ' on' : '')} onClick={() => setMenu(menu === 'subs' ? null : 'subs')} aria-label="Subtitles"><Icon name="subtitles" size={22} /></button>}
+            {audioList.length > 1 && <button className={'bob-ico small' + (menu === 'audio' ? ' on' : '')} onClick={() => setMenu(menu === 'audio' ? null : 'audio')} aria-label="Audio track"><Icon name="audio" size={22} /></button>}
+            <button className="bob-ico small" onClick={cycleFit} aria-label="Picture" title="Picture: fit / fill / stretch (Z)"><Icon name={fit} size={22} /></button>
+            {onGuide && <button className="bob-guide-btn" onClick={onGuide}>TV guide</button>}
+            {onChannels && <button className="bob-ico" onClick={onChannels} aria-label="Channel list" title="Channel list (C)"><Icon name="list" size={30} /></button>}
+            {!NATIVE && <button className="bob-ico" onClick={toggleFullscreen} aria-label="Fullscreen"><Icon name="fullscreen" size={28} /></button>}
+          </div>
+        </div>
+      )}
+      {full && !bob && (
         <div className="player-top">
           <button className="icon-btn" onClick={onBack} aria-label="Back"><Icon name="back" /></button>
           {art}
@@ -298,8 +354,8 @@ export default function LivePlayer({ ch, full, art, title, subtitle, onBack, onE
         </div>
       )}
 
-      <div className="live-controls" onClick={(e) => e.stopPropagation()}>
-        {showBar && (
+      <div className={'live-controls' + (full && bob ? ' bob-menus' : '')} onClick={(e) => e.stopPropagation()}>
+        {showBar && !bob && (
           <div className="seek dvr">
             <span>{hm(span[0])}</span>
             <div className="dvr-track">
@@ -318,7 +374,7 @@ export default function LivePlayer({ ch, full, art, title, subtitle, onBack, onE
             <span>{hm(span[1])}</span>
           </div>
         )}
-        <div className="buttons">
+        {!(full && bob) && <div className="buttons">
           {full && onZap && <button className="icon-btn" onClick={() => onZap(-1)} aria-label="Previous channel"><Icon name="up" /></button>}
           {full && onZap && <button className="icon-btn" onClick={() => onZap(1)} aria-label="Next channel"><Icon name="down" /></button>}
           {full && onChannels && <button className="icon-btn" onClick={onChannels} aria-label="Channel list" title="Channel list (Enter)"><Icon name="list" /></button>}
@@ -340,7 +396,7 @@ export default function LivePlayer({ ch, full, art, title, subtitle, onBack, onE
           {full && !NATIVE && document.pictureInPictureEnabled && <button className="icon-btn" onClick={() => videoRef.current.requestPictureInPicture().catch(() => {})} aria-label="Picture in picture"><Icon name="copy" /></button>}
           {!NATIVE && <button className="icon-btn" onClick={full ? toggleFullscreen : onExpand} aria-label="Fullscreen"><Icon name="fullscreen" /></button>}
           {NATIVE && !full && <button className="icon-btn" onClick={onExpand} aria-label="Full screen"><Icon name="fullscreen" /></button>}
-        </div>
+        </div>}
 
         {menu === 'subs' && (
           <div className="menu list-menu">

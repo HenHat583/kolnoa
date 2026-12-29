@@ -331,21 +331,28 @@ fun speedChoices(player: ExoPlayer): List<TrackChoice> = listOf(0.5f, 0.75f, 1f,
 /** Phones: drag up/down on the left half for brightness, on the right half for volume. */
 class SwipeLevel { var kind by mutableStateOf<String?>(null); var level by mutableFloatStateOf(0f) }
 
-fun Modifier.swipeLevels(ctx: Context, state: SwipeLevel, enabled: Boolean): Modifier = if (!enabled) this else pointerInput(Unit) {
+/** [onMiddle]: a drag up/down in the middle third instead (the distance; live TV changes the channel with it, as BobTV). */
+fun Modifier.swipeLevels(ctx: Context, state: SwipeLevel, enabled: Boolean, onMiddle: ((Float) -> Unit)? = null): Modifier = if (!enabled) this else pointerInput(Unit) {
     val am = ctx.getSystemService(Context.AUDIO_SERVICE) as AudioManager
     val max = am.getStreamMaxVolume(AudioManager.STREAM_MUSIC).coerceAtLeast(1)
     val win = (ctx as? Activity)?.window
+    var middle = false
+    var moved = 0f
     detectVerticalDragGestures(
         onDragStart = { o ->
+            middle = onMiddle != null && o.x > size.width / 3 && o.x < size.width * 2 / 3
+            moved = 0f
+            if (middle) return@detectVerticalDragGestures
             val vol = o.x > size.width / 2
             state.level = if (vol) am.getStreamVolume(AudioManager.STREAM_MUSIC).toFloat() / max
             else win?.attributes?.screenBrightness?.takeIf { it >= 0 }
                 ?: (android.provider.Settings.System.getInt(ctx.contentResolver, android.provider.Settings.System.SCREEN_BRIGHTNESS, 128) / 255f)
             state.kind = if (vol) "volume" else "brightness"
         },
-        onDragEnd = { state.kind = null }, onDragCancel = { state.kind = null },
+        onDragEnd = { state.kind = null; if (middle) onMiddle?.invoke(moved) }, onDragCancel = { state.kind = null },
     ) { change, dy ->
         change.consume()
+        if (middle) { moved += dy; return@detectVerticalDragGestures }
         state.level = (state.level - dy / (size.height * 0.7f)).coerceIn(0f, 1f)
         if (state.kind == "volume") am.setStreamVolume(AudioManager.STREAM_MUSIC, (state.level * max).roundToInt(), 0)
         else win?.let { w -> w.attributes = w.attributes.apply { screenBrightness = state.level.coerceAtLeast(0.02f) } }

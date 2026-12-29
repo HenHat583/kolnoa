@@ -96,6 +96,7 @@ import androidx.compose.ui.unit.sp
 import coil3.compose.AsyncImage
 import coil3.request.ImageRequest
 import coil3.request.allowHardware
+import coil3.network.httpHeaders
 import coil3.toBitmap
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
@@ -239,7 +240,7 @@ fun LogoImage(url: String?, label: String?, modifier: Modifier = Modifier, align
     var ink by remember(url) { mutableStateOf(Ink.Fine) }
     var pic by remember(url) { mutableStateOf<coil3.Image?>(null) }
     LaunchedEffect(pic) { pic?.let { p -> ink = withContext(Dispatchers.Default) { runCatching { inkOf(p.toBitmap()) }.getOrDefault(Ink.Fine) }; onInk(ink) } }
-    AsyncImage(remember(url) { ImageRequest.Builder(ctx).data(url).allowHardware(false).build() }, label, modifier, alignment = alignment, contentScale = ContentScale.Fit,
+    AsyncImage(remember(url) { ImageRequest.Builder(ctx).data(url).allowHardware(false).httpHeaders(com.kolnoa.app.ui.bob.WEB_HEADERS).build() }, label, modifier, alignment = alignment, contentScale = ContentScale.Fit,
         colorFilter = if (ink == Ink.Dark) ColorFilter.tint(K.text) else null, onSuccess = { pic = it.result.image }, onError = { onError() })
 }
 
@@ -434,7 +435,7 @@ class Place(private val left: MutableState<String?>) {
     fun tile(key: String): Modifier {
         if (want != key || !LocalTv.current) return Modifier
         val r = remember { FocusRequester() }
-        LaunchedEffect(Unit) { repeat(20) { withFrameNanos {}; if (runCatching { r.requestFocus() }.getOrDefault(false)) return@LaunchedEffect } }
+        LaunchedEffect(Unit) { repeat(60) { withFrameNanos {}; if (runCatching { r.requestFocus() }.getOrDefault(false)) return@LaunchedEffect; delay(30) } } // (a page coming back fades in first: ~2 s)
         return Modifier.focusRequester(r)
     }
 }

@@ -445,12 +445,16 @@ function PlayerCore({ stream, start, announce, sources, pos, onFail, onStarted, 
     const own = (stream.subtitles || []).map((s, i) => ({ id: `stream:${i}`, lang: s.lang, url: s.url, origin: stream._addonName || 'Stream', order: -1 }));
     setTracks(own);
     (async () => {
+      // Hashing reads both ends of the file. Share the player's check so a rejected
+      // clip cannot supply the hash cached by subtitle addons for the whole title.
+      if (isDebrid(stream) && (!await sources.preflight(stream) || !live)) return;
       const extra = { filename: stream.behaviorHints?.filename, videoSize: stream.behaviorHints?.videoSize };
       try {
         const hash = await getJson('/api/hash?' + qs({ url: src.url, h }), 8000);
         extra.videoHash = hash.hash;
         extra.videoSize ||= hash.size;
       } catch {}
+      if (!live) return;
       await fetchAll(addons, 'subtitles', type, videoId, extra, ({ addon, res }) => {
         if (!live || !res?.subtitles) return;
         const order = addons.indexOf(addon);

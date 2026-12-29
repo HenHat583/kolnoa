@@ -201,13 +201,15 @@ fun PlayerScreen(nav: NavHostController, type: String, id: String, videoId: Stri
     var subsDone by remember { mutableStateOf(false) }
     var subSel by remember { mutableStateOf<Sub?>(null) }
     var cues by remember { mutableStateOf<List<SubCue>>(emptyList()) }
-    LaunchedEffect(stream?.let(::streamKey)) {
+    LaunchedEffect(stream?.let(::streamKey), loadedKey) {
         val s = stream ?: return@LaunchedEffect
         subsDone = false
-        val (url, _) = streamUrl(s)
         val own = s.objs("subtitles").mapNotNull { x -> x.str("url")?.let { Sub(it, x.str("lang") ?: "und", streamName(s)) } }
         subs = own
         if (type != "tv") {
+            // Only hash the source accepted by the player, never a rejected debrid clip.
+            if (loadedKey != streamKey(s)) return@LaunchedEffect
+            val (url, _) = streamUrl(s)
             val extra = mutableMapOf<String, String>()
             s.obj("behaviorHints")?.str("filename")?.let { extra["filename"] = it }
             Store.videoHash(url)?.let { h -> h.str("hash")?.let { extra["videoHash"] = it }; h.long("size")?.let { extra["videoSize"] = it.toString() } }

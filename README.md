@@ -287,6 +287,8 @@ Kolnoa is a player. It ships with no channels, playlists, addons or media, and d
 
 Licensed under the [MIT License](LICENSE).
 
+Live TV (the channel page, the TV guide, the live player's panel and its programme pictures) is BobTV's design and code, reused with its author's permission: [BobTV](https://github.com/BenYak1/BobTV) by BenYak1.
+
 ## Not included
 
 Chromecast, Trakt, library sync back to the Stremio account (import is one-way), multi-screen view. The engine has no auth. The desktop app binds to 127.0.0.1; the dev server (`npm run dev`) listens on the LAN. PINs are a household convenience, not security. `state.json` holds the Stremio session key and IPTV credentials.

@@ -24,7 +24,9 @@ export function organize(channels, tv = {}, { kids = false, edit = false } = {})
 
   const lists = {};
   for (const g of groups) lists[g] = applyOrder(byGroup.get(g), tv.channelOrder?.[g], (c) => c.id).filter((c) => edit || !hidden.has(c.id));
-  const all = groups.flatMap((g) => lists[g]).filter((c) => !hiddenGroups.has(c.group) && !hidden.has(c.id));
+  // "All" keeps the playlist's own order (BobTV's: the main channels first) until the viewer orders groups or channels
+  const shown = new Set(groups), ordered = tv.groupOrder?.length || Object.keys(tv.channelOrder || {}).length;
+  const all = (ordered ? groups.flatMap((g) => lists[g]) : channels.filter((c) => shown.has(c.group))).filter((c) => !hiddenGroups.has(c.group) && !hidden.has(c.id));
 
   // Numbers: custom → provider → position in "All". A custom number wins: whatever else had it moves to the next free one,
   // so every number reaches exactly one channel.

@@ -31,7 +31,10 @@ fun organize(channels: List<J>, tv: J, kids: Boolean): Organized {
     val order = tv.obj("channelOrder")
     val lists = LinkedHashMap<String, List<J>>()
     for (g in groups) lists[g] = applyOrder(byGroup[g]!!, order?.strs(g) ?: emptyList()) { it.str("id")!! }.filter { it.str("id") !in hidden }
-    val all = groups.flatMap { lists[it]!! }
+    // "All" keeps the playlist's own order (BobTV's: the main channels first) until the viewer orders groups or channels
+    val shown = groups.toSet()
+    val all = if (tv.strs("groupOrder").isNotEmpty() || (order?.isNotEmpty() == true)) groups.flatMap { lists[it]!! }
+        else channels.filter { (it.str("group") ?: "") in shown && it.str("id") !in hidden }
     // Custom → provider → position. A custom number wins: whatever else had it moves to the next free one (as tv.js).
     val custom = tv.obj("numbers")
     val numbers = HashMap<String, Int>()

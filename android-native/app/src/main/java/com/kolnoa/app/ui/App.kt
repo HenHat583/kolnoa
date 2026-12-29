@@ -270,7 +270,7 @@ private fun Host(nav: NavHostController) {
         composable("discover") { Page { DiscoverScreen(nav) } }
         composable("search") { Page { SearchScreen(nav) } }
         composable("library") { Page { LibraryScreen(nav) } }
-        composable("live") { Page { LiveScreen(nav) } }
+        composable("live") { Page { BobLiveScreen(nav) } }
         composable("recordings") { Page { RecordingsScreen(nav) } }
         composable("settings") { Page { SettingsScreen() } }
         composable("detail/{type}/{id}?video={video}") { b ->
@@ -282,7 +282,7 @@ private fun Host(nav: NavHostController) {
             PlayerScreen(nav, a.getString("type")!!, a.getString("id")!!, a.getString("video")!!,
                 a.getString("t")?.toDoubleOrNull()?.takeIf { it >= 0 }, a.getString("s")?.ifEmpty { null }, a.getString("panel")?.ifEmpty { null })
         }
-        composable("guide?g={g}") { b -> GuideScreen(nav, b.arguments?.getString("g")?.ifEmpty { null } ?: ALL) }
+        composable("guide?g={g}") { b -> BobGuideScreen(nav, b.arguments?.getString("g")?.ifEmpty { null } ?: ALL) }
         composable("watch/{ch}?g={g}&from={from}") { b ->
             val a = b.arguments!!
             LivePlayerScreen(nav, a.getString("ch")!!, a.getString("g") ?: "", a.getString("from")?.toLongOrNull()?.takeIf { it > 0 })

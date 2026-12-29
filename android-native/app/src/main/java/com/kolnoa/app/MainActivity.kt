@@ -20,6 +20,7 @@ class KolnoaApp : Application() {
         Engine.start(this)
         Store.init(this)
         Updater.init(this)
+        com.kolnoa.app.ui.bob.Images.app = this
         RecordingService.watch(this)
     }
 }

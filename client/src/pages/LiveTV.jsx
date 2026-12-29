@@ -7,6 +7,8 @@ import { organize, move, withNumber, ALL, FAV, RECENT } from '../lib/tv.js';
 import { playStream } from './Detail.jsx';
 import { AddSourceForm } from './Settings.jsx';
 import { useRecordings, record, stopRecording, recFor } from '../lib/recordings.js';
+import { part, span as bobSpan, clock as bobClock, guideTimes } from '../lib/bob.js';
+import { GuideGrid, GuideArt, GuideWay, BobLogo } from './BobGuide.jsx';
 
 // ---------- data hooks
 let channelCache = { key: null, p: null };
@@ -221,55 +223,73 @@ function Browse({ org, list, g, tv, edit, setEdit, selId }) {
   );
 }
 
-// ---------- the channel wall (inspired by BobTV's Live TV page): groups as chips, the guide one press away, the channel
-// picked playing on a stage with what's on, every channel a logo tile with its programme's progress and name under it.
+// ---------- the channel page, as BobTV's on the PC (LiveUi.kt LivePage): "Live TV", the guide and the groups as chips, every channel
+// a logo on a field in its own colours with its programme's red progress, its name and what is on. A click watches it. Kolnoa's
+// own: right click (or the ★ on hover) for favourites, number, the channel's programmes, catch-up and recording; Customize.
 function Lineup({ org, list, shown, g, tv, q, setQ, sel, epg, favs, select, watch, toggleFav, setEdit, setNumber }) {
   const groups = [ALL, FAV, RECENT, ...org.groups].filter((x) => x === ALL || x === g || org.lists[x]?.length);
+  const last = tv.recent?.[0];
+  const [menu, setMenu] = useState(null); // { c, x, y }
+  const [info, setInfo] = useState(null);
+  useMinute();
   return (
-    <div className="lt">
-      <h1 className="page-title">Live TV</h1>
-      <header className="lt-head">
-        <a className="btn primary lt-guide" href={href(['tv', 'guide'], { g })}><Icon name="calendar" size={18} />TV guide</a>
-        <nav className="tv-groups lt-chips" aria-label="Channel groups">
-          {groups.map((x) => (
-            <a key={x} href={href(['tv'], { g: x })} className={'group chip-g' + (g === x ? ' on' : '')} aria-current={g === x ? 'page' : undefined}>
-              <span>{groupLabel(x)}</span><small>{org.lists[x]?.length || 0}</small>
-            </a>
-          ))}
-        </nav>
-        <label className="lt-search"><Icon name="search" size={16} /><input value={q} onChange={(e) => setQ(e.target.value)} placeholder={`Search in ${groupLabel(g)}`} aria-label="Search channels" /></label>
-        <a className="icon-btn" href="#/settings" aria-label="Playlists" title="Playlists"><Icon name="plus" /></a>
-        <button className="icon-btn" onClick={() => setEdit(true)} aria-label="Customize" title="Customize"><Icon name="gear" /></button>
-      </header>
-      {sel && (
-        <section className="tv-preview lt-stage">
-          <Preview ch={sel} number={org.numberOf(sel.id)} custom={tv.numbers?.[sel.id]} onNumber={(n) => setNumber(sel, n)} onWatch={() => watch(sel)} />
-        </section>
-      )}
-      <ul className="lt-grid">
-        {shown.map((c) => {
-          const now = nowOf(epg[c.id]);
-          const on = sel?.id === c.id;
-          return (
-            <li key={c.id} className={'ch-row ch-tile' + (on ? ' on' : '')}>
-              <button className="ch-main" onClick={() => (on ? watch(c) : select(c))} onDoubleClick={() => watch(c)} aria-label={`${c.name}${now ? ', now: ' + now.t : ''}`}>
-                <span className="tile-art">
-                  <TileLogo ch={c} />
-                  <span className="ch-num">{org.numberOf(c.id) ?? ''}</span>
-                  {c.archive > 0 && <span className="tile-badge" title="Catch-up available"><Icon name="restart" size={15} /></span>}
-                  {on && <span className="tile-live">{now ? 'Playing' : 'Live'}</span>}
-                </span>
-                <span className="tile-prog">{now && <i style={{ width: pct(now) }} />}</span>
-                <b>{c.name}</b>
-                <small>{now ? now.t : c.group}</small>
-              </button>
-              <button className={'fav' + (favs.has(c.id) ? ' on' : '')} onClick={() => toggleFav(c)} aria-label={favs.has(c.id) ? 'Remove from favorites' : 'Add to favorites'}><Icon name="star" size={17} /></button>
-            </li>
-          );
-        })}
+    <div className="bob-live">
+      <h1 className="bob-heading">Live TV</h1>
+      <div className="bob-chips">
+        <a className="bob-glass" href={href(['tv', 'guide'], { g })}>TV guide</a>
+        <span className="bob-sp" />
+        {groups.map((x) => <a key={x} href={href(['tv'], { g: x })} className={'bob-chip' + (g === x ? ' on' : '')} aria-current={g === x ? 'page' : undefined}>{x === ALL ? 'All' : groupLabel(x)}</a>)}
+        <span className="bob-sp" />
+        <a className="bob-glass" href="#/settings">Playlists</a>
+        <label className="bob-search"><Icon name="search" size={15} /><input value={q} onChange={(e) => setQ(e.target.value)} placeholder="Search" aria-label="Search channels" /></label>
+        <button className="bob-chip" onClick={() => setEdit(true)}>Customize</button>
+      </div>
+      <ul className="bob-tiles">
+        {shown.map((c) => (
+          <BobTile key={c.id} c={c} now={nowOf(epg[c.id])} line={epg._lines?.[c.id]} current={c.id === last} fav={favs.has(c.id)} number={org.numberOf(c.id)}
+            onClick={() => watch(c)} onMenu={(x, y) => setMenu({ c, x, y })} onFav={() => toggleFav(c)} />
+        ))}
       </ul>
-      {!shown.length && <Empty title={g === FAV ? 'No favorites yet' : 'No channels'}>{g === FAV ? 'Press the star on a channel to add it.' : null}</Empty>}
+      {!shown.length && <Empty title={g === FAV ? 'No favorites yet' : 'No channels'}>{g === FAV ? 'Right-click a channel to add it.' : null}</Empty>}
+      {menu && (
+        <div className="bob-menu-back" onClick={() => setMenu(null)} onContextMenu={(e) => { e.preventDefault(); setMenu(null); }}>
+          <div className="bob-menu" style={{ left: Math.min(menu.x, innerWidth - 260), top: Math.min(menu.y, innerHeight - 220) }} onClick={(e) => e.stopPropagation()}>
+            <b>{menu.c.name}</b>
+            <button onClick={() => { setMenu(null); watch(menu.c); }}>Watch</button>
+            <button onClick={() => { setMenu(null); setInfo(menu.c); }}>Programmes, catch-up and recording</button>
+            <button onClick={() => { setMenu(null); toggleFav(menu.c); }}>{favs.has(menu.c.id) ? 'Remove from favorites' : 'Add to favorites'}</button>
+          </div>
+        </div>
+      )}
+      {info && (
+        <div className="modal" onClick={() => setInfo(null)}>
+          <div className="dialog bob-chinfo" onClick={(e) => e.stopPropagation()}>
+            <Preview ch={info} number={org.numberOf(info.id)} custom={tv.numbers?.[info.id]} onNumber={(n) => setNumber(info, n)} onWatch={() => watch(info)} />
+            <div className="actions"><button className="btn" onClick={() => setInfo(null)}>Close</button></div>
+          </div>
+        </div>
+      )}
     </div>
+  );
+}
+
+/** Redraws what depends on the time (BobTV: every 20 s). */
+function useMinute() { const [, set] = useState(0); useEffect(() => { const t = setInterval(() => set((n) => n + 1), 20_000); return () => clearInterval(t); }, []); }
+
+function BobTile({ c, now, line, current, fav, number, onClick, onMenu, onFav }) {
+  return (
+    <li className={'bob-tile' + (current ? ' current' : '')} data-num={number ?? ''}>
+      <button onClick={onClick} onContextMenu={(e) => { e.preventDefault(); onMenu(e.clientX, e.clientY); }} aria-label={`${c.name}${now ? ', now: ' + now.t : ''}`}>
+        <span className="bob-card">
+          <BobLogo src={c.logo} name={c.name} />
+          {now && <span className="bob-prog"><i style={{ width: `${part(now) * 100}%` }} /></span>}
+          {c.archive > 0 && <span className="bob-badge" title="Catch-up"><Icon name="restart" size={13} /></span>}
+        </span>
+        <b>{c.name}</b>
+        <small>{now?.t || line || ''}</small>
+      </button>
+      <button className={'bob-fav' + (fav ? ' on' : '')} onClick={onFav} aria-label={fav ? 'Remove from favorites' : 'Add to favorites'} title={number ? `Channel ${number}` : ''}><Icon name="star" size={15} /></button>
+    </li>
   );
 }
 
@@ -361,22 +381,19 @@ function EpgMatcher({ ch, onClose }) {
   );
 }
 
-// ---------- full-screen watching with zapping
-// Remote / keyboard: ↑↓ zap · digits jump to a number (0 alone = last channel) · Enter = channel list over the video ·
-// after a zap the mini-guide shows at the bottom: ◀ ▶ browse what's on the other channels, Enter watches the one shown.
+// ---------- full-screen watching with zapping, BobTV's player on the PC (bobtv.lua): the channel, LIVE, what is on and next, the red
+// progress, the channel buttons, TV guide and the channel list. Keys: ↑↓ zap · digits jump to a number (0 alone = last channel) ·
+// Enter or C = the channel list · G = the TV guide.
 const pct = (p) => `${((Date.now() - p.s) / (p.e - p.s)) * 100}%`;
 function Watch({ org, list, chId, g, tv }) {
   const idx = Math.max(0, list.findIndex((c) => c.id === chId));
   const ch = list[idx] || org.lists[ALL].find((c) => c.id === chId);
   const { guide: epg } = useEpg(ch ? [ch.id] : [], () => Date.now() - 24 * 3600e3, () => Date.now() + 6 * 3600e3);
   const [digits, setDigits] = useState('');
-  const [banner, setBanner] = useState(true);
-  const [browse, setBrowse] = useState(0); // mini-guide: how many channels away from the one playing
   const [picker, setPicker] = useState(false);
   const pickerKey = useRef();
   const n = list.length;
-  const shown = browse && n ? list[(((idx + browse) % n) + n) % n] : ch;
-  const { guide: shownEpg } = useEpg(browse && shown ? [shown.id] : [], () => Date.now() - 60000, () => Date.now() + 6 * 3600e3);
+  useMinute();
   const zapTo = (c, grp = g) => c && location.replace(href(['tv', 'watch'], { g: grp, ch: c.id }));
   const zap = (d) => n && zapTo(list[(idx + d + n) % n]);
   // Last channel: the one before this.
@@ -386,12 +403,6 @@ function Watch({ org, list, chId, g, tv }) {
     const c = org.lists[ALL].find((x) => x.id === hist.current.last);
     c && zapTo(c, list.includes(c) ? g : ALL);
   };
-  useEffect(() => { setBanner(true); setBrowse(0); }, [ch?.id]);
-  useEffect(() => {
-    if (!banner) return;
-    const t = setTimeout(() => { setBanner(false); setBrowse(0); }, browse ? 8000 : 5000);
-    return () => clearTimeout(t);
-  }, [banner, browse, ch?.id]);
   // What's watched is what the app reopens on (and Recently watched): saved once the zapping settles.
   useEffect(() => {
     if (!ch) return;
@@ -411,10 +422,9 @@ function Watch({ org, list, chId, g, tv }) {
     const inControls = document.activeElement?.closest('.live-controls');
     const fn = {
       ArrowUp: () => zap(-1), PageUp: () => zap(-1), ArrowDown: () => zap(1), PageDown: () => zap(1), ChannelUp: () => zap(-1), ChannelDown: () => zap(1),
-      ArrowLeft: banner && !inControls && (() => setBrowse((b) => b - 1)), ArrowRight: banner && !inControls && (() => setBrowse((b) => b + 1)),
-      Enter: !inControls && (() => (browse ? zapTo(shown) : setPicker(true))),
-      i: () => setBanner((b) => !b), g: () => go(['tv', 'guide'], { g }), l: last, LastChannel: last,
-      Escape: () => (inControls ? document.activeElement.blur() : banner ? (setBanner(false), setBrowse(0)) : !document.fullscreenElement && back()), Backspace: () => back(),
+      Enter: !inControls && (() => setPicker(true)), c: () => setPicker(true),
+      g: () => go(['tv', 'guide'], { g }), l: last, LastChannel: last,
+      Escape: () => (inControls ? document.activeElement.blur() : !document.fullscreenElement && back()), Backspace: () => back(),
     }[e.key];
     if (fn) { e.preventDefault(); fn(); }
   };
@@ -425,206 +435,115 @@ function Watch({ org, list, chId, g, tv }) {
   if (!ch) return <Empty title="Channel not found"><a href="#/tv">Back to Live TV</a></Empty>;
   const now = nowOf(epg[ch.id]);
   const recNow = recFor(recs, ch.id);
-  const info = browse ? shownEpg[shown.id] : epg[ch.id];
-  const sNow = nowOf(info), sNext = nextOf(info);
+  const next = nextOf(epg[ch.id]);
 
   return (
     <div className="watch">
-      <LivePlayer key={ch.id} ch={ch} full art={<div className="osd-art small"><TileLogo ch={ch} /></div>} title={`${org.numberOf(ch.id) ?? ''} ${ch.name}`} subtitle={now?.t} onBack={back} onZap={zap} onGuide={() => go(['tv', 'guide'], { g })}
-        onChannels={() => setPicker(true)} onLast={hist.current.last ? last : null}
+      <LivePlayer key={ch.id} ch={ch} full title={ch.name} subtitle={now?.t} onBack={back} onZap={zap} onGuide={() => go(['tv', 'guide'], { g })}
+        onChannels={() => setPicker((v) => !v)} onLast={hist.current.last ? last : null}
         recording={!!recNow} onRecord={() => (recNow ? stopRecording(recNow.id) : record(ch, now))}
-        epg={epg[ch.id]} archive={ch.archive > 0} />
+        epg={epg[ch.id]} archive={ch.archive > 0}
+        bob={{ name: ch.name, logo: ch.logo, number: org.numberOf(ch.id), now: now && [bobSpan(now), now.t], next: next && [`Next  ${bobClock(next.s)}`, next.t], part: now ? part(now) : -1 }} />
       {digits && <div className="digits"><small>Channel</small>{digits}</div>}
-      {banner && !picker && shown && (
-        // The info card, in the Live TV page's language: the logo on its lit tile, LIVE, the name, what's on and its progress.
-        <div className={'mini-guide osd' + (browse ? ' browsing' : '')} key={shown.id}>
-          <button className="icon-btn osd-step" onClick={() => setBrowse((b) => b - 1)} aria-label="What's on the previous channel"><Icon name="back" /></button>
-          <div className="osd-art"><TileLogo ch={shown} /><span className="ch-num">{org.numberOf(shown.id)}</span></div>
-          <div className="mg-text">
-            <div className="osd-kicker"><span className="osd-live">Live</span><small>{groupLabel(g)}</small>{sNow && <small>{hm(sNow.s)}–{hm(sNow.e)}</small>}</div>
-            <div className="osd-name"><b>{shown.name}</b></div>
-            {sNow ? <div className="osd-now">{sNow.t}</div> : <div className="muted small">No guide for this channel</div>}
-            {sNow && <span className="tile-prog osd-prog"><i style={{ width: pct(sNow) }} /></span>}
-            {sNext && <div className="muted small">Next {hm(sNext.s)} · {sNext.t}</div>}
-            <div className="muted small hint">{browse ? 'Enter: watch this channel · Esc: back' : 'Left and right: what’s on other channels · Enter: channel list · 0: last channel'}</div>
-          </div>
-          {browse !== 0 && <button className="btn primary" onClick={() => zapTo(shown)}>Watch</button>}
-          <button className="icon-btn osd-step" onClick={() => setBrowse((b) => b + 1)} aria-label="What's on the next channel"><Icon name="forward" /></button>
-        </div>
-      )}
       {picker && <ChannelPicker org={org} g={list.includes(ch) ? g : ALL} chId={ch.id} keyRef={pickerKey} onClose={() => setPicker(false)} onPick={(c, grp) => { setPicker(false); zapTo(c, grp); }} />}
     </div>
   );
 }
 
-// Channel list over the playing video: groups | channels with what's on. ↑↓ move, ←→ between the columns, Enter picks, Esc closes.
+// The channels over the playing video, as BobTV's player lists them (bobtv.lua): what is on each with its red progress, the one
+// playing marked red. ↑↓ move, Enter or a click changes to it, Esc closes.
 function ChannelPicker({ org, g, chId, keyRef, onPick, onClose }) {
-  const groups = [ALL, FAV, RECENT, ...org.groups].filter((x) => x === ALL || org.lists[x]?.length);
-  const at = (x) => Math.max(0, (org.lists[x] || []).findIndex((c) => c.id === chId));
-  const [grp, setGrp] = useState(g);
-  const [sel, setSel] = useState(() => at(g));
-  const [col, setCol] = useState('ch');
-  const list = org.lists[grp] || [];
-  const gi = Math.max(0, groups.indexOf(grp));
+  const list = org.lists[g] || [];
+  const [sel, setSel] = useState(() => Math.max(0, list.findIndex((c) => c.id === chId)));
   const { guide: epg } = useEpg(list.slice(0, 1000).map((c) => c.id), () => Date.now() - 60000, () => Date.now() + 3 * 3600e3);
-  const pickGroup = (x) => { setGrp(x); setSel(at(x)); };
-  const gRef = useRef(), lRef = useRef();
-  useEffect(() => { lRef.current?.querySelector('.on')?.scrollIntoView({ block: 'center' }); }, [grp]);
-  useEffect(() => { lRef.current?.querySelector('.on')?.scrollIntoView({ block: 'nearest' }); gRef.current?.querySelector('.on')?.scrollIntoView({ block: 'nearest' }); }, [sel, gi]);
-  const step = (d) => (col === 'ch' ? setSel((i) => Math.max(0, Math.min(list.length - 1, i + d))) : pickGroup(groups[Math.max(0, Math.min(groups.length - 1, gi + Math.sign(d)))]));
+  const lRef = useRef();
+  useEffect(() => { lRef.current?.querySelector('.on')?.scrollIntoView({ block: 'center' }); }, []);
+  useEffect(() => { lRef.current?.querySelector('.on')?.scrollIntoView({ block: 'nearest' }); }, [sel]);
+  const step = (d) => setSel((i) => Math.max(0, Math.min(list.length - 1, i + d)));
   keyRef.current = (e) => {
-    const fn = {
-      ArrowUp: () => step(-1), ArrowDown: () => step(1), PageUp: () => step(-10), PageDown: () => step(10),
-      ArrowLeft: () => setCol('groups'), ArrowRight: () => setCol('ch'),
-      Enter: () => (col === 'groups' ? setCol('ch') : list[sel] && onPick(list[sel], grp)),
-      Escape: onClose, Backspace: onClose,
-    }[e.key];
+    const fn = { ArrowUp: () => step(-1), ArrowDown: () => step(1), PageUp: () => step(-8), PageDown: () => step(8), Enter: () => list[sel] && onPick(list[sel], g), Escape: onClose, Backspace: onClose, c: onClose }[e.key];
     if (fn) { e.preventDefault(); fn(); }
   };
   return (
-    <div className="ch-picker" onClick={onClose}>
-      <div className="ch-picker-panel" onClick={(e) => e.stopPropagation()}>
-        <ul className={'ch-picker-groups' + (col === 'groups' ? ' active' : '')} ref={gRef}>
-          {groups.map((x) => (
-            <li key={x}><button className={x === grp ? 'on' : ''} onClick={() => { pickGroup(x); setCol('ch'); }}><span>{groupLabel(x)}</span><small>{org.lists[x].length}</small></button></li>
-          ))}
-        </ul>
-        <ul className={'ch-picker-list' + (col === 'ch' ? ' active' : '')} ref={lRef}>
-          {list.map((c, i) => {
-            const now = nowOf(epg[c.id]);
-            return (
-              <li key={c.id}>
-                <button className={(i === sel ? 'on' : '') + (c.id === chId ? ' playing' : '')} onClick={() => onPick(c, grp)}>
-                  <span className="ch-num">{org.numberOf(c.id)}</span>
-                  <span className="osd-art mini"><TileLogo ch={c} /></span>
-                  <span className="ch-text">
-                    <b>{c.name}</b>
-                    {now ? <small>{hm(now.s)} {now.t}</small> : <small className="muted">{c.group}</small>}
-                    {now && <span className="ch-prog"><i style={{ width: pct(now) }} /></span>}
-                  </span>
-                </button>
-              </li>
-            );
-          })}
-          {!list.length && <li className="muted">No channels here</li>}
-        </ul>
-      </div>
+    <div className="bob-chl-back" onClick={onClose}>
+      <ul className="bob-chl" ref={lRef} onClick={(e) => e.stopPropagation()}>
+        {list.map((c, i) => {
+          const now = nowOf(epg[c.id]);
+          return (
+            <li key={c.id}>
+              <button className={(i === sel ? 'on' : '') + (c.id === chId ? ' playing' : '')} onClick={() => onPick(c, g)} onMouseEnter={() => setSel(i)}>
+                <b>{c.name}</b>
+                <small dir="auto">{now?.t || epg._lines?.[c.id] || ''}</small>
+                {now && <span className="bob-chl-prog"><i style={{ width: `${part(now) * 100}%` }} /></span>}
+              </button>
+            </li>
+          );
+        })}
+        {!list.length && <li className="muted">One moment…</li>}
+      </ul>
     </div>
   );
 }
 
-// ---------- EPG grid (BobTV-inspired): the programme under the pointer / remote large at the top with what it can do, jumps
-// to now / tonight / tomorrow evening, groups as chips, one red line through all channels at the time it is now, and what
-// it crosses lit. Now = watch, past = catch-up, later = record.
-const PPM = 5; // pixels per minute
-const MAX_ROWS = 300;
-const CH_W = 220;
-const at9 = (days) => { const d = new Date(); d.setDate(d.getDate() + days); d.setHours(21, 0, 0, 0); return d.getTime(); };
+// ---------- the TV guide, as BobTV's on the PC (GuideGrid.kt GuidePage): the programme looked at large at the top with its picture
+// running out into the page, Horizontal / Vertical, Now / Tonight / Tomorrow, the groups; the guide below (BobGuide.jsx).
+// Kolnoa's own: a past programme of a catch-up channel plays from its start; a later one can be recorded from the head.
 function Guide({ org, g }) {
-  const start = useMemo(() => { const d = new Date(); d.setMinutes(d.getMinutes() < 30 ? 0 : 30, 0, 0); return d.getTime() - 2 * 3600e3; }, []);
-  const end = useMemo(() => { const d = new Date(at9(1)); d.setHours(24, 0, 0, 0); return d.getTime(); }, []); // to the end of tomorrow
+  const rows = useMemo(() => (org.lists[g] || []).slice(0, 400), [org, g]);
   const groups = [ALL, FAV, RECENT, ...org.groups].filter((x) => x === ALL || x === g || org.lists[x]?.length);
-  const rows = (org.lists[g] || []).slice(0, MAX_ROWS);
-  const { guide: epg, loading } = useEpg(rows.map((c) => c.id), () => start, () => end, 5 * 60000);
-  const [sel, setSel] = useState(null); // { c, p } shown large at the top
-  const [nowT, setNowT] = useState(Date.now());
-  useEffect(() => { const iv = setInterval(() => setNowT(Date.now()), 30000); return () => clearInterval(iv); }, []);
-  const scroller = useRef();
-  const x = (t) => ((Math.max(start, Math.min(end, t)) - start) / 60000) * PPM;
-  const jump = (t, smooth = true) => {
-    const c = rows.find((row) => nowOf(epg[row.id], t));
-    setSel(smooth && c ? { c, p: nowOf(epg[c.id], t) } : null);
-    scroller.current?.scrollTo({ left: Math.max(0, x(t) - 140), behavior: smooth ? 'smooth' : 'auto' });
-  };
-  useEffect(() => { jump(Date.now(), false); }, []);
-  const ticks = Array.from({ length: Math.ceil((end - start) / 1800e3) }, (_, i) => start + i * 1800e3).filter((t) => t < nowT - 20 * 60000 || t > nowT + 5 * 60000); // room for the red time
-  const any = rows.some((c) => epg[c.id]?.length);
-  // Until something is pointed at: what's on now on the first channel that has a guide.
-  const shown = sel || (() => { for (const c of rows) { const p = nowOf(epg[c.id], nowT); if (p) return { c, p }; } return rows[0] && { c: rows[0], p: null }; })();
-  // Crossing other rows on the way to Record or Watch from the start must not change the chosen programme.
-  const open = (c, p) => (p.s <= Date.now() && Date.now() < p.e ? go(['tv', 'watch'], { g, ch: c.id }) : setSel({ c, p, pinned: true }));
-  const day = (t) => new Date(t).toLocaleDateString([], { weekday: 'long', day: 'numeric', month: 'short' });
-
-  return (
-    <div className="guide">
-      <div className="tv-toolbar guide-bar">
-        <a className="icon-btn" href={href(['tv'], { g })} aria-label="Back to Live TV"><Icon name="back" /></a>
-        <h1>TV guide</h1>
-        <div className="guide-jumps" role="group" aria-label="Jump to">
-          <button className="chip-g on-now" onClick={() => jump(Date.now())}>Now</button>
-          <button className="chip-g" onClick={() => jump(at9(0))}>Tonight 21:00</button>
-          <button className="chip-g" onClick={() => jump(at9(1))}>Tomorrow 21:00</button>
-        </div>
-        {(org.lists[g] || []).length > MAX_ROWS && <span className="muted small">First {MAX_ROWS} channels: pick a group to narrow it.</span>}
-      </div>
-      <nav className="lt-chips guide-groups" aria-label="Channel groups">
-        {groups.map((v) => <a key={v} href={href(['tv', 'guide'], { g: v })} className={'group chip-g' + (g === v ? ' on' : '')}><span>{groupLabel(v)}</span><small>{org.lists[v]?.length || 0}</small></a>)}
-      </nav>
-      {shown && <GuideHero {...shown} g={g} />}
-      {!any && (
-        <div className="guide-empty">
-          {loading ? <><Spinner /> <span>Reading the TV guide…</span></>
-            : <span>No guide for these channels yet. Kolnoa reads it from your playlist, or from a public guide for its country; you can also paste a guide (XMLTV) link in <a href="#/settings">Settings → Playlists</a>.</span>}
-        </div>
-      )}
-      <div className="guide-scroll" ref={scroller}>
-        <div className="guide-grid" style={{ width: CH_W + x(end) }}>
-          <div className="guide-head">
-            <div className="guide-corner">{day(nowT)}</div>
-            <div className="guide-times" style={{ width: x(end) }}>
-              {ticks.map((t) => <span key={t} className={new Date(t).getHours() === 0 && new Date(t).getMinutes() === 0 ? 'day' : ''} style={{ left: x(t) }}>{new Date(t).getHours() === 0 && new Date(t).getMinutes() === 0 ? day(t) : hm(t)}</span>)}
-              {nowT > start && nowT < end && <span className="guide-now-tag" style={{ left: x(nowT) }}>{hm(nowT)}</span>}
-            </div>
-          </div>
-          {rows.map((c) => (
-            <div key={c.id} className="guide-row">
-              <a className="guide-ch" href={href(['tv', 'watch'], { g, ch: c.id })}><span className="ch-num">{org.numberOf(c.id)}</span><Logo ch={c} size={34} /><span>{c.name}</span></a>
-              <div className="guide-track" style={{ width: x(end) }}>
-                {(epg[c.id] || []).map((p) => {
-                  const now = p.s <= nowT && nowT < p.e;
-                  return (
-                    <button key={p.s} className={'guide-prog' + (now ? ' now' : '') + (p.e <= nowT ? ' past' : '') + (shown?.p === p ? ' sel' : '')}
-                      style={{ left: x(p.s), width: Math.max(2, x(p.e) - x(p.s) - 3) }}
-                      onClick={() => open(c, p)} onMouseEnter={() => { if (!sel?.pinned) setSel({ c, p }); }} onFocus={() => setSel({ c, p })} title={`${hm(p.s)}–${hm(p.e)} ${p.t}`}>
-                      <b>{p.t}</b><small>{hm(p.s)}–{hm(p.e)}</small>
-                      {now && <i className="guide-prog-bar" style={{ width: pct(p) }} />}
-                    </button>
-                  );
-                })}
-                {!loading && !epg[c.id]?.length && <a className="guide-prog none" href={href(['tv', 'watch'], { g, ch: c.id })} style={{ left: x(nowT), width: 420 }}><b>No guide · watch live</b></a>}
-              </div>
-            </div>
-          ))}
-          <div className="guide-now" style={{ left: CH_W + x(nowT) }} />
-        </div>
-      </div>
-    </div>
-  );
-}
-
-/** The programme pointed at, large: channel, when, what, and what it can do (watch / from the start / record). */
-function GuideHero({ c, p, g }) {
+  const back = rows.some((c) => c.archive > 0) ? 24 * 3600e3 : 0;
+  const ids = useMemo(() => rows.map((c) => c.id), [rows]);
+  const { guide } = useEpg(ids, () => Date.now() - back - 3 * 3600e3, () => Date.now() + 49 * 3600e3, 5 * 60000);
+  const epg = useMemo(() => { const o = { ...guide }; delete o._lines; return o; }, [guide]);
+  const tv = useStore((s) => s.tv);
+  const [columns, setColumns] = useState(GuideWay.columns);
+  const [look, setLook] = useState(null); // { c, p }
+  const [jump, setJump] = useState([0, 0]);
+  const [stands, setStands] = useState([0, true]);
   const recs = useRecordings();
-  const t = Date.now();
-  const now = p && p.s <= t && t < p.e, past = p && p.e <= t;
-  const canCatch = past && c.archive > 0 && t - p.s < c.archive * 864e5;
-  const r = p && !past && recFor(recs, c.id, p);
+  useMinute();
+  const lastId = rows.find((c) => c.id === tv.recent?.[0])?.id || rows[0]?.id;
+  const firstC = rows.find((c) => c.id === lastId);
+  const at = look && rows.includes(look.c) ? look : firstC && { c: firstC, p: nowOf(epg[firstC.id]) };
+  const now = Date.now();
+  const i = at?.p;
+  const past = i && i.e <= now, later = i && i.s > now;
+  const canCatch = past && at.c.archive > 0 && now - i.s < at.c.archive * 864e5;
+  const r = later && recFor(recs, at.c.id, i);
+  const open = (c, p) => {
+    if (!p || (p.s <= Date.now() && Date.now() < p.e)) return go(['tv', 'watch'], { g, ch: c.id });
+    if (p.e <= Date.now()) return c.archive > 0 && Date.now() - p.s < c.archive * 864e5 ? playCatchup(c, p) : go(['tv', 'watch'], { g, ch: c.id });
+    setLook({ c, p, pinned: true }); // (on the way up to Record the pointer crosses other rows: this one stays)
+  };
+  const standsAt = (t, live) => setStands((s) => (s[0] === t && s[1] === live ? s : [t, live]));
   return (
-    <section className="guide-hero" key={c.id + ':' + (p?.s || 0)}>
-      <Logo ch={c} size={72} />
-      <div className="gh-text">
-        <small className="muted">{c.name}{p && ` · ${new Date(p.s).toLocaleDateString([], { weekday: 'long' })} ${hm(p.s)}–${hm(p.e)}`}{now && <span className="live-badge">ON NOW</span>}</small>
-        <h2>{p?.t || 'Live'}</h2>
-        {p?.d && <p className="clamp3">{p.d}</p>}
-        {now && <span className="ch-prog wide gh-prog"><i style={{ width: pct(p) }} /></span>}
+    <div className="bob-guide">
+      <GuideArt pic={i?.p || ''} />
+      <div className="bob-ghead">
+        {at ? (
+          <>
+            <h1 dir="auto">{i?.t || at.c.name}</h1>
+            <div className="bob-where">{i ? `${at.c.name}  ·  ${bobSpan(i)}  ·  ${i.s <= now && now < i.e ? `${Math.max(1, Math.ceil((i.e - now) / 60000))} min left` : `${Math.round((i.e - i.s) / 60000)} min`}` : 'Live now'}</div>
+            <p dir="auto">{i?.d || guide._lines?.[at.c.id] || ''}</p>
+          </>
+        ) : <h1>TV guide</h1>}
       </div>
-      <div className="actions">
-        {(!p || now) && <button className="btn primary" onClick={() => go(['tv', 'watch'], { g, ch: c.id })}><Icon name="play" size={16} />Watch live</button>}
-        {canCatch && <button className="btn primary" onClick={() => playCatchup(c, p)}><Icon name="restart" size={17} />Watch from the start</button>}
-        {past && !canCatch && <button className="btn" onClick={() => go(['tv', 'watch'], { g, ch: c.id })}>Watch channel live</button>}
-        {p && !past && (r ? <button className="btn active" onClick={() => stopRecording(r.id)}><Icon name="dot" size={14} />{r.status === 'recording' ? 'Recording · stop' : 'Recording set · cancel'}</button>
-          : <button className="btn" onClick={() => record(c, p)}><span className="rec-ico"><Icon name="dot" size={14} /></span>Record</button>)}
+      <div className="bob-chips">
+        <button className={'bob-chip' + (!columns ? ' on' : '')} onClick={() => { setColumns(false); GuideWay.columns = false; }}>Horizontal</button>
+        <button className={'bob-chip' + (columns ? ' on' : '')} onClick={() => { setColumns(true); GuideWay.columns = true; }}>Vertical</button>
+        <span className="bob-sp wide" />
+        {guideTimes().map(([name, t]) => (
+          <button key={name} className={'bob-chip' + ((t === 0 ? stands[1] : !stands[1] && Math.abs(t - stands[0]) < 25 * 60000) ? ' on' : '')} onClick={() => { setJump((j) => [t, j[1] + 1]); setLook(null); }}>{name}</button>
+        ))}
+        {canCatch && <><span className="bob-sp wide" /><button className="bob-glass" onClick={() => playCatchup(at.c, i)}>Watch from the start</button></>}
+        {later && <><span className="bob-sp wide" />{r ? <button className="bob-glass on" onClick={() => stopRecording(r.id)}>Recording set · cancel</button> : <button className="bob-glass" onClick={() => record(at.c, i)}>Record</button>}</>}
       </div>
-    </section>
+      <div className="bob-chips groups">
+        {groups.map((v) => <a key={v} href={href(['tv', 'guide'], { g: v })} className={'bob-chip' + (g === v ? ' on' : '')}>{v === ALL ? 'All channels' : groupLabel(v)}</a>)}
+      </div>
+      {rows.length ? <GuideGrid key={columns + g} channels={rows} columns={columns} epg={epg} lines={guide._lines} back={back} lastId={lastId} jump={jump} onStands={standsAt}
+        look={(c, p) => setLook((o) => (o?.pinned || (o?.c === c && o?.p === p) ? o : { c, p }))} open={open} onEnter={() => setLook((o) => (o?.pinned ? { ...o, pinned: false } : o))} />
+        : <Empty title="No channels" />}
+    </div>
   );
 }
