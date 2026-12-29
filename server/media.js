@@ -2,7 +2,10 @@
 import { spawn } from 'node:child_process';
 import { Readable } from 'node:stream';
 import { decode, parse, osHash } from './subs.js';
-import { FFMPEG, FFPROBE } from './paths.js';
+import { FFMPEG, FFPROBE, DATA } from './paths.js';
+import fs from 'node:fs';
+import path from 'node:path';
+import crypto from 'node:crypto';
 import { isLimitReply, nextUtcMidnight } from './subtitle-quota.js';
 
 const TEXT_SUBS = new Set(['subrip', 'srt', 'ass', 'ssa', 'webvtt', 'mov_text', 'text']);
@@ -128,6 +131,19 @@ export async function transcode(req, res, q, settings) {
 // A seek or a new alignment window can ask for the same file again. Successful
 // downloads already share a promise via cache(). Also remember rejected downloads.
 const subtitleLimits = new Map(), subtitleFailures = new Map();
+// The last 20 subtitle files on disk: reopening a title (even after a restart) costs the free quotas (Wyzie: 1,000 a
+// day) nothing. Raw bytes, so decoding still follows the language asked for.
+const SUB_DIR = path.join(DATA, 'subtitle-cache'), SUB_KEEP = 20;
+export const subtitleFile = (url) => path.join(SUB_DIR, crypto.createHash('sha1').update(url).digest('hex') + '.sub');
+export function keepSubtitle(file, bytes, keep = SUB_KEEP) {
+  try {
+    fs.mkdirSync(path.dirname(file), { recursive: true });
+    fs.writeFileSync(file, bytes);
+    const all = fs.readdirSync(path.dirname(file)).map((n) => path.join(path.dirname(file), n))
+      .map((f) => [f, fs.statSync(f).mtimeMs]).sort((a, b) => b[1] - a[1]);
+    for (const [f] of all.slice(keep)) fs.rmSync(f, { force: true });
+  } catch {}
+}
 export const subtitles = cache(async (url, lang) => {
   const origin = new URL(assertHttp(url)).origin;
   const now = Date.now();
@@ -135,6 +151,8 @@ export const subtitles = cache(async (url, lang) => {
   if (subtitleFailures.get(url) > now) throw new Error('Recent subtitle download failed');
   subtitleLimits.delete(origin);
   subtitleFailures.delete(url);
+  const kept = subtitleFile(url);
+  try { const b = fs.readFileSync(kept); fs.utimesSync(kept, new Date(), new Date()); return parse(decode(b, lang)); } catch {}
   try {
     const r = await fetch(url, { redirect: 'follow' });
     if (r.status === 429) {
@@ -148,7 +166,9 @@ export const subtitles = cache(async (url, lang) => {
       throw new Error('Subtitle host paused until 00:00 UTC');
     }
     if (!r.ok) throw new Error(`subtitle fetch ${r.status}`);
-    return parse(decode(bytes, lang));
+    const cues = parse(decode(bytes, lang));
+    if (cues.length) keepSubtitle(kept, bytes);
+    return cues;
   } catch (e) {
     if (!subtitleLimits.has(origin)) {
       if (subtitleFailures.size >= 200) subtitleFailures.delete(subtitleFailures.keys().next().value);
