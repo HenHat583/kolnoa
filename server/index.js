@@ -222,8 +222,8 @@ async function api(req, res, url) {
   }
   // The order the player tries sources in (server/rank.js; the desktop client imports it, Android asks here).
   if (p === '/api/streams/rank' && M === 'POST') {
-    const { streams, bg, meta, id } = await body(req);
-    return json(res, { streams: rankStreams(Array.isArray(streams) ? streams : [], { bg }), anime: isAnime(meta, id) });
+    const { streams, bg, meta, id, maxRes } = await body(req);
+    return json(res, { streams: rankStreams(Array.isArray(streams) ? streams : [], { bg, maxRes: Number(maxRes) || 0 }), anime: isAnime(meta, id) });
   }
   if (p === '/api/hash') return json(res, await media.videoHash(media.assertHttp(q.get('url')), headers));
   if ((m = p.match(/^\/api\/torrent\/([0-9a-fA-F]{40})\/stats$/))) return json(res, await (await withTorrent()).stats(m[1], q.getAll('tr')));

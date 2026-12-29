@@ -43,19 +43,21 @@ export function resolutionOf(s) {
 
 // null = not scored (keeps its place). Cached or not, the same formula: for a cached file the count only says how popular
 // (well seeded, well checked) the release is, which is what the resolution is weighed against.
-export function scoreOf(s) {
+// maxRes (Settings › Best quality mode off = 1080): anything above it drops under 720p (still played when it is all there is).
+export function scoreOf(s, maxRes = 0) {
   const seeders = seedersOf(s);
   if (seeders == null) return null;
-  return RES[resolutionOf(s)] + SEED_WEIGHT * Math.log10(Math.max(1, seeders)) - (seeders < MIN_SEEDERS ? MIN_SEEDERS_PENALTY : 0);
+  const res = resolutionOf(s);
+  return RES[res] - (maxRes && res > maxRes ? 3 : 0) + SEED_WEIGHT * Math.log10(Math.max(1, seeders)) - (seeders < MIN_SEEDERS ? MIN_SEEDERS_PENALTY : 0);
 }
 
 // Streams already in addon order (each tagged _addonName by the client). bg: binge group to keep first.
-export function rankStreams(streams, { bg } = {}) {
+export function rankStreams(streams, { bg, maxRes = 0 } = {}) {
   const group = (s) => (isAnimeIL(s) ? 0 : bg && s.behaviorHints?.bingeGroup === bg ? 1 : 2);
   const out = streams.map((s, i) => ({ s, i, g: group(s) })).sort((a, b) => a.g - b.g || a.i - b.i);
   for (const g of [0, 1, 2]) {
-    const slots = out.map((x, j) => j).filter((j) => out[j].g === g && scoreOf(out[j].s) != null);
-    const scored = slots.map((j) => out[j]).sort((a, b) => scoreOf(b.s) - scoreOf(a.s) || a.i - b.i);
+    const slots = out.map((x, j) => j).filter((j) => out[j].g === g && scoreOf(out[j].s, maxRes) != null);
+    const scored = slots.map((j) => out[j]).sort((a, b) => scoreOf(b.s, maxRes) - scoreOf(a.s, maxRes) || a.i - b.i);
     slots.forEach((j, k) => { out[j] = scored[k]; });
   }
   return out.map((x) => x.s);

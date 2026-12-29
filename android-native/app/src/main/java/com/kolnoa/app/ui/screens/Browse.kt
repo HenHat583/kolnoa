@@ -110,73 +110,6 @@ fun Shelf(start: androidx.compose.ui.unit.Dp, state: LazyListState = rememberLaz
     }
 }
 
-/**
- * Home. TV: the top of the screen belongs to whatever tile the remote is on (its backdrop, logo and a few facts)
- * and the rows sit underneath. Phone: a featured title at the top, then the rows.
- */
-@OptIn(androidx.compose.foundation.ExperimentalFoundationApi::class)
-@Composable
-fun HomeScreen(nav: NavHostController) {
-    val st by Store.state.collectAsStateWithLifecycle()
-    val tv = LocalTv.current
-    val catalogs = remember(st.addons) {
-        st.addons.flatMap { a -> a.catalogs.filter { requiredExtras(it).isEmpty() }.map { a to it } }.take(16)
-    }
-    var featured by remember { mutableStateOf<J?>(null) }
-    val feature = { m: J -> featured = m; Ambient.art = backdropOf(m) ?: m.str("poster") }
-    val place = rememberPlace()
-    val start = pagePadding().calculateLeftPadding(LayoutDirection.Ltr)
-    val cont = st.continueWatching
-    val rows: LazyListScope.() -> Unit = {
-        if (cont.isNotEmpty()) item(key = "continue") {
-            Column {
-                SectionTitle("Continue watching", Modifier.padding(start = start))
-                Shelf(start) {
-                    items(cont, key = { it.str("_id")!! }) { item ->
-                        val s = item.obj("state")!!
-                        val dur = s.num("duration") ?: 0.0
-                        val at = s.num("timeOffset") ?: 0.0
-                        val id = item.str("_id")!!
-                        val video = s.str("video_id") ?: id
-                        WarmShown(item.str("type"), id, video)
-                        val ep = Regex(":(\\d+):(\\d+)$").find(video)?.let { "S${it.groupValues[1]} E${it.groupValues[2]}" }
-                        // Its details (cached by Addons) bring the logo, the facts and the story for the top of the screen.
-                        var full by remember(id) { mutableStateOf(item) }
-                        LaunchedEffect(id, st.addons) { runCatching { Addons.meta(st.addons, item.str("type") ?: "movie", id) }.getOrNull()?.let { full = it; if (featured?.str("_id") == id) feature(it) } }
-                        WatchingCard(item.str("name") ?: "", ep, backdropOf(full), item.str("poster"), artOf(full, "logo"), if (dur > 0) (at / dur).toFloat() else null, if (dur > at && at > 0) fmtLeft(dur - at) else null,
-                            { nav.navigate(Routes.player(item.str("type") ?: "movie", id, video)) }, if (tv) 240.dp else 264.dp, place.tile("c/$id")) { feature(full); place.on("c/$id") }
-                    }
-                }
-            }
-        }
-        items(catalogs, key = { (a, c) -> a.transportUrl + c.str("type") + c.str("id") }) { (a, c) ->
-            CatalogRow(nav, a, c, start, place, onFocus = feature, onLoaded = { if (featured == null) it.firstOrNull { m -> m.str("background") != null }?.let(feature) })
-        }
-        if (catalogs.isEmpty()) item { Empty("No catalogs yet", "Sign in with your Stremio account in Settings, or install addons.") }
-    }
-    if (tv) {
-        // The row the remote is on slides up under the featured title, its own name still showing above it.
-        val spec = pivot(46.dp)
-        Box(Modifier.fillMaxSize()) {
-            Backdrop(featured, Modifier.fillMaxWidth(0.94f).fillMaxHeight(0.8f).align(Alignment.TopEnd))
-            Column(Modifier.fillMaxSize()) {
-                FeaturedInfo(featured, Modifier.fillMaxHeight(0.45f).padding(start = start, top = 28.dp, bottom = 14.dp).width(440.dp))
-                CompositionLocalProvider(LocalBringIntoViewSpec provides spec) {
-                    LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(bottom = 120.dp), content = rows)
-                }
-            }
-        }
-    } else {
-        Box(Modifier.fillMaxSize()) {
-            LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(bottom = 24.dp)) {
-                item(key = "hero") { PhoneHero(nav, featured) }
-                rows()
-            }
-            // Rows scroll under the status bar: a soft band keeps the clock readable over posters.
-        }
-    }
-}
-
 /** The featured title's backdrop. Its edges fade to transparent (not to a colour), so it melts into the room light. */
 @Composable
 fun Backdrop(m: J?, modifier: Modifier) {
@@ -213,7 +146,7 @@ fun TitleLogo(m: J, height: androidx.compose.ui.unit.Dp, modifier: Modifier = Mo
 
 /** Logo (or name), a line of facts and the description of the featured title. */
 @Composable
-private fun FeaturedInfo(m: J?, modifier: Modifier) {
+fun FeaturedInfo(m: J?, modifier: Modifier) {
     Box(modifier, contentAlignment = Alignment.BottomStart) {
         if (m == null) return@Box
         // Each new title arrives in one movement: logo, facts, story, a beat apart; the old one just fades.
@@ -242,57 +175,8 @@ fun Facts(m: J, genres: Int = 3) {
     }
 }
 
-/** Phone: the featured title fills the top of Home. */
 @Composable
-private fun PhoneHero(nav: NavHostController, m: J?) {
-    Box(Modifier.fillMaxWidth().height(480.dp)) {
-        if (m != null) {
-            val type = m.str("type") ?: "movie"
-            val id = m.str("id") ?: m.str("_id")!!
-            // The art fades out at the bottom into the room light rather than into a flat colour.
-            FadeImage(large(backdropOf(m)) ?: m.str("poster"), null, Modifier.fillMaxSize().clickable(remember { androidx.compose.foundation.interaction.MutableInteractionSource() }, null) { nav.navigate(Routes.detail(type, id)) }
-                .melt(0.45f), Alignment.TopCenter)
-            Box(Modifier.fillMaxSize().background(Brush.verticalGradient(0f to K.bg.copy(alpha = 0.5f), 0.2f to Color.Transparent, 0.5f to Color.Transparent, 0.85f to K.bg.copy(alpha = 0.5f), 1f to Color.Transparent)))
-            Column(Modifier.align(Alignment.BottomStart).padding(horizontal = 20.dp, vertical = 14.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                TitleLogo(m, 78.dp, size = 32)
-                Facts(m, 2)
-                m.str("description")?.let { Text(it, color = K.soft, fontSize = 14.sp, lineHeight = 20.sp, maxLines = 2, overflow = TextOverflow.Ellipsis) }
-                Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                    if (type == "movie") KButton("Play", { nav.navigate(Routes.player(type, id, m.obj("behaviorHints")?.str("defaultVideoId") ?: id)) }, icon = Icons.Rounded.PlayArrow, primary = true)
-                    KButton(if (type == "movie") "More info" else "Episodes", { nav.navigate(Routes.detail(type, id)) }, icon = if (type == "movie") Icons.Outlined.Info else Icons.Rounded.PlayArrow, primary = type != "movie")
-                }
-            }
-        }
-        IconBtn(Icons.Rounded.VideoLibrary, "Library", { nav.navigate("library") }, Modifier.align(Alignment.TopEnd).windowInsetsPadding(WindowInsets.statusBars).padding(horizontal = 10.dp, vertical = 4.dp))
-    }
-}
-
-@Composable
-private fun CatalogRow(nav: NavHostController, a: Addon, c: J, start: androidx.compose.ui.unit.Dp, place: Place, onFocus: (J) -> Unit, onLoaded: (List<J>) -> Unit) {
-    var metas by remember { mutableStateOf<List<J>?>(null) }
-    LaunchedEffect(a.transportUrl, c.str("id")) {
-        metas = runCatching { Addons.fetch(a, "catalog", c.str("type")!!, c.str("id")!!).objs("metas") }.getOrDefault(emptyList())
-        metas?.let(onLoaded)
-    }
-    if (metas?.isEmpty() == true) return
-    val row = "${a.transportUrl}/${c.str("type")}/${c.str("id")}/"
-    Column(Modifier.padding(top = 6.dp)) {
-        SectionTitle(c.str("name") ?: c.str("id") ?: "", Modifier.padding(start = start), kind = kindOf(c.str("type")))
-        val list = metas
-        val landscape = list?.firstOrNull()?.str("posterShape") == "landscape"
-        if (list == null) Box(Modifier.padding(start = start)) { SkeletonRow(posterWidth(), landscape = landscape) }
-        else Shelf(start) {
-            items(list.take(30), key = { it.str("id") ?: it.hashCode().toString() }) { m ->
-                WarmShown(m.str("type"), m.str("id"))
-                PosterCard(m.str("name"), m.str("poster"), { openMeta(nav, m) }, posterWidth(), landscape = m.str("posterShape") == "landscape", modifier = place.tile(row + m.str("id")),
-                    onFocus = { onFocus(m); place.on(row + m.str("id")) }, onRest = { Preview.prefetch(Store.s.addons, m) })
-            }
-        }
-    }
-}
-
-@Composable
-private fun MetaGrid(nav: NavHostController, metas: List<J>, onEnd: (() -> Unit)? = null, header: @Composable () -> Unit = {}) {
+fun MetaGrid(nav: NavHostController, metas: List<J>, onEnd: (() -> Unit)? = null, header: @Composable () -> Unit = {}) {
     val grid = rememberLazyGridState()
     val place = rememberPlace()
     LazyVerticalGrid(GridCells.Adaptive(if (LocalTv.current) 124.dp else 100.dp), Modifier.fillMaxSize(), state = grid, contentPadding = pagePadding(),
@@ -407,17 +291,21 @@ fun SearchScreen(nav: NavHostController) {
     }
 }
 
+/** My List (BobTV's): what this profile saved, filtered like Home; new and coming episodes of its series above. */
 @Composable
 fun LibraryScreen(nav: NavHostController) {
     val st by Store.state.collectAsStateWithLifecycle()
-    val items = st.library.values.filter { !it.bool("removed") }.sortedByDescending { it.str("_mtime") ?: "" }
+    var kind by androidx.compose.runtime.saveable.rememberSaveable { mutableIntStateOf(0) }
+    val items = st.library.values.filter { !it.bool("removed") && !it.bool("temp") && when (kind) { 1 -> it.str("type") == "series"; 2 -> it.str("type") == "movie"; else -> true } }
+        .sortedByDescending { it.str("_mtime") ?: "" }
         .map { jsonOf("id" to it.str("_id"), "type" to it.str("type"), "name" to it.str("name"), "poster" to it.str("poster")) }
     MetaGrid(nav, items) {
         Column {
             Spacer(Modifier.windowInsetsTopHeight(WindowInsets.statusBars))
-            PageTitle("Library", Modifier.padding(bottom = 10.dp))
-            EpisodeCalendar(nav)
-            if (items.isEmpty()) Empty("Your library is empty", "Add movies and series from their detail page.")
+            PageTitle("My List", Modifier.padding(bottom = 12.dp))
+            Box(Modifier.fillMaxWidth().padding(bottom = 8.dp), contentAlignment = Alignment.Center) { Segmented(listOf("All", "Series", "Movies"), kind, { kind = it }) }
+            if (kind != 2) EpisodeCalendar(nav)
+            if (items.isEmpty()) Empty("Your list is empty", "Press + My List on a title to keep it here.")
         }
     }
 }

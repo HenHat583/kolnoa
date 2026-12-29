@@ -78,7 +78,7 @@ async function warmTitle({ addons, type, id, video }) {
     const o = addons.indexOf(addon);
     got.push(...res.streams.filter(playable).map((x, i) => ({ ...x, _addon: addon.transportUrl, _addonName: addon.manifest.name, _o: o, _i: i })));
   });
-  const pick = rankStreams(got.sort((a, b) => a._o - b._o || a._i - b._i), {})[0];
+  const pick = rankStreams(got.sort((a, b) => a._o - b._o || a._i - b._i), { maxRes: getState().settings?.maxQuality || 0 })[0];
   if (pick?.url) await warmCheck(pick); // (a torrent pick is not started for a tile that may never be opened)
 }
 

@@ -38,6 +38,13 @@ import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonObject
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
+import androidx.compose.foundation.focusable
+import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.foundation.interaction.collectIsFocusedAsState
+import androidx.compose.ui.input.key.*
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.layout.onSizeChanged
+import androidx.compose.ui.platform.LocalDensity
 
 private val LANGS = listOf("heb", "eng", "ara", "rus", "fre", "ger", "spa", "ita", "por", "tur", "pol", "ukr", "jpn", "kor", "chi")
 
@@ -66,46 +73,111 @@ private fun Status(msg: String?) {
 @Composable
 private fun Label(text: String) = Text(text, Modifier.padding(top = 4.dp), color = K.muted, fontSize = 14.sp)
 
+/** BobTV's lists, by index (Settings saves the index). Position: how far from the bottom, a fraction of the picture. */
+val SUB_SIZES = listOf("Small" to 80, "Medium" to 100, "Large" to 125, "Extra large" to 150)
+val SUB_POSITIONS = listOf("Bottom" to 0.035f, "Low" to 0.06f, "Raised" to 0.10f, "High" to 0.15f, "Highest" to 0.21f)
+val SUB_STYLES = listOf("Outline", "Shadow", "Box")
+fun subSizeIndex(settings: J): Int { val z = settings.int("subtitlesSize") ?: 100; return SUB_SIZES.indices.minBy { kotlin.math.abs(SUB_SIZES[it].second - z) } }
+fun subPosIndex(settings: J) = (settings.int("subtitlesPosition") ?: 1).coerceIn(0, SUB_POSITIONS.size - 1)
+fun subStyleIndex(settings: J) = (settings.int("subtitlesStyle") ?: 0).coerceIn(0, SUB_STYLES.size - 1)
+
+/** BobTV's group name: small capitals over its lines. */
+@Composable
+private fun Group(title: String) = Text(title.uppercase(), Modifier.padding(start = 16.dp, top = 22.dp, bottom = 8.dp), color = Color(0xFF8C92A3), fontSize = 11.sp, fontWeight = FontWeight.Bold, letterSpacing = 1.6.sp)
+
+/** BobTV's setting line: its name, then "‹ value ›". A tap goes to the next value (the left third: the one before); a remote's ← → too. */
+@Composable
+private fun Cycle(label: String, value: String, step: (Int) -> Unit) {
+    val i = rememberInteraction()
+    val focused by i.collectIsFocusedAsState()
+    var w by remember { mutableIntStateOf(1) }
+    Column {
+        Row(
+            Modifier.fillMaxWidth().height(48.dp).onSizeChanged { w = it.width }.background(if (focused) K.fill2 else Color.Transparent)
+                .onPreviewKeyEvent { e -> if (e.type != KeyEventType.KeyDown) false else when (e.key) { Key.DirectionLeft -> { step(-1); true }; Key.DirectionRight, Key.DirectionCenter, Key.Enter -> { step(1); true }; else -> false } }
+                .pointerInput(Unit) { detectTapGestures { o -> step(if (o.x < w / 3f) -1 else 1) } }
+                .focusable(interactionSource = i).padding(horizontal = 16.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Text(label, Modifier.weight(1f), color = Color.White, fontSize = 15.sp)
+            Text("‹  ", color = Color(0xFF8C92A3), fontSize = 14.sp)
+            Text(value, color = Color(0xFFE6E8EE), fontSize = 14.sp, fontWeight = FontWeight.Medium)
+            Text("  ›", color = Color(0xFF8C92A3), fontSize = 14.sp)
+        }
+        HorizontalDivider(Modifier.padding(horizontal = 16.dp), color = Color(0x14FFFFFF))
+    }
+}
+
+private fun <T> List<T>.cyc(at: Int, d: Int) = this[((at + d) % size + size) % size]
+
+/** The subtitles as they will look, on a still of a title (BobTV's SubtitlePreview). */
+@Composable
+private fun SubtitlePreview(settings: J, art: String?) {
+    BoxWithConstraints(Modifier.padding(horizontal = 16.dp, vertical = 10.dp).fillMaxWidth().aspectRatio(16f / 9f).clip(RoundedCornerShape(14.dp)).background(K.surface)) {
+        if (art != null) AsyncImage(art, null, Modifier.fillMaxSize(), contentScale = androidx.compose.ui.layout.ContentScale.Crop)
+        val scale = SUB_SIZES[subSizeIndex(settings)].second / 100f
+        val size = with(LocalDensity.current) { (maxHeight * 0.0533f * 1.25f * scale).toSp() }
+        val style = subStyleIndex(settings)
+        val text = "I'll become the greatest\nhunter there ever was!"
+        val base = androidx.compose.ui.text.TextStyle(fontSize = size, lineHeight = size * 1.2f, fontWeight = FontWeight.Medium, textAlign = androidx.compose.ui.text.style.TextAlign.Center)
+        Box(Modifier.align(Alignment.BottomCenter).padding(bottom = maxHeight * SUB_POSITIONS[subPosIndex(settings)].second)) {
+            when (style) {
+                0 -> { Text(text, style = base.copy(color = Color.Black, drawStyle = androidx.compose.ui.graphics.drawscope.Stroke(with(LocalDensity.current) { 3.dp.toPx() }, join = androidx.compose.ui.graphics.StrokeJoin.Round))); Text(text, style = base.copy(color = Color.White)) }
+                1 -> Text(text, style = base.copy(color = Color.White, shadow = androidx.compose.ui.graphics.Shadow(Color.Black, androidx.compose.ui.geometry.Offset(3f, 3f), 6f)))
+                else -> Text(text, Modifier.background(Color(0xB3000000)).padding(horizontal = 6.dp, vertical = 2.dp), style = base.copy(color = Color.White))
+            }
+        }
+    }
+}
+
 @Composable
 fun SettingsScreen() {
     val st by Store.state.collectAsStateWithLifecycle()
     val scope = rememberCoroutineScope()
     val pad = pagePadding()
-    LazyColumn(Modifier.fillMaxSize(), contentPadding = pad) {
-        item { Spacer(Modifier.windowInsetsTopHeight(WindowInsets.statusBars)); PageTitle("Settings", Modifier.padding(bottom = 14.dp)) }
+    val set = { k: String, v: Any? -> scope.launch { Store.saveSettings(mapOf(k to v)) }; Unit }
+    val s = st.settings
+    val art = remember(st.library) { st.continueWatching.firstOrNull()?.let { backdropOf(jsonOf("id" to it.str("_id"))) } ?: "https://images.metahub.space/background/medium/tt0388629/img" }
+    LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(bottom = 24.dp)) {
+        item { Spacer(Modifier.windowInsetsTopHeight(WindowInsets.statusBars)); PageTitle("Settings", Modifier.padding(start = 16.dp, top = 12.dp, bottom = 4.dp)) }
         item {
-            Section("Profile") {
-                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                    Box(Modifier.size(52.dp).background(parseColor(st.profile?.str("color")), CircleShape), contentAlignment = Alignment.Center) { Text(st.profile?.str("avatar") ?: "🙂", fontSize = 25.sp) }
-                    Text(st.profile?.str("name") ?: "", color = K.text, fontSize = 18.sp, fontWeight = FontWeight.Medium, modifier = Modifier.weight(1f))
-                    KButton("Switch profile", { Store.leaveProfile() }, icon = Icons.Rounded.People)
+            Column(Modifier.widthIn(max = 640.dp)) {
+                Group("Playback")
+                val audio = s.str("audioLanguage")?.takeIf { it.isNotBlank() && it != "und" } ?: ""
+                val audios = listOf("") + LANGS
+                Cycle("Audio", if (audio.isEmpty()) "Original" else langName(audio)) { set("audioLanguage", audios.cyc(audios.indexOf(audio).coerceAtLeast(0), it)) }
+                val subs = s.str("subtitlesLanguage")?.takeIf { it.isNotBlank() } ?: "heb"
+                Cycle("Subtitles", langName(subs)) { set("subtitlesLanguage", LANGS.cyc(LANGS.indexOf(subs).coerceAtLeast(0), it)) }
+                val best = s.int("maxQuality") != 1080
+                Cycle("Best quality mode", if (best) "On (4K)" else "Off (1080p)") { set("maxQuality", if (best) 1080 else 0) }
+                val next = s.str("autoplayNext") != "false"
+                Cycle("Next episode", if (next) "Automatic" else "Ask") { set("autoplayNext", !next) }
+                Cycle("Open on", if (s.bool("startOnLive")) "Last channel" else "Home") { set("startOnLive", !s.bool("startOnLive")) }
+                Group("Home")
+                Cycle("Fourth tab", Cats.label(Cats.fourth(s))) { set("tab4", if (Cats.fourth(s) == "family") "anime" else "family") }
+                Group("Subtitles")
+                Cycle("Size", SUB_SIZES[subSizeIndex(s)].first) { set("subtitlesSize", SUB_SIZES.cyc(subSizeIndex(s), it).second) }
+                Cycle("Position", SUB_POSITIONS[subPosIndex(s)].first) { set("subtitlesPosition", (subPosIndex(s) + it + SUB_POSITIONS.size) % SUB_POSITIONS.size) }
+                Cycle("Style", SUB_STYLES[subStyleIndex(s)]) { set("subtitlesStyle", (subStyleIndex(s) + it + SUB_STYLES.size) % SUB_STYLES.size) }
+                SubtitlePreview(s, art)
+                Group("Account and sources")
+            }
+        }
+        item {
+            Column(Modifier.padding(horizontal = pad.calculateLeftPadding(androidx.compose.ui.unit.LayoutDirection.Ltr).coerceAtMost(16.dp))) {
+                Section("Profile") {
+                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                        Box(Modifier.size(52.dp).background(parseColor(st.profile?.str("color")), CircleShape), contentAlignment = Alignment.Center) { Text(st.profile?.str("avatar") ?: "🙂", fontSize = 25.sp) }
+                        Text(st.profile?.str("name") ?: "", color = K.text, fontSize = 18.sp, fontWeight = FontWeight.Medium, modifier = Modifier.weight(1f))
+                        KButton("Switch profile", { Store.leaveProfile() }, icon = Icons.Rounded.People)
+                    }
                 }
             }
         }
-        item { UpdateSection() }
-        item { Account() }
-        item { Playlists() }
-        item {
-            Section("Playback", "For this profile only") {
-                Label("Subtitles language")
-                Chips {
-                    items(LANGS) { l -> Chip(langName(l), st.settings.str("subtitlesLanguage") == l, { scope.launch { Store.saveSettings(mapOf("subtitlesLanguage" to l)) } }) }
-                }
-                Label("Audio language")
-                Chips {
-                    items(LANGS) { l -> Chip(langName(l), st.settings.str("audioLanguage") == l, { scope.launch { Store.saveSettings(mapOf("audioLanguage" to l)) } }) }
-                }
-                Label("Subtitle size")
-                Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                    listOf(80, 100, 120, 150, 180).forEach { z -> Chip("$z%", (st.settings.int("subtitlesSize") ?: 100) == z, { scope.launch { Store.saveSettings(mapOf("subtitlesSize" to z)) } }) }
-                }
-                Column {
-                    ToggleLine("Play the next episode automatically", st.settings.str("autoplayNext") != "false", { scope.launch { Store.saveSettings(mapOf("autoplayNext" to it)) } })
-                    ToggleLine("Start on the last TV channel watched", st.settings.bool("startOnLive"), { scope.launch { Store.saveSettings(mapOf("startOnLive" to it)) } })
-                }
-            }
-        }
-        item { AddonsSection() }
+        item { Column(Modifier.padding(horizontal = 16.dp)) { UpdateSection() } }
+        item { Column(Modifier.padding(horizontal = 16.dp)) { Account() } }
+        item { Column(Modifier.padding(horizontal = 16.dp)) { Playlists() } }
+        item { Column(Modifier.padding(horizontal = 16.dp)) { AddonsSection() } }
     }
 }
 

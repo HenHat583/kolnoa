@@ -89,7 +89,7 @@ fun DetailScreen(nav: NavHostController, type: String, id: String, focusVideo: S
                 if (resume > 5) KButton("Start over", { nav.navigate(Routes.player(type, id, playId, 0.0)) }, icon = Icons.Rounded.Replay)
             }
             val inLib = item != null && !item.bool("removed")
-            KButton(if (inLib) "In library" else "Library", { if (inLib) Store.removeFromLibrary(id) else Store.addToLibrary(m) }, icon = if (inLib) Icons.Rounded.Check else Icons.Rounded.Add)
+            KButton("My List", { if (inLib) Store.removeFromLibrary(id) else Store.addToLibrary(m) }, icon = if (inLib) Icons.Rounded.Check else Icons.Rounded.Add)
             if (!series) KButton(if (movieVideo in watched) "Watched" else "Mark watched", { Store.setWatched(m, listOf(movieVideo), movieVideo !in watched) }, icon = if (movieVideo in watched) Icons.Rounded.CheckCircle else Icons.Rounded.Done)
             val trailer = m.objs("trailerStreams").firstOrNull()?.str("ytId") ?: m.objs("trailers").firstOrNull()?.str("source")
             if (trailer != null) KButton("Trailer", { runCatching { ctx.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse("https://www.youtube.com/watch?v=$trailer"))) } }, icon = Icons.Rounded.Movie)

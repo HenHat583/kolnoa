@@ -691,3 +691,25 @@ input[type=range]:focus-visible::-webkit-slider-thumb { box-shadow: 0 0 0 4px rg
   .spinner, .ring, .sync-pill .spin, .lh-bar i { animation-duration: 1.4s !important; animation-iteration-count: infinite !important; }
   :is(.poster, .episode a, .profile-tile):is(:hover, :focus-visible) :is(.poster-img, .ep-thumb, .avatar) { transform: none !important; }
 }
+
+/* 1.3.0: BobTV's Home filters, Top 10, Browse */
+.cats { position: relative; z-index: 3; display: inline-flex; gap: 2px; padding: 3px; margin: 0 0 0 calc(var(--nav) + var(--in)); border-radius: 99px; background: rgba(21,22,29,.8); }
+.board > .cats { position: absolute; top: 18px; left: 50%; translate: -50% 0; margin: 0; }
+.cats.inline { margin: 0 0 18px; }
+.cats button { min-width: 84px; height: 32px; padding: 0 16px; border: 0; border-radius: 99px; background: none; color: rgba(255,255,255,.82); font: inherit; font-weight: 600; font-size: 14px; cursor: pointer; transition: background .16s, color .16s; }
+.cats button.on { background: #fff; color: #0a0b10; }
+.rank { position: relative; display: grid; grid-template-columns: 42% 1fr; align-items: end; }
+.rank-n { grid-column: 1; grid-row: 1; align-self: end; margin-bottom: 30px; font-size: clamp(120px, 10vw, 200px); line-height: .74; font-weight: 800; letter-spacing: -.06em; color: #16181e; -webkit-text-stroke: 2px #b9bec8; }
+.rank .poster { grid-column: 1 / 3; grid-row: 1; margin-left: 38%; position: relative; z-index: 1; }
+.row-scroll:has(.rank) { grid-auto-columns: clamp(220px, 17vw, 340px); gap: 8px; }
+.browse-cards { display: grid; grid-template-columns: repeat(auto-fill, minmax(320px, 1fr)); gap: 12px; }
+.browse-card { display: flex; align-items: center; justify-content: space-between; height: 76px; padding: 0 18px; border-radius: 14px; background: linear-gradient(90deg, #1b1d25, #23252f); color: #fff; text-decoration: none; }
+.browse-card b { display: block; font-size: 18px; } .browse-card span { color: #c3c7d3; font-size: 13px; } .browse-card svg { opacity: .45; }
+.services { display: grid; grid-template-columns: repeat(auto-fill, minmax(220px, 1fr)); gap: 12px; }
+.service { display: grid; place-items: center; height: 96px; border-radius: 12px; transition: scale .15s; } .service:hover, .service:focus-visible { scale: 1.03; }
+.service img { height: 52px; width: auto; max-width: 70%; object-fit: contain; }
+.channel-tile { display: grid; gap: 6px; justify-items: center; text-decoration: none; pointer-events: auto; }
+.channel-logo { display: grid; place-items: center; width: 100%; height: 96px; border-radius: 10px; background: linear-gradient(#334354, #1a222c); color: #fff; font-size: 13px; text-align: center; }
+.channel-logo img { max-width: 80%; max-height: 64px; object-fit: contain; }
+.channel-name { color: #c3c7d3; font-size: 12px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; max-width: 100%; }
+.group-title { margin: 40px 0 8px; font-size: 12px; letter-spacing: .16em; text-transform: uppercase; color: #8c92a3; }

@@ -19,13 +19,11 @@ import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.rounded.Explore
-import androidx.compose.material.icons.rounded.FiberManualRecord
+import androidx.compose.material.icons.outlined.*
+import androidx.compose.material.icons.rounded.FavoriteBorder
 import androidx.compose.material.icons.rounded.Home
-import androidx.compose.material.icons.rounded.LiveTv
 import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material.icons.rounded.Settings
-import androidx.compose.material.icons.rounded.VideoLibrary
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.*
@@ -61,13 +59,11 @@ import kotlinx.coroutines.delay
 
 private data class Tab(val route: String, val label: String, val icon: ImageVector)
 private val TABS = listOf(
-    Tab("home", "Home", Icons.Rounded.Home),
-    Tab("live", "Live TV", Icons.Rounded.LiveTv),
-    Tab("discover", "Discover", Icons.Rounded.Explore),
-    Tab("search", "Search", Icons.Rounded.Search),
-    Tab("library", "Library", Icons.Rounded.VideoLibrary),
-    Tab("recordings", "Recordings", Icons.Rounded.FiberManualRecord),
-    Tab("settings", "Settings", Icons.Rounded.Settings),
+    Tab("home", "Home", Icons.Outlined.Home),
+    Tab("search", "Search", Icons.Outlined.Search),
+    Tab("browse", "Browse", Icons.Outlined.GridView),
+    Tab("library", "My List", Icons.Rounded.FavoriteBorder),
+    Tab("settings", "Settings", Icons.Outlined.Settings),
 )
 
 /** Navigation helpers: every screen gets plain strings; nothing is URL-unsafe. */
@@ -102,7 +98,7 @@ private var resumed = false
 private val RAIL = 84.dp
 private val BAR = 64.dp
 /** Pages without artwork: no light behind them. */
-private val PLAIN = setOf("live", "guide", "recordings", "settings")
+private val PLAIN = setOf("live", "guide", "recordings", "settings", "browse")
 
 @Composable
 private fun AppNav() {
@@ -157,13 +153,13 @@ private fun TabIcon(t: Tab, hasUpdate: Boolean, tint: Color, label: String?) = B
 /** Phone: the places along the bottom; a soft light slides to the one you are in. */
 @Composable
 private fun BottomBar(current: String, hasUpdate: Boolean, onGo: (String) -> Unit) {
-    val tabs = remember { TABS.filter { it.route != "library" } } // the library opens from Home
+    val tabs = TABS
     val at = animateFloatAsState(tabs.indexOfFirst { it.route == current }.coerceAtLeast(0).toFloat(), Motion.std(), label = "bar")
     Row(
         Modifier.fillMaxWidth().background(K.bg.copy(alpha = 0.97f)).navigationBarsPadding().height(BAR).drawBehind {
             val w = size.width / tabs.size
-            val pill = Size(minOf(56.dp.toPx(), w - 6.dp.toPx()), 32.dp.toPx())
-            drawRoundRect(K.fill2, Offset(w * (at.value + 0.5f) - pill.width / 2, 7.dp.toPx()), pill, CornerRadius(pill.height / 2))
+            val pill = Size(minOf(56.dp.toPx(), w - 6.dp.toPx()), 30.dp.toPx())
+            drawRoundRect(com.kolnoa.app.ui.screens.Accent.copy(alpha = 0.26f), Offset(w * (at.value + 0.5f) - pill.width / 2, 7.dp.toPx()), pill, CornerRadius(pill.height / 2))
         },
     ) {
         tabs.forEach { t ->
@@ -174,7 +170,7 @@ private fun BottomBar(current: String, hasUpdate: Boolean, onGo: (String) -> Uni
                 horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(6.dp),
             ) {
                 TabIcon(t, hasUpdate, tint, t.label)
-                Text(t.label, color = tint, fontSize = 10.sp, lineHeight = 12.sp, fontWeight = FontWeight.Medium, maxLines = 1)
+                Text(t.label, color = tint, fontSize = 11.sp, lineHeight = 13.sp, fontWeight = if (on) FontWeight.Bold else FontWeight.Medium, maxLines = 1)
             }
         }
     }
@@ -244,15 +240,15 @@ private var enterPage by mutableStateOf(true)
 
 /** One of the menu's pages: clear of the rail on a TV and of the bar on a phone. */
 @Composable
-private fun Page(content: @Composable () -> Unit) {
+private fun Page(tab: Boolean = true, content: @Composable () -> Unit) {
     val tv = LocalTv.current
     val f = remember { FocusRequester() }
     if (tv) LaunchedEffect(Unit) {
         repeat(150) { if (!enterPage || runCatching { f.requestFocus(FocusDirection.Down) }.getOrDefault(false)) { enterPage = false; return@LaunchedEffect }; delay(60) }
         enterPage = false
     }
-    val bar = if (tv) 0.dp else BAR + WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding()
-    Box(Modifier.fillMaxSize().padding(start = if (tv) RAIL else 0.dp, bottom = bar).focusRequester(f)
+    val bar = if (tv || !tab) 0.dp else BAR + WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding()
+    Box(Modifier.fillMaxSize().padding(start = if (tv && tab) RAIL else 0.dp, bottom = bar).focusRequester(f)
         .focusProperties { onEnter = { if (requestedFocusDirection == FocusDirection.Right) runCatching { lastOn?.requestFocus() } } }.focusGroup()) { content() }
 }
 
@@ -269,11 +265,13 @@ private fun Host(nav: NavHostController) {
         popExitTransition = { fadeOut(if (plays(initialState)) snap() else tween(80)) }, // a video goes dark at once: its last frame would stay over the page until the fade ends
     ) {
         composable("home") { Page { HomeScreen(nav) } }
-        composable("discover") { Page { DiscoverScreen(nav) } }
+        composable("browse") { Page { BrowseScreen(nav) } }
+        composable("discover") { Page(false) { DiscoverScreen(nav) } }
+        composable("service/{id}") { b -> Page(false) { ServiceScreen(nav, b.arguments!!.getString("id")!!) } }
         composable("search") { Page { SearchScreen(nav) } }
         composable("library") { Page { LibraryScreen(nav) } }
-        composable("live") { Page { CodexLiveScreen(nav) } }
-        composable("recordings") { Page { RecordingsScreen(nav) } }
+        composable("live") { Page(false) { CodexLiveScreen(nav) } }
+        composable("recordings") { Page(false) { RecordingsScreen(nav) } }
         composable("settings") { Page { SettingsScreen() } }
         composable("detail/{type}/{id}?video={video}") { b ->
             val a = b.arguments!!

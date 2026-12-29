@@ -132,7 +132,7 @@ export default function Player() {
     const seen = new Set(given.current ? [streamKey(given.current)] : []);
     const flush = () => {
       ready = true; clearTimeout(timer);
-      const add = rankStreams(got.splice(0).sort((a, b) => a._o - b._o || a._i - b._i), { bg })
+      const add = rankStreams(got.splice(0).sort((a, b) => a._o - b._o || a._i - b._i), { bg, maxRes: getState().settings?.maxQuality || 0 })
         .filter((x) => !seen.has(streamKey(x)) && seen.add(streamKey(x)));
       if (live) setList((prev) => [...(prev || []), ...add]);
     };

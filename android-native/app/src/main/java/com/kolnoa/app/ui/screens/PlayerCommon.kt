@@ -127,7 +127,7 @@ fun VideoSurface(player: ExoPlayer, modifier: Modifier = Modifier, subtitleScale
         // Subtitles sit above the seek bar and buttons while the controls are up.
         update = {
             it.player = player; it.resizeMode = resize
-            it.subtitleView?.setBottomPaddingFraction(if (raised) 0.24f else SubtitleView.DEFAULT_BOTTOM_PADDING_FRACTION)
+            it.subtitleView?.setBottomPaddingFraction(if (raised) 0.24f else subBottom())
             it.subtitleView?.visibility = if (ownSubs) android.view.View.VISIBLE else android.view.View.GONE // the track still decodes (sync reference)
             it.videoSurfaceView?.visibility = if (show) android.view.View.VISIBLE else android.view.View.INVISIBLE // (no surface: nothing can show)
         },
@@ -198,8 +198,16 @@ fun CarriedVideo(player: ExoPlayer, from: android.view.TextureView, onShown: () 
 }
 
 @OptIn(UnstableApi::class)
+fun subBottom() = SUB_POSITIONS[subPosIndex(com.kolnoa.app.data.Store.s.settings)].second
+
+/** Settings › Subtitles: style (Outline / Shadow / Box) and how high above the bottom. */
 private fun styleSubtitles(v: SubtitleView, scale: Float) {
-    v.setStyle(CaptionStyleCompat(AColor.WHITE, AColor.TRANSPARENT, AColor.TRANSPARENT, CaptionStyleCompat.EDGE_TYPE_OUTLINE, AColor.BLACK, Typeface.DEFAULT_BOLD))
+    val s = com.kolnoa.app.data.Store.s.settings
+    v.setStyle(when (subStyleIndex(s)) {
+        1 -> CaptionStyleCompat(AColor.WHITE, AColor.TRANSPARENT, AColor.TRANSPARENT, CaptionStyleCompat.EDGE_TYPE_DROP_SHADOW, AColor.BLACK, Typeface.DEFAULT_BOLD)
+        2 -> CaptionStyleCompat(AColor.WHITE, 0xB3000000.toInt(), AColor.TRANSPARENT, CaptionStyleCompat.EDGE_TYPE_NONE, AColor.BLACK, Typeface.DEFAULT_BOLD)
+        else -> CaptionStyleCompat(AColor.WHITE, AColor.TRANSPARENT, AColor.TRANSPARENT, CaptionStyleCompat.EDGE_TYPE_OUTLINE, AColor.BLACK, Typeface.DEFAULT_BOLD)
+    })
     v.setFractionalTextSize(0.0533f * scale)
 }
 
@@ -223,7 +231,7 @@ fun ExtSubtitles(player: ExoPlayer, cues: List<SubCue>, subtitleScale: Float, ra
     AndroidView(
         factory = { ctx -> SubtitleView(ctx).also { styleSubtitles(it, subtitleScale) } },
         update = { v ->
-            v.setBottomPaddingFraction(if (raised) 0.24f else SubtitleView.DEFAULT_BOTTOM_PADDING_FRACTION)
+            v.setBottomPaddingFraction(if (raised) 0.24f else subBottom())
             v.setCues(shown?.let { listOf(Cue.Builder().setText(it.text).build()) } ?: emptyList())
         },
         modifier = modifier,

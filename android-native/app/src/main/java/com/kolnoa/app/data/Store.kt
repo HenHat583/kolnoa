@@ -246,6 +246,7 @@ object Store {
     suspend fun rankStreams(streams: List<J>, bg: String?): List<J> = if (streams.size < 2) streams else runCatching {
         val body = mutableMapOf<String, kotlinx.serialization.json.JsonElement>("streams" to JsonArray(streams))
         if (bg != null) body["bg"] = kotlinx.serialization.json.JsonPrimitive(bg)
+        s.settings.int("maxQuality")?.let { body["maxRes"] = kotlinx.serialization.json.JsonPrimitive(it) }
         (Http.request("POST", "$E/api/streams/rank", JsonObject(body)) as JsonObject).objs("streams")
     }.getOrDefault(streams)
     /** Anime by its meta (genre Anime, Animation from Japan, kitsu/anilist/mal id): server/rank.js isAnime. */

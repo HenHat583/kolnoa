@@ -33,20 +33,18 @@ export default function Settings() {
   return (
     <div className="page settings">
       <h1 className="page-title">Settings</h1>
-      <section className="profile-section">
-        <Avatar p={profile} size={56} />
-        <div><h2>{profile.name}</h2><span className="muted small">Player, subtitle, library and channel settings below belong to this profile.</span></div>
-        <a className="btn" href="#/profiles">Switch / manage profiles</a>
-      </section>
-      <Account />
-      <IptvSources />
       <section>
-        <h2>Player</h2>
+        <h2>Playback</h2>
+        <Select label="Best quality mode" value={String(s.maxQuality || 0)} options={[{ value: '0', label: 'On (4K)' }, { value: '1080', label: 'Off (1080p)' }]} onChange={(v) => saveSettings({ maxQuality: +v })} />
         <Toggle label="Autoplay next episode" checked={s.autoplayNext} onChange={(v) => saveSettings({ autoplayNext: v })} />
         <Toggle label="Start on the last TV channel watched" checked={s.startOnLive} onChange={(v) => saveSettings({ startOnLive: v })} />
         <Select label="Seek step" value={String(s.seekStep)} options={['5', '10', '15', '30'].map((v) => ({ value: v, label: `${v} seconds` }))} onChange={(v) => saveSettings({ seekStep: +v })} />
         <Select label="Upscale low-resolution video" value={s.upscale || '1080'} options={[{ value: 'off', label: 'Off' }, { value: '1080', label: 'To 1080p (sharpen 720p and below)' }, { value: '4k', label: 'To 4K (sharpen up to 1080p, needs a strong GPU)' }]} onChange={(v) => saveSettings({ upscale: v })} />
         <Select label="Preferred audio language" value={s.audioLanguage} options={[{ value: '', label: 'File default' }, ...langOptions.slice(1)]} onChange={(v) => saveSettings({ audioLanguage: v })} />
+      </section>
+      <section>
+        <h2>Home</h2>
+        <Select label="Fourth tab" value={s.tab4 === 'family' ? 'family' : 'anime'} options={[{ value: 'anime', label: 'Anime' }, { value: 'family', label: 'Family' }]} onChange={(v) => saveSettings({ tab4: v })} />
       </section>
       <section>
         <h2>Subtitles</h2>
@@ -59,6 +57,18 @@ export default function Settings() {
         <div className="sub-preview" style={{ fontSize: `calc(${s.subtitlesSize / 100} * 26px)`, color: s.subtitlesColor, background: s.subtitlesBackground ? `rgba(0,0,0,${s.subtitlesBackground / 100})` : 'transparent', textShadow: s.subtitlesOutline ? '0 0 3px #000, 1px 1px 2px #000' : 'none' }}>
           <div dir="auto">שלום, זו דוגמה לכתובית.</div><div>This is a subtitle preview.</div>
         </div>
+      </section>
+      <h2 className="group-title">Account and sources</h2>
+      <section className="profile-section">
+        <Avatar p={profile} size={56} />
+        <div><h2>{profile.name}</h2><span className="muted small">Player, subtitle, library and channel settings below belong to this profile.</span></div>
+        <a className="btn" href="#/profiles">Switch / manage profiles</a>
+      </section>
+      <Account />
+      <IptvSources />
+      <section>
+        <h2>Addons</h2>
+        <a className="btn" href="#/addons"><Icon name="addons" size={18} />Manage addons</a>
       </section>
       <Updates />
       <section>

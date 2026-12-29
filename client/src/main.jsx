@@ -12,6 +12,7 @@ import { load, useStore, getState } from './lib/store.js';
 import { initPlatform, waitForEngine } from './lib/platform.js';
 import Board from './pages/Board.jsx';
 import Discover from './pages/Discover.jsx';
+import Browse from './pages/Browse.jsx';
 import Library from './pages/Library.jsx';
 import Search from './pages/Search.jsx';
 import Detail from './pages/Detail.jsx';
@@ -25,7 +26,7 @@ import Recordings from './pages/Recordings.jsx';
 import UpdatePopup from './UpdatePopup.jsx';
 import { PreviewHost, usePreview, previewOwns } from './Preview.jsx';
 
-const PAGES = { '': Board, discover: Discover, library: Library, search: Search, detail: Detail, addons: Addons, calendar: Calendar, settings: Settings, tv: LiveTV, recordings: Recordings };
+const PAGES = { '': Board, browse: Browse, discover: Discover, library: Library, search: Search, detail: Detail, addons: Addons, calendar: Calendar, settings: Settings, tv: LiveTV, recordings: Recordings };
 const QUIET = new Set(['settings', 'addons', 'calendar', 'recordings']);
 
 let resumed = false;

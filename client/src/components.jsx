@@ -14,6 +14,8 @@ const P = {
   addons: <><rect x="4" y="4" width="7" height="7" rx="1.5" /><rect x="13" y="4" width="7" height="7" rx="1.5" /><rect x="4" y="13" width="7" height="7" rx="1.5" /><path d="M16.5 13v7M13 16.5h7" /></>,
   settings: <><path d="M4 6h10M18 6h2M4 12h4M12 12h8M4 18h12M20 18h0" /><circle cx="16" cy="6" r="2" /><circle cx="10" cy="12" r="2" /><circle cx="18" cy="18" r="2" /></>,
   search: <><circle cx="11" cy="11" r="7" /><path d="M16.5 16.5L21 21" /></>,
+  grid: <><rect x="4" y="4" width="7" height="7" rx="2" /><rect x="13" y="4" width="7" height="7" rx="2" /><rect x="4" y="13" width="7" height="7" rx="2" /><rect x="13" y="13" width="7" height="7" rx="2" /></>,
+  heart: <path d="M12 20s-7.5-4.6-7.5-10A4.3 4.3 0 0 1 12 7.4 4.3 4.3 0 0 1 19.5 10c0 5.4-7.5 10-7.5 10z" />,
   bell: <><path d="M6 9a6 6 0 1 1 12 0c0 6 2.5 8 2.5 8h-17S6 15 6 9z" /><path d="M10 20.5a2 2 0 0 0 4 0" /></>,
   play: <path d="M7 4.5v15l13-7.5z" fill="currentColor" />,
   pause: <><rect x="6" y="4.5" width="4" height="15" rx="1" fill="currentColor" /><rect x="14" y="4.5" width="4" height="15" rx="1" fill="currentColor" /></>,
@@ -73,9 +75,9 @@ export const Empty = ({ icon = 'film', title, children }) => (
   <div className="empty"><Icon name={icon} size={40} /><h3>{title}</h3>{children && <p>{children}</p>}</div>
 );
 
+// BobTV's five. Live TV, Recordings, Discover and Calendar open from Browse; Addons from Settings.
 const NAV = [
-  ['', 'home', 'Home'], ['tv', 'tv', 'Live TV'], ['recordings', 'rec', 'Recordings'], ['discover', 'discover', 'Discover'], ['library', 'library', 'Library'],
-  ['calendar', 'calendar', 'Calendar'], ['addons', 'addons', 'Addons'], ['settings', 'settings', 'Settings'],
+  ['', 'home', 'Home'], ['search', 'search', 'Search'], ['browse', 'grid', 'Browse'], ['library', 'heart', 'My List'], ['settings', 'settings', 'Settings'],
 ];
 
 /**
