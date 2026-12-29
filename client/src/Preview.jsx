@@ -4,7 +4,8 @@ import { getMeta, fetchAll } from './lib/addons.js';
 import { getState } from './lib/store.js';
 import { href, useRoute, morphFrom, PlayerRoute } from './lib/router.js';
 import { fmtTime, episodeLabel, sortVideos, large } from './lib/util.js';
-import Player, { isDebrid, sourceOf } from './pages/Player.jsx';
+import Player, { isDebrid, sourceOf, playable, warmCheck } from './pages/Player.jsx';
+import { rankStreams } from '../../server/rank.js';
 import { nextEpisode, listOf } from './pages/Detail.jsx';
 
 // ---- which card is open (one at a time). full: grown into the full-screen player, which owns `hash` then.
@@ -43,6 +44,42 @@ export function prefetch(addons, item) {
       if (src.url) fetch('/api/alive?' + new URLSearchParams({ url: src.url, ...(src.headers ? { h: JSON.stringify(src.headers) } : {}) })).catch(() => {});
     });
   }).catch(() => warmed.delete(id));
+}
+
+// ---- Home: the titles on screen get their sources ready in the background — addon streams (cached by lib/addons.js), the
+// automatic pick (server/rank.js, RD scoring) and the engine's check of it (debrid link resolved, error clip caught, first
+// bytes in), held for the player — so the card and Watch start at once. Bounded: only tiles in view (after 0.7 s), two at
+// a time, a tile scrolled away leaves the queue, each title once per 10 minutes. Streams only: no subtitle addon is asked.
+const homeQueue = new Map(), homeDone = new Map();
+let homeRunning = 0;
+export function homeSee(addons, item, video) {
+  const type = item.type, id = item.id || item._id;
+  if (!type || !id || id.startsWith('iptv:') || type === 'tv' || type === 'channel') return;
+  if (Date.now() - (homeDone.get(id) || 0) < 600000 || homeQueue.has(id)) return;
+  homeQueue.set(id, { addons, type, id, video });
+  homePump();
+}
+export const homeGone = (item) => homeQueue.delete(item.id || item._id);
+function homePump() {
+  while (homeRunning < 2 && homeQueue.size) {
+    const [id, job] = homeQueue.entries().next().value;
+    homeQueue.delete(id);
+    homeDone.set(id, Date.now());
+    homeRunning++;
+    warmTitle(job).catch(() => homeDone.delete(id)).finally(() => { homeRunning--; homePump(); });
+  }
+}
+async function warmTitle({ addons, type, id, video }) {
+  const videoId = video || videoOf(await getMeta(addons, type, id), getState().library[id]);
+  if (!videoId) return;
+  const got = [];
+  await fetchAll(addons, 'stream', type, videoId, null, ({ addon, res }) => {
+    if (!res?.streams) return;
+    const o = addons.indexOf(addon);
+    got.push(...res.streams.filter(playable).map((x, i) => ({ ...x, _addon: addon.transportUrl, _addonName: addon.manifest.name, _o: o, _i: i })));
+  });
+  const pick = rankStreams(got.sort((a, b) => a._o - b._o || a._i - b._i), {})[0];
+  if (pick?.url) await warmCheck(pick); // (a torrent pick is not started for a tile that may never be opened)
 }
 
 /** Mounted once by the app shell, so the player inside a card survives the card growing into the full-screen player. */
@@ -84,7 +121,7 @@ function PreviewCard({ p }) {
   const [meta, setMeta] = useState(null);
   const [err, setErr] = useState(null);
   const [panel, setPanel] = useState(null);
-  const card = useRef(), watchBtn = useRef(), cover = useRef(), before = useRef(null), closing = useRef(false);
+  const card = useRef(), watchBtn = useRef(), before = useRef(null), closing = useRef(false);
   useEffect(() => { getMeta(addons, p.type, p.id).then(setMeta, setErr); }, []);
 
   // Open: the poster itself lifts off its row and unfolds into the card; close folds it back into its place.
@@ -93,26 +130,21 @@ function PreviewCard({ p }) {
     const el = card.current;
     if (!el) return;
     if (p.full) return portal(el, before.current);
+    // Straight into its final shape: a fade and a small scale, never the poster's tall shape morphing into the wide card.
+    if (still()) return;
+    el.animate([{ opacity: 0, transform: 'scale(.94)' }, { opacity: 1, transform: 'none' }], { duration: 300, easing: token('--spring-slow') });
     const r = tile();
-    if (!r || still()) return;
-    const { frame, seen } = over(r, el.getBoundingClientRect(), 12);
-    Object.assign(cover.current.style, seen);
-    el.animate([frame, { transform: 'none', clipPath: 'inset(-160px -160px round 20px)' }], { duration: 460, easing: token('--spring-slow') });
-    cover.current.animate([{ opacity: 1 }, { opacity: 0 }], { duration: 180, fill: 'both', easing: 'ease-out' });
-    p.el.dataset.away = '';
-    return () => { delete p.el.dataset.away; };
+    if (r) p.el.dataset.away = '';
+    return () => { delete p.el?.dataset.away; };
   }, [p.full]);
   useEffect(() => { if (!p.full) setTimeout(() => watchBtn.current?.focus({ preventScroll: true }), 60); }, [!!meta, p.full]);
 
   const close = () => {
     if (closing.current || p.full) return;
     closing.current = true;
-    const el = card.current, r = !still() && tile();
-    const o = r && over(r, el.getBoundingClientRect(), 12), t = { duration: 300, easing: token('--ease-move'), fill: 'forwards' };
-    const a = r ? el.animate([{ transform: 'none', clipPath: 'inset(-160px -160px round 20px)' }, o.frame], t)
-      : el.animate([{ opacity: 1 }, { opacity: 0, transform: 'scale(.97)' }], { duration: 180, fill: 'forwards' });
-    if (r) { Object.assign(cover.current.style, o.seen); cover.current.animate([{ transform: `scale(${o.fill})` }, { transform: `scale(${1 + (o.fill - 1) * .6})`, offset: .5 }, { transform: 'none' }], t); cover.current.animate([{ opacity: 0 }, { opacity: 1 }], { ...t, duration: 160 }); } // over the whole card, shrinking a little behind it
-    el.parentElement.animate([{ backgroundColor: 'transparent' }], { ...t, duration: 260 });
+    const el = card.current;
+    const a = el.animate([{ opacity: 1 }, { opacity: 0, transform: 'scale(.96)' }], { duration: 180, easing: token('--ease-move'), fill: 'forwards' });
+    el.parentElement.animate([{ backgroundColor: 'transparent' }], { duration: 200, fill: 'forwards' });
     a.finished.then(() => emit(null));
     p.el?.focus?.({ preventScroll: true }); // the remote comes back to the poster
   };
@@ -186,7 +218,6 @@ function PreviewCard({ p }) {
             </div>
           </div>
         )}
-        {!p.full && <img ref={cover} className="pv-cover" src={p.item.poster || bg} alt="" />}
       </div>
     </div>
   );

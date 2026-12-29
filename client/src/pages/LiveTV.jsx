@@ -1,13 +1,13 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { Icon, Spinner, Empty, LogoImg } from '../components.jsx';
-import LivePlayer from './LivePlayer.jsx';
+import LivePlayer, { VIEWER } from './LivePlayer.jsx';
 import { useStore, saveTv, req, currentProfile } from '../lib/store.js';
 import { useRoute, go, href } from '../lib/router.js';
 import { organize, move, withNumber, ALL, FAV, RECENT } from '../lib/tv.js';
 import { playStream } from './Detail.jsx';
 import { AddSourceForm } from './Settings.jsx';
 import { useRecordings, record, stopRecording, recFor } from '../lib/recordings.js';
-import { part, span as bobSpan, clock as bobClock, guideTimes } from '../lib/bob.js';
+import { part, span as bobSpan, clock as bobClock, guideTimes, logoOf } from '../lib/bob.js';
 import { GuideGrid, GuideArt, GuideWay, BobLogo } from './BobGuide.jsx';
 
 // ---------- data hooks
@@ -25,8 +25,41 @@ function useChannels() {
   return list;
 }
 
-function useEpg(ids, from, to, refreshMs = 60000) {
-  const [result, setResult] = useState({ guide: {}, loading: true });
+// What any page loaded of the guide (and launch's preload): a page opens on it at once, then asks again.
+const epgHeld = {};
+const heldFor = (ids) => { const g = {}; for (const id of ids) if (epgHeld[id]) g[id] = epgHeld[id]; if (epgHeld._lines) g._lines = epgHeld._lines; return g; };
+const hold = (r) => { if (!r?.guide) return; const { _lines, ...g } = r.guide; Object.assign(epgHeld, g); if (_lines) epgHeld._lines = { ...epgHeld._lines, ..._lines }; };
+
+/** Launch: channels, logos and the guide come in the background, and the channel watched last is opened in the engine
+ *  (connected, buffering), so Live TV, the guide and that channel open at once. One warm connection at most — the player's
+ *  own viewer id, so the engine closes it as soon as anything else is tuned; given back when a film starts. */
+let warm = null;
+export function preloadLive(state) {
+  if (!state.iptvSources?.length) return;
+  const key = state.iptvSources.map((s) => `${s.id}:${s.updatedAt}:${s.enabled}`).join(',');
+  if (channelCache.key !== key) channelCache = { key, p: req('GET', '/api/iptv/channels') };
+  channelCache.p.then((all) => {
+    const org = organize(all, state.tv, {});
+    const list = org.lists[ALL].slice(0, 400);
+    list.slice(0, 120).forEach((c) => c.logo && logoOf(c.logo));
+    const load = () => req('POST', '/api/iptv/epg', { ids: list.map((c) => c.id), from: Date.now() - 6 * 3600e3, to: Date.now() + 30 * 3600e3, withStatus: true })
+      .then((r) => { hold(r); if (r.loading) setTimeout(load, 3000); }, () => {});
+    load();
+  }, () => {});
+  const last = state.tv?.recent?.[0];
+  if (last) req('POST', '/api/dvr', { ch: last, viewer: VIEWER }).then((r) => {
+    if (!r.id) return;
+    warm = { id: r.id, n: 0 };
+    warm.t = setInterval(() => { if (++warm.n > 30) return releaseWarm(); req('POST', `/api/live/${r.id}/keepalive`).catch(() => {}); }, 20000);
+  }, () => {});
+}
+/** The live player took the warm session over (same viewer): it pings and releases it from now on. */
+export const warmUsed = () => { if (warm) clearInterval(warm.t); warm = null; };
+/** Something else starts: the warm connection goes back to the provider. */
+export const releaseWarm = () => { if (!warm) return; clearInterval(warm.t); navigator.sendBeacon(`/api/live/${warm.id}/release`); warm = null; };
+
+function useEpg(ids, from, to, refreshMs = 60000, again = 0) {
+  const [result, setResult] = useState(() => ({ guide: heldFor(ids), loading: true }));
   const k = ids.join(',');
   useEffect(() => {
     if (!ids.length) return setResult({ guide: {}, loading: false });
@@ -36,6 +69,7 @@ function useEpg(ids, from, to, refreshMs = 60000) {
       try {
         const r = await req('POST', '/api/iptv/epg', { ids, from: from(), to: to(), withStatus: true });
         if (!live) return;
+        hold(r);
         setResult(r);
         if (r.loading) next = 1500;
       } catch {
@@ -45,7 +79,7 @@ function useEpg(ids, from, to, refreshMs = 60000) {
     };
     load();
     return () => { live = false; clearTimeout(timer); };
-  }, [k]);
+  }, [k, again]);
   return result;
 }
 
@@ -90,7 +124,7 @@ export default function LiveTV() {
   }
   if (!channels) return <div className="page"><Spinner label="Loading channels…" /></div>;
   if (parts[1] === 'watch') return <Watch org={org} list={list.length ? list : org.lists[ALL]} chId={query.get('ch')} g={g} tv={tv} />;
-  if (parts[1] === 'guide') return <Guide key={g} org={org} g={g} />;
+  if (parts[1] === 'guide') return <CxGuide key={g + (query.get('ch') || '')} org={org} g={g} startCh={query.get('ch')} />;
   return <Browse org={org} list={list} g={g} tv={tv} edit={edit} setEdit={setEdit} selId={query.get('ch')} />;
 }
 
@@ -126,7 +160,7 @@ function Browse({ org, list, g, tv, edit, setEdit, selId }) {
     onDrop: (e) => { e.preventDefault(); if (drag.current?.kind === kind) onMove(drag.current.i, i); drag.current = null; },
   };
 
-  if (!edit) return <Lineup {...{ org, list, shown, g, tv, q, setQ, sel, epg, favs, select, watch, toggleFav, setEdit, setNumber }} />;
+  if (!edit) return <CxLineup {...{ org, shown, g, tv, q, setQ, epg, favs, watch, toggleFav, setEdit, setNumber }} />;
   return (
     <div className={'tv' + (edit ? ' editing' : '')}>
       <div className="tv-toolbar">
@@ -445,7 +479,7 @@ function Watch({ org, list, chId, g, tv }) {
         epg={epg[ch.id]} archive={ch.archive > 0}
         bob={{ name: ch.name, logo: ch.logo, number: org.numberOf(ch.id), now: now && [bobSpan(now), now.t], next: next && [`Next  ${bobClock(next.s)}`, next.t], part: now ? part(now) : -1 }} />
       {digits && <div className="digits"><small>Channel</small>{digits}</div>}
-      {picker && <ChannelPicker org={org} g={list.includes(ch) ? g : ALL} chId={ch.id} keyRef={pickerKey} onClose={() => setPicker(false)} onPick={(c, grp) => { setPicker(false); zapTo(c, grp); }} />}
+      {picker && <CxSwitcher org={org} g={list.includes(ch) ? g : ALL} chId={ch.id} keyRef={pickerKey} onClose={() => setPicker(false)} onPick={(c, grp) => { setPicker(false); zapTo(c, grp); }} />}
     </div>
   );
 }
@@ -544,6 +578,250 @@ function Guide({ org, g }) {
       {rows.length ? <GuideGrid key={columns + g} channels={rows} columns={columns} epg={epg} lines={guide._lines} back={back} lastId={lastId} jump={jump} onStands={standsAt}
         look={(c, p) => setLook((o) => (o?.pinned || (o?.c === c && o?.p === p) ? o : { c, p }))} open={open} onEnter={() => setLook((o) => (o?.pinned ? { ...o, pinned: false } : o))} />
         : <Empty title="No channels" />}
+    </div>
+  );
+}
+
+// ==================================================================================================================
+// Live TV as ha2k (Codex) draws it — Hen's D:\ha2k-codex Broadcast.kt / Guide.kt / Cinema.kt ChannelSwitcher, in React on
+// Kolnoa's own engine: the channel wall, the time-window guide and the switcher over the player. Kolnoa's own stay: catch-up,
+// recording, numbers, favourites, Customize.
+const cxLabel = (g) => (g === ALL ? 'All' : g === FAV ? 'Favorites' : g === RECENT ? 'Recent' : g);
+const HALF = 1800e3, DAY = 864e5;
+const cxDay = (t) => new Date(t).toLocaleDateString('en-GB', { weekday: 'short', day: 'numeric', month: 'short' });
+
+function CxGuideButton({ channels, g }) {
+  return (
+    <a className="cx-guide-btn" href={href(['tv', 'guide'], { g })}>
+      <span className="cx-guide-logos">{channels.slice(0, 5).map((c) => <BobLogo key={c.id} src={c.logo} name={c.name} className="cx-logo" />)}</span>
+      <span className="cx-guide-fade" />
+      <span className="cx-guide-text"><Icon name="calendar" size={20} /><b>TV guide</b><Icon name="forward" size={14} /></span>
+    </a>
+  );
+}
+
+function CxLineup({ org, shown, g, tv, q, setQ, epg, favs, watch, toggleFav, setEdit, setNumber }) {
+  const groups = [ALL, FAV, RECENT, ...org.groups].filter((x) => x === ALL || x === g || org.lists[x]?.length);
+  const [menu, setMenu] = useState(null);
+  const [info, setInfo] = useState(null);
+  useMinute();
+  return (
+    <div className="cx-live">
+      <div className="cx-head">
+        <h1>Live TV</h1>
+        <CxGuideButton channels={org.lists[ALL]} g={g} />
+        <a className="cx-act" href="#/recordings"><span className="rec-ico"><Icon name="dot" size={14} /></span>Recordings</a>
+        <a className="cx-act" href="#/settings" aria-label="Playlists" title="Playlists"><Icon name="gear" size={17} /></a>
+        <button className="cx-act" onClick={() => setEdit(true)}>Customize</button>
+        <label className="cx-search"><Icon name="search" size={15} /><input value={q} onChange={(e) => setQ(e.target.value)} placeholder="Search" aria-label="Search channels" /></label>
+      </div>
+      <div className="cx-filters">
+        {groups.map((x) => <a key={x} href={href(['tv'], { g: x })} className={'cx-act small' + (g === x ? ' on' : '')} aria-current={g === x ? 'page' : undefined}>{cxLabel(x)}</a>)}
+      </div>
+      <ul className="cx-grid">
+        {shown.map((c) => {
+          const now = nowOf(epg[c.id]), n = org.numberOf(c.id);
+          return (
+            <li key={c.id} className="cx-tile">
+              <button className="cx-field" onClick={() => watch(c)} onContextMenu={(e) => { e.preventDefault(); setMenu(c); }} aria-label={`${c.name}${n ? ', ' + n : ''}${now ? ', now: ' + now.t : ''}`}>
+                <BobLogo src={c.logo} name={c.name} />
+                {n != null && <span className="cx-num">{n}</span>}
+                {favs.has(c.id) && <span className="cx-heart"><Icon name="star" size={14} /></span>}
+                {now && <span className="cx-meter"><i style={{ width: `${part(now) * 100}%` }} /></span>}
+              </button>
+              <div className="cx-under">
+                <span className={now ? '' : 'muted'} dir="auto">{now?.t || c.name.replace(/ \(.*$/, '')}</span>
+                <button className="cx-dots" onClick={() => setMenu(c)} aria-label="Channel options"><Icon name="more" size={18} /></button>
+              </div>
+            </li>
+          );
+        })}
+      </ul>
+      {!shown.length && <Empty title="No channels here">Right-click a channel to change its favorites or visibility.</Empty>}
+      {menu && <CxMenu ch={menu} org={org} tv={tv} g={g} onClose={() => setMenu(null)} onWatch={() => watch(menu)} onInfo={() => setInfo(menu)} toggleFav={toggleFav} setNumber={setNumber} />}
+      {info && (
+        <div className="modal" onClick={() => setInfo(null)}>
+          <div className="dialog bob-chinfo" onClick={(e) => e.stopPropagation()}>
+            <Preview ch={info} number={org.numberOf(info.id)} custom={tv.numbers?.[info.id]} onNumber={(n) => setNumber(info, n)} onWatch={() => watch(info)} />
+            <div className="actions"><button className="btn" onClick={() => setInfo(null)}>Close</button></div>
+          </div>
+        </div>
+      )}
+    </div>
+  );
+}
+
+/** Codex's ChannelMenu: watch, from the start, record, favourite, guide, number, guide match, order and visibility. */
+function CxMenu({ ch, p, org, tv, g, onClose, onWatch, onInfo, toggleFav, setNumber }) {
+  const [mode, setMode] = useState('');
+  const [num, setNum] = useState(tv.numbers?.[ch.id] || '');
+  const recs = useRecordings();
+  const now = Date.now();
+  const fav = (tv.favorites || []).includes(ch.id);
+  const hidden = tv.hidden || [], hg = tv.hiddenGroups || [];
+  const rec = (!p || p.e > now) && recFor(recs, ch.id, p || undefined);
+  const close = (f) => () => { onClose(); f?.(); };
+  if (mode === 'match') return <EpgMatcher ch={ch} onClose={onClose} />;
+  return (
+    <div className="modal cx-sheet-back" onClick={onClose}>
+      <div className="cx-sheet" onClick={(e) => e.stopPropagation()} role="dialog" aria-label={ch.name}>
+        <div className="cx-sheet-head"><b dir="auto">{ch.name}</b><button className="cx-act small round" onClick={onClose} aria-label="Close"><Icon name="x" size={16} /></button></div>
+        {mode === 'number' ? <>
+          <input autoFocus className="cx-input" type="number" min="1" value={num} onChange={(e) => setNum(e.target.value.slice(0, 5))} placeholder="Channel number" onKeyDown={(e) => e.key === 'Enter' && (setNumber(ch, num), onClose())} />
+          <button className="cx-line" onClick={close(() => setNumber(ch, num))}>Save</button>
+        </> : <>
+          {p && <><div className="cx-mint">{hm(p.s)} – {hm(p.e)}   {p.t}</div>{p.d && <p className="cx-mist" dir="auto">{p.d}</p>}</>}
+          <button autoFocus className="cx-line" onClick={close(onWatch)}><Icon name="play" size={18} />Watch live</button>
+          {p && p.s < now && ch.archive > 0 && now - p.s < ch.archive * DAY && <button className="cx-line" onClick={close(() => playCatchup(ch, p))}><Icon name="restart" size={18} />Watch from start</button>}
+          {(!p || p.e > now) && <button className="cx-line" onClick={close(() => (rec ? stopRecording(rec.id) : record(ch, p || undefined)))}><span className="rec-ico"><Icon name="dot" size={14} /></span>{rec ? 'Cancel recording' : p ? 'Record programme' : 'Record one hour'}</button>}
+          <button className="cx-line" onClick={close(() => toggleFav(ch))}><Icon name="star" size={18} />{fav ? 'Remove from favorites' : 'Add to favorites'}</button>
+          {!p && <button className="cx-line" onClick={close(() => go(['tv', 'guide'], { g, ch: ch.id }))}><Icon name="calendar" size={18} />Programme guide</button>}
+          {!p && onInfo && <button className="cx-line" onClick={close(onInfo)}><Icon name="list" size={18} />Programmes, catch-up and recording</button>}
+          <button className="cx-line" onClick={() => setMode('number')}>Channel number<small>{org.numberOf(ch.id) ?? ''}</small></button>
+          <button className="cx-line" onClick={() => setMode('match')}>Match TV guide</button>
+          {g !== ALL && g !== RECENT && g !== FAV && <button className="cx-line" onClick={close(() => saveTv({ channelOrder: { ...tv.channelOrder, [g]: [ch.id, ...(org.lists[g] || []).map((c) => c.id).filter((x) => x !== ch.id)] } }))}>Move to front</button>}
+          {ch.group && <button className="cx-line" onClick={close(() => saveTv({ hiddenGroups: hg.includes(ch.group) ? hg.filter((x) => x !== ch.group) : [...hg, ch.group] }))}>{hg.includes(ch.group) ? 'Show group' : 'Hide group'}<small>{ch.group}</small></button>}
+          <button className="cx-line" onClick={close(() => saveTv({ hidden: hidden.includes(ch.id) ? hidden.filter((x) => x !== ch.id) : [...hidden, ch.id] }))}>{hidden.includes(ch.id) ? 'Unhide' : 'Hide channel'}</button>
+        </>}
+      </div>
+    </div>
+  );
+}
+
+/** Codex's Guide.kt: the programme looked at on top, a window of 2 hours on one clock for every channel, ◀ ▶ step through it. */
+function CxGuide({ org, g, startCh }) {
+  const rows = useMemo(() => { const l = org.lists[g] || []; return (l.length && (!startCh || l.some((c) => c.id === startCh)) ? l : org.lists[ALL]).slice(0, 400); }, [org, g]);
+  const tv = useStore((s) => s.tv);
+  const [time, setTime] = useState(Date.now());
+  useEffect(() => { const t = setInterval(() => setTime(Date.now()), 30000); return () => clearInterval(t); }, []);
+  const [cursor, setCursor] = useState(null);
+  const at = cursor ?? time;
+  const divisions = 4, span = divisions * HALF;
+  const from = Math.floor(at / (HALF / 2)) * (HALF / 2) - HALF / 2;
+  const maxBack = Math.min(7, Math.max(0, ...rows.map((c) => c.archive || 0))) * DAY;
+  const ids = useMemo(() => rows.map((c) => c.id), [rows]);
+  const day = Math.floor(at / DAY);
+  const { guide: epg, loading } = useEpg(ids, () => Math.min(at, Date.now()) - 6 * 3600e3, () => Math.max(at, Date.now()) + 30 * 3600e3, 5 * 60000, day);
+  const first = rows.find((c) => c.id === (startCh || tv.recent?.[0])) || rows[0];
+  const [sel, setSel] = useState(first?.id);
+  const [option, setOption] = useState(null);
+  const [dates, setDates] = useState(false);
+  const selected = rows.find((c) => c.id === sel) || first;
+  const prog = selected && (epg[selected.id] || []).find((p) => p.s <= at && at < p.e);
+  const shift = (t) => setCursor(Math.max(time - Math.max(maxBack, 6 * 3600e3), Math.min(time + 2 * DAY - 1, t)));
+  const x = (t) => Math.max(0, Math.min(1, (t - from) / span)) * 100;
+  const listRef = useRef();
+  useEffect(() => { const b = listRef.current?.querySelector(`[data-ch="${CSS.escape(first?.id || '')}"]`); b?.scrollIntoView({ block: 'center' }); b?.focus({ preventScroll: true }); }, []);
+  const key = (e, c, all, slot) => {
+    if (e.key === 'ArrowRight' || e.key === 'ArrowLeft') {
+      e.preventDefault();
+      const next = e.key === 'ArrowRight' ? all.find((p) => p.s > at) : [...all].reverse().find((p) => p.s < (slot?.s ?? at));
+      shift(next ? next.s + 1 : at + (e.key === 'ArrowRight' ? HALF : -HALF));
+    } else if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
+      e.preventDefault();
+      const b = e.currentTarget.closest('li')?.[e.key === 'ArrowDown' ? 'nextElementSibling' : 'previousElementSibling']?.querySelector('.cx-grow');
+      b?.focus();
+    }
+  };
+  return (
+    <div className="cx-gpage">
+      <div className="cx-head">
+        <a className="cx-act round" href={href(['tv'], { g })} aria-label="Back"><Icon name="back" size={18} /></a>
+        <h1>TV guide</h1>
+        <button className="cx-act small" onClick={() => setDates(true)}><Icon name="calendar" size={15} />{cxDay(at)}</button>
+        <button className="cx-act small round" onClick={() => shift(at - 3600e3)} aria-label="Earlier"><Icon name="back" size={15} /></button>
+        <button className={'cx-act small' + (cursor == null ? ' on' : '')} onClick={() => setCursor(null)}>Now</button>
+        <button className="cx-act small round" onClick={() => shift(at + 3600e3)} aria-label="Later"><Icon name="forward" size={15} /></button>
+      </div>
+      <div className="cx-band">
+        {selected && <div className="cx-band-logo"><BobLogo src={selected.logo} name={selected.name} />{prog && prog.s <= time && time < prog.e && <span className="cx-meter"><i style={{ width: `${part(prog, time) * 100}%` }} /></span>}</div>}
+        <div className="cx-band-text">
+          <div className="cx-mint">{prog ? `${hm(prog.s)} – ${hm(prog.e)}    ` : ''}{selected?.name}</div>
+          <b dir="auto">{prog?.t || (loading ? 'Loading guide…' : 'No schedule available')}</b>
+          <p dir="auto">{prog?.d || ''}</p>
+        </div>
+      </div>
+      <div className="cx-times"><b>{hm(at)}</b>{Array.from({ length: divisions }, (_, i) => <span key={i}>{hm(from + HALF * i)}</span>)}</div>
+      <div className="cx-rows">
+        {time >= from && time < from + span && <i className="cx-nowline" style={{ left: `calc(144px + (100% - 144px) * ${x(time) / 100})` }} />}
+        <ul ref={listRef}>
+          {rows.map((c) => {
+            const all = epg[c.id] || [], slot = all.find((p) => p.s <= at && at < p.e);
+            const data = all.filter((p) => p.e > from && p.s < from + span);
+            const active = c.id === selected?.id;
+            return (
+              <li key={c.id} className={active ? 'on' : ''}>
+                <button className="cx-grow" data-ch={c.id} onFocus={() => setSel(c.id)} onMouseEnter={() => setSel(c.id)} onClick={() => setOption({ c, p: slot })} onKeyDown={(e) => key(e, c, all, slot)} aria-label={`${c.name}  ${slot?.t || ''}`}>
+                  <span className="cx-rlogo"><BobLogo src={c.logo} name={c.name} /><small>{c.name.replace(/ \(.*$/, '')}</small></span>
+                </button>
+                <div className="cx-blocks">
+                  {!data.length && <span className="cx-none">No schedule</span>}
+                  {data.map((p) => (
+                    <button key={p.s} tabIndex={-1} className={'cx-block' + (p === slot ? (active ? ' here on' : ' here') : '')} style={{ left: `${x(p.s)}%`, width: `calc(${x(p.e) - x(p.s)}% - 3px)` }}
+                      onClick={() => { setSel(c.id); if (p !== slot) setCursor(p.s + 1); setOption({ c, p }); }} dir="auto">{p.t}</button>
+                  ))}
+                </div>
+              </li>
+            );
+          })}
+        </ul>
+        {!rows.length && <Empty title="Your TV guide">Add a playlist to see programme times.</Empty>}
+      </div>
+      {dates && (
+        <div className="modal cx-sheet-back" onClick={() => setDates(false)}>
+          <div className="cx-sheet" onClick={(e) => e.stopPropagation()}>
+            <div className="cx-sheet-head"><b>Jump to day</b><button className="cx-act small round" onClick={() => setDates(false)} aria-label="Close"><Icon name="x" size={16} /></button></div>
+            {Array.from({ length: Math.round(maxBack / DAY) + 3 }, (_, k) => k - Math.round(maxBack / DAY)).map((i) => {
+              const t = time + i * DAY;
+              return <button key={i} autoFocus={i === 0} className={'cx-line' + (cxDay(t) === cxDay(at) ? ' chosen' : '')} onClick={() => { i === 0 ? setCursor(null) : shift(t); setDates(false); }}>
+                {i === 0 ? 'Today' : i === 1 ? 'Tomorrow' : i === -1 ? 'Yesterday' : new Date(t).toLocaleDateString('en-GB', { weekday: 'long' })}<small>{new Date(t).toLocaleDateString('en-GB', { day: 'numeric', month: 'long' })}</small></button>;
+            })}
+          </div>
+        </div>
+      )}
+      {option && <CxMenu ch={option.c} p={option.p} org={org} tv={tv} g={g} onClose={() => setOption(null)} onWatch={() => go(['tv', 'watch'], { g, ch: option.c.id })}
+        toggleFav={(c) => saveTv({ favorites: (tv.favorites || []).includes(c.id) ? tv.favorites.filter((x) => x !== c.id) : [...(tv.favorites || []), c.id] })}
+        setNumber={(c, n) => saveTv({ numbers: withNumber(tv.numbers, c.id, n) })} />}
+    </div>
+  );
+}
+
+/** Codex's ChannelSwitcher over the playing channel: "On now", a strip of channels with what is on and next. ◀ ▶ move, Enter tunes. */
+function CxSwitcher({ org, g, chId, keyRef, onPick, onClose }) {
+  const list = org.lists[g] || [];
+  const [sel, setSel] = useState(() => Math.max(0, list.findIndex((c) => c.id === chId)));
+  const { guide: epg } = useEpg(list.slice(0, 400).map((c) => c.id), () => Date.now() - 60000, () => Date.now() + 6 * 3600e3);
+  const strip = useRef();
+  useMinute();
+  useEffect(() => { strip.current?.children[sel]?.scrollIntoView({ inline: 'center', block: 'nearest', behavior: 'smooth' }); }, [sel]);
+  const step = (d) => setSel((i) => Math.max(0, Math.min(list.length - 1, i + d)));
+  keyRef.current = (e) => {
+    const fn = { ArrowLeft: () => step(-1), ArrowRight: () => step(1), ArrowUp: () => step(-1), ArrowDown: () => step(1), Enter: () => list[sel] && onPick(list[sel], g), Escape: onClose, Backspace: onClose, c: onClose, g: () => go(['tv', 'guide'], { g, ch: chId }) }[e.key];
+    if (fn) { e.preventDefault(); fn(); }
+  };
+  return (
+    <div className="cx-switch-back" onClick={onClose}>
+      <div className="cx-switch" onClick={(e) => e.stopPropagation()}>
+        <div className="cx-switch-head"><b>On now</b><span>{hm(Date.now())}</span>
+          <a className="cx-act small" href={href(['tv', 'guide'], { g, ch: chId })}><Icon name="calendar" size={15} />TV guide</a>
+          <button className="cx-act small round" onClick={onClose} aria-label="Close"><Icon name="x" size={16} /></button>
+        </div>
+        <ul ref={strip}>
+          {list.map((c, i) => {
+            const l = epg[c.id], now = nowOf(l), next = nextOf(l), active = c.id === chId, n = org.numberOf(c.id);
+            return (
+              <li key={c.id}>
+                <button className={'cx-scard' + (active ? ' playing' : '') + (i === sel ? ' sel' : '')} onClick={() => onPick(c, g)} onMouseEnter={() => setSel(i)} aria-label={`${c.name}${n ? ', ' + n : ''}`}>
+                  <span className="cx-sfield"><BobLogo src={c.logo} name={c.name} />{active && <i className="cx-dot" />}{now && <span className="cx-meter"><i style={{ width: `${part(now) * 100}%` }} /></span>}</span>
+                  <small>{n != null ? `${n}  ` : ''}{c.name.replace(/ \(.*$/, '')}</small>
+                  <b dir="auto">{now?.t || 'No schedule'}</b>
+                  <em dir="auto">{next ? `${hm(next.s)}   ${next.t}` : ''}</em>
+                </button>
+              </li>
+            );
+          })}
+        </ul>
+      </div>
     </div>
   );
 }

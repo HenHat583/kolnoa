@@ -10,6 +10,7 @@ import { Video } from '../lib/nativeVideo.jsx';
 import { setNativeFullscreen } from '../lib/platform.js';
 import { refKey, refLoad, refSave, refAdd, nextRead } from '../lib/refsync.js';
 import { listOf } from './Detail.jsx';
+import { releaseWarm } from './LiveTV.jsx';
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
@@ -75,8 +76,19 @@ const SWITCH_AFTER = 10; // seconds a source gets to start before the next one i
 const budget = (s) => (isAnimeIL(s) ? 25 : SWITCH_AFTER);
 const RACE = 2; // sources checked in the background while one is loading
 export const isDebrid = (s) => !!s.url && [s.name, s._addonName, s.url].some((x) => /torrentio|debrid|comet|mediafusion|\/resolve\/|\[RD(?:[+⚡]|\])/i.test(x));
-const playable = (s) => s.url || s.infoHash || s.ytId;
-const streamKey = (s) => (s.infoHash ? `${s.infoHash.toLowerCase()}:${s.fileIdx ?? ''}` : s.url || s.ytId);
+export const playable = (s) => s.url || s.infoHash || s.ytId;
+// Checks Home's warm-up already made (Preview.jsx warmTitle): a source that passed opens without asking again (5 min).
+export const warmChecks = new Map();
+export function warmCheck(s) {
+  const key = streamKey(s), src = sourceOf(s), old = warmChecks.get(key);
+  if (old && Date.now() - old.at < 300000) return old.pending;
+  const entry = { at: Date.now() };
+  entry.pending = getJson('/api/alive?' + qs({ url: src.url, h: src.headers && JSON.stringify(src.headers), debrid: isDebrid(s) ? 1 : undefined }), 15000)
+    .then((r) => { entry.ok = !!r.ok; if (!r.ok) warmChecks.delete(key); return r.ok; }, () => { warmChecks.delete(key); return false; });
+  warmChecks.set(key, entry);
+  return entry.pending;
+}
+export const streamKey = (s) => (s.infoHash ? `${s.infoHash.toLowerCase()}:${s.fileIdx ?? ''}` : s.url || s.ytId);
 const standardHd = (s) => {
   const label = [s.name, s.description, s.title].join(' ');
   return /\b(1080p|720p|[xh][. ]?264|avc)\b/i.test(label) && !/\b(2160p|4k|[xh][. ]?265|hevc|av1|dv|hdr\d*|10bit)\b/i.test(label);
@@ -91,6 +103,7 @@ export const streamLabel = (s) => ({
 // While one loads, the next few are warmed up in the engine; a source that errors, or doesn't start within 10 s, is
 // replaced by the warmed one that answered first (else the next one not known dead). "Source" switches by hand.
 export default function Player() {
+  useEffect(() => { releaseWarm(); }, []); // a film starts: the live channel warmed at launch is given back
   const route = useRoute(), embed = usePlayerRoute();
   const query = embed?.query || route.query;
   const type = query.get('type'), id = query.get('id'), videoId = query.get('video') || id;
@@ -152,6 +165,8 @@ export default function Player() {
   const preflight = (s) => {
     const key = streamKey(s), prior = check(s);
     if (prior) return prior.pending;
+    const w = warmChecks.get(key);
+    if (w?.ok && Date.now() - w.at < 300000) { checks.current.set(key, { ok: true, at: w.at, pending: Promise.resolve(true) }); bump(); return Promise.resolve(true); }
     const src = sourceOf(s);
     const entry = {};
     checks.current.set(key, entry);

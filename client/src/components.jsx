@@ -4,7 +4,7 @@ import { useStore, currentProfile } from './lib/store.js';
 import { useNotifications } from './lib/series.js';
 import { episodeLabel, backdropOf } from './lib/util.js';
 import { setAmbient, useAmbient, inkOf } from './lib/ambient.js';
-import { openPreview, prefetch } from './Preview.jsx';
+import { openPreview, prefetch, homeSee, homeGone } from './Preview.jsx';
 
 const P = {
   home: <path d="M3 11l9-8 9 8v9a1 1 0 0 1-1 1h-5v-6H9v6H4a1 1 0 0 1-1-1z" />,
@@ -57,6 +57,7 @@ const P = {
   grip: <path d="M9 6h0M15 6h0M9 12h0M15 12h0M9 18h0M15 18h0" strokeWidth="2.6" />,
   top: <path d="M5 5h14M12 20V9M7 13.5L12 8.5l5 5" />,
   lock: <><rect x="5" y="11" width="14" height="9" rx="2.2" /><path d="M8 11V8a4 4 0 0 1 8 0v3" /></>,
+  more: <><circle cx="5" cy="12" r="1.6" fill="currentColor" /><circle cx="12" cy="12" r="1.6" fill="currentColor" /><circle cx="19" cy="12" r="1.6" fill="currentColor" /></>,
   link: <path d="M10 14a4 4 0 0 0 5.7 0l3-3a4 4 0 0 0-5.7-5.7L12 6.3M14 10a4 4 0 0 0-5.7 0l-3 3A4 4 0 0 0 11 18.7l1-1" />,
 };
 
@@ -212,13 +213,27 @@ export function Poster({ item, progress, onDismiss, to, wide, left }) {
   // Resting on it for 3 s: its details and sources are fetched and the first source warmed up, ready for the card.
   const enter = () => { setAmbient(backdropOf(item) || item.poster); clearTimeout(rest.current); if (card) rest.current = setTimeout(() => prefetch(addons, item), 3000); };
   const leave = () => clearTimeout(rest.current);
+  // In view for a moment: Home's warm-up gets its sources ready (Preview.jsx homeSee); out of view: dropped from the queue.
+  const self = useRef();
+  useEffect(() => {
+    const el = self.current;
+    if (!el || id.startsWith('iptv:') || (to && !wide)) return;
+    let t;
+    const video = wide ? item.state?.video_id : undefined;
+    const io = new IntersectionObserver(([e]) => {
+      clearTimeout(t);
+      if (e.isIntersecting) t = setTimeout(() => homeSee(addons, item, video), 700); else homeGone(item);
+    }, { threshold: 0.5 });
+    io.observe(el);
+    return () => { clearTimeout(t); io.disconnect(); homeGone(item); };
+  }, [id]);
   const open = (e) => {
     if (e.defaultPrevented || e.button || e.ctrlKey || e.metaKey || e.shiftKey) return;
     if (!card) { if (wide) morphFrom(e.currentTarget.querySelector('.poster-img > img')); return; }
     e.preventDefault(); prefetch(addons, item); openPreview(item, e.currentTarget);
   };
   return (
-    <a className={`poster ${shape}`} href={link} title={item.name} onMouseEnter={enter} onFocus={enter} onMouseLeave={leave} onBlur={leave} onClick={open}>
+    <a ref={self} className={`poster ${shape}`} href={link} title={item.name} onMouseEnter={enter} onFocus={enter} onMouseLeave={leave} onBlur={leave} onClick={open}>
       <div className="poster-img" onPointerMove={lean} onPointerLeave={settle}>
         {art && !broken
           ? <img src={art} alt="" loading="lazy" onLoad={shine} onError={() => setBroken(true)} />

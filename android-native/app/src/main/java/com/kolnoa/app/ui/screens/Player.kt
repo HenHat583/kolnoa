@@ -75,18 +75,20 @@ private val DEBRID = Regex("""torrentio|debrid|comet|mediafusion|/resolve/|\[RD(
 internal fun isDebrid(s: J) = s.str("url") != null &&
     listOf("name", "_addonName", "url").any { key -> s.str(key)?.let(DEBRID::containsMatchIn) == true }
 fun debridClip(s: J?, durationMs: Long) = durationMs in 29_000L..31_000L && s != null && isDebrid(s)
-/** The engine's check of a source (server/media.js alive), shared by the card and the player for 2 minutes: true = up,
+/** The engine's check of a source (server/media.js alive), shared by Home's warm-up, the card and the player for 5 minutes: true = up,
  *  false = dead or a debrid "failed" 30-second clip (errorClip), null = no answer yet (slow, not dead). */
 private val checkScope = kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.SupervisorJob() + kotlinx.coroutines.Dispatchers.IO)
 private val engineChecks = java.util.concurrent.ConcurrentHashMap<String, Pair<Long, kotlinx.coroutines.Deferred<Boolean?>>>()
 fun engineCheck(s: J): kotlinx.coroutines.Deferred<Boolean?> {
     val now = System.currentTimeMillis()
     // Drop old URLs (which may contain credentials) even if the same title is never opened again.
-    engineChecks.entries.forEach { (k, v) -> if (now - v.first >= 120_000) engineChecks.remove(k, v) }
+    engineChecks.entries.forEach { (k, v) -> if (now - v.first >= 300_000) engineChecks.remove(k, v) }
     return engineChecks.compute(streamKey(s)) { _, old ->
         old ?: (now to checkScope.async { val (u, h) = streamUrl(s); Store.alive(u, h, isDebrid(s)) })
     }!!.second
 }
+/** A check with no answer (slow) is not kept: the card and the player ask again. */
+fun dropSlowCheck(s: J) { engineChecks.remove(streamKey(s)) }
 /** A debrid link reaches a player only after a positive check, including links identified by label alone. */
 suspend fun preflight(s: J): Boolean = !isDebrid(s) || engineCheck(s).await() == true
 fun streamKey(s: J) = s.str("infoHash")?.let { "${it.lowercase()}:${s.int("fileIdx") ?: ""}" } ?: s.str("url") ?: s.str("ytId") ?: s.toString()
@@ -121,6 +123,7 @@ fun PlayerScreen(nav: NavHostController, type: String, id: String, videoId: Stri
     val player = remember { adopted?.player ?: Players.create(ctx) }
     DisposableEffect(Unit) { onDispose { player.release() } }
     Immersive()
+    LaunchedEffect(Unit) { LiveWarm.release() } // a film takes over: the channel warmed at launch is given back
 
     // ---- what to play
     val item = remember { Store.s.library[id] }

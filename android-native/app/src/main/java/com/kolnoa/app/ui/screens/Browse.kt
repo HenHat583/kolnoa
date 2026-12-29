@@ -138,6 +138,7 @@ fun HomeScreen(nav: NavHostController) {
                         val at = s.num("timeOffset") ?: 0.0
                         val id = item.str("_id")!!
                         val video = s.str("video_id") ?: id
+                        WarmShown(item.str("type"), id, video)
                         val ep = Regex(":(\\d+):(\\d+)$").find(video)?.let { "S${it.groupValues[1]} E${it.groupValues[2]}" }
                         // Its details (cached by Addons) bring the logo, the facts and the story for the top of the screen.
                         var full by remember(id) { mutableStateOf(item) }
@@ -282,6 +283,7 @@ private fun CatalogRow(nav: NavHostController, a: Addon, c: J, start: androidx.c
         if (list == null) Box(Modifier.padding(start = start)) { SkeletonRow(posterWidth(), landscape = landscape) }
         else Shelf(start) {
             items(list.take(30), key = { it.str("id") ?: it.hashCode().toString() }) { m ->
+                WarmShown(m.str("type"), m.str("id"))
                 PosterCard(m.str("name"), m.str("poster"), { openMeta(nav, m) }, posterWidth(), landscape = m.str("posterShape") == "landscape", modifier = place.tile(row + m.str("id")),
                     onFocus = { onFocus(m); place.on(row + m.str("id")) }, onRest = { Preview.prefetch(Store.s.addons, m) })
             }

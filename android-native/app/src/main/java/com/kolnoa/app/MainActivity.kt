@@ -36,4 +36,7 @@ class MainActivity : ComponentActivity() {
             }
         }
     }
+
+    // The app went away: the live channel warmed at launch is given back to the provider (they allow 2 connections).
+    override fun onStop() { super.onStop(); if (!isChangingConfigurations) com.kolnoa.app.ui.screens.LiveWarm.release() }
 }

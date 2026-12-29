@@ -77,7 +77,7 @@ import java.text.SimpleDateFormat
 import java.util.*
 
 /** One viewer id per app: the engine closes our previous channel before opening the next (providers cap connections). */
-private val VIEWER = "app-" + UUID.randomUUID().toString().take(8)
+internal val LIVE_VIEWER = "app-" + UUID.randomUUID().toString().take(8)
 private val HM = SimpleDateFormat("HH:mm", Locale.getDefault())
 fun hm(ms: Long): String = HM.format(Date(ms))
 
@@ -204,28 +204,14 @@ fun LivePlayerScreen(nav: NavHostController, startCh: String, group: String, sta
         if (id != chId) { lastCh = chId; chId = id }
     }
     fun last() { lastCh?.let { tune(it) } }
-    fun openGuide() = nav.navigate(Routes.guide(zapGroup))
+    fun openGuide() { GuideStart.channel = chId; nav.navigate(Routes.guide(zapGroup)) }
     val ch = all.firstOrNull { it.str("id") == chId }
     val archive = (ch?.int("archive") ?: 0) > 0
     var from by remember(chId) { mutableStateOf(if (chId == startCh) startFrom else null) } // wall-clock ms when playing from the archive
     var error by remember { mutableStateOf<String?>(null) }
-    // BobTV's panel (LivePlayer.kt): after every zap and on OK / ◀ ▶, the channels as a strip of tiles with the one playing in the
-    // middle, the channel's name, what is on and what comes next; it goes after 5 s. OK on the channel playing: the guide over the
-    // video, which goes on in the corner.
-    if (tv) com.kolnoa.app.ui.bob.UI.initFit(ctx) else com.kolnoa.app.ui.bob.UI.init(ctx, false) // (BobTV: half-dp on a phone)
-    var panel by remember { mutableStateOf(true) }
-    var panelAt by remember { mutableLongStateOf(System.currentTimeMillis()) }
-    var guideOn by remember { mutableStateOf(false) }
-    val stay = { panelAt = System.currentTimeMillis() }
-    LaunchedEffect(chId) { panel = true; stay() }
-    LaunchedEffect(panel, panelAt, error) { if (panel && error == null) { delay(5000); panel = false } }
-    val zapIds = remember(zapList) { zapList.take(400).mapNotNull { it.str("id") } }
-    val guideV = rememberGuideFeed(zapIds, 24 * 3600_000L)
-    val minute = rememberMinute()
-    val tiles = remember { HashMap<String, com.kolnoa.app.ui.bob.TileArt>() }
-    var redraw by remember { mutableIntStateOf(0) }
-    LaunchedEffect(guideV, minute) { for (a in tiles.values) a.programme(); redraw++ }
-    var told by remember { mutableStateOf<String?>(null) } // the tile the remote rests on: its words are shown
+    // Codex's channel switcher (Menu, the Channels button, a tap on a phone): the channels as a strip, what is on and next.
+    var panel by remember { mutableStateOf(false) }
+    LaunchedEffect(Unit) { LiveWarm.used() } // the channel warmed at launch is this one's (same viewer): the engine hands it over
     // What's watched is what the app opens on next time (and Recently watched): saved once the zapping settles.
     LaunchedEffect(chId) { delay(3000); Store.saveTv(mapOf("recent" to (listOf(chId) + Store.s.tv.strs("recent").filter { it != chId }).take(30))) }
 
@@ -252,7 +238,7 @@ fun LivePlayerScreen(nav: NavHostController, startCh: String, group: String, sta
                 val h = (r.obj("headers")?.mapValues { (it.value as? kotlinx.serialization.json.JsonPrimitive)?.content ?: "" } ?: emptyMap()) + listOfNotNull(r.str("ua")?.let { "User-Agent" to it })
                 player.setMediaSource(Players.source(ctx, r.str("url")!!, h))
             } else {
-                val r = Store.dvr(chId, VIEWER)
+                val r = Store.dvr(chId, LIVE_VIEWER)
                 session = r.str("id")
                 val h = r.obj("headers")?.mapValues { (it.value as? kotlinx.serialization.json.JsonPrimitive)?.content ?: "" } ?: emptyMap()
                 player.setMediaSource(Players.source(ctx, if (r.bool("direct")) r.str("url")!! else Engine.BASE + r.str("url"), h))
@@ -340,6 +326,7 @@ fun LivePlayerScreen(nav: NavHostController, startCh: String, group: String, sta
     var menu by remember { mutableStateOf<String?>(null) }
     var lastInput by remember { mutableLongStateOf(0L) }
     val bump = { controls = true; lastInput = System.currentTimeMillis() }
+    LaunchedEffect(chId) { bump() } // (a zap shows which channel this is, with its programme)
     LaunchedEffect(lastInput, playing, menu) { if (playing && menu == null) { delay(4500); controls = false } }
     val root = remember { FocusRequester() }
     val playBtn = remember { FocusRequester() }
@@ -350,7 +337,7 @@ fun LivePlayerScreen(nav: NavHostController, startCh: String, group: String, sta
     LaunchedEffect(hasFocus, menu) { repeat(25) { if (hasFocus || menu != null) return@LaunchedEffect; delay(200); runCatching { if (controls && tv) playBtn.requestFocus() else root.requestFocus() } } }
     val toggle = { if (player.isPlaying) player.pause() else player.play(); bump() }
     BackHandler {
-        when { menu != null -> menu = null; guideOn -> { guideOn = false; panel = true; stay() }; controls && tv -> controls = false; panel && tv && error == null -> panel = false; else -> nav.popBackStack() }
+        when { menu != null -> menu = null; controls && tv -> controls = false; else -> nav.popBackStack() }
     }
     var opening by remember { mutableStateOf(false) } // the key that brought the panel up isn't a press on it
     val swipe = remember { SwipeLevel() }
@@ -361,14 +348,14 @@ fun LivePlayerScreen(nav: NavHostController, startCh: String, group: String, sta
                 if (menu != null) return@onPreviewKeyEvent false // a dialog has the keys
                 val k = e.nativeKeyEvent.keyCode
                 val down = e.type == KeyEventType.KeyDown
-                if (k == AKey.KEYCODE_GUIDE || k == AKey.KEYCODE_MENU) { if (down && e.nativeKeyEvent.repeatCount == 0) { guideOn = !guideOn; if (!guideOn) { panel = true; stay() } }; return@onPreviewKeyEvent true }
-                // (over the guide the keys are the guide's)
-                if (guideOn) return@onPreviewKeyEvent false
-                if (!controls && (k == AKey.KEYCODE_DPAD_CENTER || k == AKey.KEYCODE_ENTER || k == AKey.KEYCODE_NUMPAD_ENTER || k == AKey.KEYCODE_DPAD_LEFT || k == AKey.KEYCODE_DPAD_RIGHT)) {
-                    if (!panel) { if (down) { panel = true; stay(); opening = true } else opening = false; return@onPreviewKeyEvent true }
-                    if (down) { if (e.nativeKeyEvent.repeatCount == 0) opening = false; stay() } else if (opening) { opening = false; return@onPreviewKeyEvent true }
-                    return@onPreviewKeyEvent false
+                if (k == AKey.KEYCODE_MENU) { if (down && e.nativeKeyEvent.repeatCount == 0) { controls = false; panel = true }; return@onPreviewKeyEvent true }
+                if (k == AKey.KEYCODE_GUIDE) { if (down && e.nativeKeyEvent.repeatCount == 0) openGuide(); return@onPreviewKeyEvent true }
+                // (Codex: OK brings the controls; with them up the focused button has it)
+                if (!controls && (k == AKey.KEYCODE_DPAD_CENTER || k == AKey.KEYCODE_ENTER || k == AKey.KEYCODE_NUMPAD_ENTER)) {
+                    if (down) { if (e.nativeKeyEvent.repeatCount == 0) { bump(); opening = true } } else if (opening) opening = false
+                    return@onPreviewKeyEvent true
                 }
+                if (!controls && down && (k == AKey.KEYCODE_DPAD_LEFT || k == AKey.KEYCODE_DPAD_RIGHT)) { seekWall(wall + if (k == AKey.KEYCODE_DPAD_RIGHT) 10_000 else -10_000); bump(); return@onPreviewKeyEvent true }
                 if (!down) return@onPreviewKeyEvent false
                 if (k in AKey.KEYCODE_0..AKey.KEYCODE_9) { digits = (digits + (k - AKey.KEYCODE_0)).takeLast(4); return@onPreviewKeyEvent true }
                 when (k) {
@@ -378,7 +365,7 @@ fun LivePlayerScreen(nav: NavHostController, startCh: String, group: String, sta
                     AKey.KEYCODE_MEDIA_REWIND -> { seekWall(wall - 30_000); bump(); true }
                     AKey.KEYCODE_MEDIA_FAST_FORWARD -> { if (!atLive) seekWall(wall + 30_000); bump(); true }
                     AKey.KEYCODE_MEDIA_RECORD -> { toggleRec(); true }
-                    AKey.KEYCODE_INFO -> { panel = false; bump(); true } // Kolnoa's controls: pause, time-shift, record, tracks
+                    AKey.KEYCODE_INFO -> { bump(); true } // Kolnoa's controls: pause, time-shift, record, tracks
                     AKey.KEYCODE_LAST_CHANNEL -> { last(); true }
                     AKey.KEYCODE_DPAD_UP -> if (!controls) { zap(1); true } else { bump(); false }
                     AKey.KEYCODE_DPAD_DOWN -> if (!controls) { zap(-1); true } else { bump(); false }
@@ -390,16 +377,16 @@ fun LivePlayerScreen(nav: NavHostController, startCh: String, group: String, sta
             }
             .pointerInput(Unit) {
                 detectTapGestures(
-                    onTap = { if (menu == null && !guideOn) { if (controls) controls = false else { panel = !panel; stay() } } },
+                    onTap = { if (menu == null) { if (controls) controls = false else bump() } },
                     onDoubleTap = { o -> val w = size.width; if (o.x < w / 3) seekWall(wall - 10_000) else if (o.x > w * 2 / 3 && !atLive) seekWall(wall + 10_000) else toggle() },
                 )
             }
-            .swipeLevels(ctx, swipe, !tv) { dy -> if (Math.abs(dy) > 120 && !guideOn) zap(if (dy < 0) 1 else -1) },
+            .swipeLevels(ctx, swipe, !tv) { dy -> if (Math.abs(dy) > 120) zap(if (dy < 0) 1 else -1) },
     ) {
         BoxWithConstraints(Modifier.fillMaxSize()) {
             // (the guide over the channel: the picture goes on in the corner, as BobTV)
             val vh = maxHeight * (if (tv) 0.27f else 0.30f)
-            val vm = if (guideOn) Modifier.align(Alignment.TopEnd).padding(top = bd(if (tv) 54 else 28), end = bd(if (tv) 80 else 48)).size(vh * 16f / 9f, vh) else Modifier.fillMaxSize()
+            val vm = Modifier.fillMaxSize()
             VideoSurface(player, vm, (st.settings.num("subtitlesSize") ?: 100.0).toFloat() / 100f, raised = controls)
         }
         SwipeLevelBar(swipe)
@@ -416,12 +403,6 @@ fun LivePlayerScreen(nav: NavHostController, startCh: String, group: String, sta
         }
         if (digits.isNotEmpty()) Text(digits, Modifier.align(Alignment.TopEnd).padding(32.dp).clip(RoundedCornerShape(18.dp)).background(K.glass).padding(horizontal = 22.dp, vertical = 8.dp), color = K.text, fontSize = 44.sp, fontWeight = FontWeight.SemiBold)
 
-        val panelA by animateFloatAsState(if (panel && !controls && !guideOn && menu == null) 1f else 0f, tween(if (panel) 180 else 220), label = "panel")
-        if (panelA > 0f) LivePanel(zapList, chId, told ?: chId, tiles, redraw, guideV, Modifier.graphicsLayer { alpha = panelA },
-            onTell = { told = it; stay() }, onPick = { id -> if (id == chId && error == null) { if (tv) guideOn = true else panel = false } else tune(id) },
-            onGuide = { guideOn = true }, onMore = { panel = false; bump() }, visible = panel)
-        if (guideOn) GuideOver(zapList, chId, guideV, onOpen = { id -> guideOn = false; if (id != chId) tune(id) else { panel = true; stay() } },
-            onLeave = { guideOn = false; panel = true; stay() }, onWatchFrom = { id, f -> guideOn = false; if (id != chId) tune(id); from = f })
         AnimatedVisibility(controls, Modifier.fillMaxSize(), enter = fadeIn(tween(160)), exit = fadeOut(tween(220))) {
             Box(Modifier.fillMaxSize()) {
                 Row(Modifier.fillMaxWidth().background(Brush.verticalGradient(listOf(Color(0xB30A0B0E), Color.Transparent))).padding(start = if (tv) 40.dp else 12.dp, end = if (tv) 40.dp else 20.dp, top = if (tv) 26.dp else 14.dp, bottom = 40.dp),
@@ -450,7 +431,7 @@ fun LivePlayerScreen(nav: NavHostController, startCh: String, group: String, sta
                     Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
                         IconBtn(Icons.Rounded.KeyboardArrowUp, "Previous channel", { zap(-1); bump() })
                         IconBtn(Icons.Rounded.KeyboardArrowDown, "Next channel", { zap(1); bump() })
-                        IconBtn(Icons.Rounded.FormatListNumbered, "Channels", { controls = false; panel = true; stay() })
+                        IconBtn(Icons.Rounded.FormatListNumbered, "Channels", { controls = false; panel = true })
                         if (lastCh != null) IconBtn(Icons.Rounded.SwapHoriz, "Last channel", { last(); bump() })
                         IconBtn(if (playing) Icons.Rounded.Pause else Icons.Rounded.PlayArrow, if (playing) "Pause" else "Play", toggle, Modifier.focusRequester(playBtn))
                         IconBtn(Icons.Rounded.Replay10, "Back 10 seconds", { seekWall(wall - 10_000); bump() })
@@ -473,113 +454,12 @@ fun LivePlayerScreen(nav: NavHostController, startCh: String, group: String, sta
             }
         }
     }
+    if (panel) ChannelSwitcher(zapList, chId, { org.numberOf(it) }, { tune(it) }, { GuideStart.channel = chId; nav.popBackStack(); openGuide() }) { panel = false }
     when (menu) {
         "subs" -> PickerDialog("Subtitles", listOf(null to (listOf(TrackChoice("Off", "", false) { disableText(player) }) + trackChoices(player, C.TRACK_TYPE_TEXT)))) { menu = null }
         "audio" -> PickerDialog("Audio", listOf(null to trackChoices(player, C.TRACK_TYPE_AUDIO))) { menu = null }
         "picture" -> PickerDialog("Picture", listOf(null to pictureChoices())) { menu = null }
         "guide" -> ch?.let { c -> ProgrammeDialog(c, onWatch = { f -> menu = null; if (f == null) goLive() else seekWall(f) }) { menu = null } }
-    }
-}
-
-/**
- * BobTV's panel over the playing channel: a strip of channel tiles at the bottom with the one playing in the middle, above it LIVE,
- * the name of the channel the remote rests on, what is on there and what comes next; at the right "OK again: TV guide" (TV) or
- * the buttons (phone). ◀ ▶ walk the strip, OK switches, OK on the channel playing opens the guide.
- */
-@Composable
-private fun LivePanel(list: List<J>, chId: String, toldId: String, tiles: HashMap<String, com.kolnoa.app.ui.bob.TileArt>, redraw: Int, guideV: Int, modifier: Modifier,
-                      onTell: (String) -> Unit, onPick: (String) -> Unit, onGuide: () -> Unit, onMore: () -> Unit, visible: Boolean) {
-    val tv = LocalTv.current
-    val at = list.indexOfFirst { it.str("id") == chId }.coerceAtLeast(0)
-    val state = rememberLazyListState()
-    val here = remember { FocusRequester() }
-    val tileW = 236
-    val tileH = tileW * 9 / 16 + com.kolnoa.app.ui.bob.TileArt.NAME
-    // the tile of the channel playing in the middle of the strip (and the remote on it)
-    BoxWithConstraints(modifier.fillMaxSize()) {
-        val mid = with(LocalDensity.current) { ((maxWidth.toPx() - com.kolnoa.app.ui.bob.UI.pf(tileW)) / 2 - com.kolnoa.app.ui.bob.UI.pf(80)).toInt() }
-        LaunchedEffect(chId, visible) { if (visible) { state.animateScrollToItem(at, -mid); if (tv) runCatching { here.requestFocus() } } }
-        Box(Modifier.align(Alignment.BottomCenter).fillMaxWidth().height(bd(680)).background(Brush.verticalGradient(listOf(Color.Transparent, Color(0xC8050609), Color(0xF5050609)))))
-        val ch = list.firstOrNull { it.str("id") == toldId } ?: list.getOrNull(at)
-        if (ch != null) {
-            val id = ch.str("id")!!
-            guideV.hashCode(); redraw.hashCode()
-            val now = System.currentTimeMillis()
-            val on = com.kolnoa.app.ui.bob.Guide.at(id, now)
-            val next = com.kolnoa.app.ui.bob.Guide.next(id, now)
-            val nowLine = on?.let { com.kolnoa.app.ui.bob.span(it) + "   " + it.title } ?: com.kolnoa.app.ui.bob.Guide.line(id)
-            Column(Modifier.align(Alignment.BottomStart).padding(start = bd(80), end = bd(if (tv) 420 else 640), bottom = bd(tileH + 36 + 20 + 6))) {
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    Text("LIVE", Modifier.clip(RoundedCornerShape(bd(10))).background(Color(com.kolnoa.app.ui.bob.GuideView.LIVE_RED)).padding(horizontal = bd(14), vertical = bd(7)),
-                        color = Color.White, fontSize = bs(22), fontFamily = bobBold, letterSpacing = 0.06.em)
-                    Text(ch.str("name") ?: "", Modifier.padding(start = bd(20)), color = Color.White, fontSize = bs(46), fontFamily = bobBlack, letterSpacing = (-0.02).em, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                }
-                val ltr = androidx.compose.ui.text.TextStyle(textDirection = androidx.compose.ui.text.style.TextDirection.Ltr)
-                if (nowLine.isNotEmpty()) Text(nowLine, Modifier.padding(top = bd(12)), color = Color(com.kolnoa.app.ui.bob.Theme.FG), fontSize = bs(30), fontFamily = bobMedium, maxLines = 1, overflow = TextOverflow.Ellipsis, style = ltr)
-                if (next != null) Text("Next  " + com.kolnoa.app.ui.bob.clock(next.from) + "   " + next.title, Modifier.padding(top = bd(8)), color = Color(com.kolnoa.app.ui.bob.Theme.NAV), fontSize = bs(25), fontFamily = bobSans, maxLines = 1, overflow = TextOverflow.Ellipsis, style = ltr)
-            }
-        }
-        Row(Modifier.align(Alignment.BottomEnd).padding(end = bd(80), bottom = bd(tileH + 36 + 20 + 10)), verticalAlignment = Alignment.CenterVertically) {
-            if (tv) Text("OK again: TV guide\nInfo: more", color = Color(com.kolnoa.app.ui.bob.Theme.NAV), fontSize = bs(24), fontFamily = bobMedium, textAlign = TextAlign.Center)
-            else {
-                Text("More", Modifier.padding(end = bd(20)).clip(RoundedCornerShape(bd(40))).background(Color(0x33FFFFFF)).clickable(onClick = onMore).padding(horizontal = bd(32), vertical = bd(18)), color = Color.White, fontSize = bs(28), fontFamily = bobMedium)
-                Text("TV guide", Modifier.clip(RoundedCornerShape(bd(40))).background(Color(0x33FFFFFF)).clickable(onClick = onGuide).padding(horizontal = bd(32), vertical = bd(18)), color = Color.White, fontSize = bs(28), fontFamily = bobMedium)
-            }
-        }
-        androidx.compose.foundation.lazy.LazyRow(Modifier.align(Alignment.BottomStart).padding(bottom = bd(20)).fillMaxWidth().height(bd(tileH + 36)), state = state,
-            contentPadding = PaddingValues(horizontal = bd(80), vertical = bd(18)), horizontalArrangement = Arrangement.spacedBy(bd(22))) {
-            itemsIndexed(list, key = { _, c -> c.str("id")!! }) { n, c ->
-                val id = c.str("id")!!
-                val art = tiles.getOrPut(id) { com.kolnoa.app.ui.bob.TileArt(com.kolnoa.app.ui.bob.Live.of(c)) { } }
-                BobTile(art, id == chId, redraw, Modifier.size(bd(tileW), bd(tileH)).then(if (n == at) Modifier.focusRequester(here) else Modifier), { onPick(id) }, null, onFocus = { onTell(id) })
-            }
-        }
-    }
-}
-
-/** The whole guide over the playing channel (BobTV): the programme looked at at the top left, the picture in the corner, the guide under it. */
-@Composable
-private fun GuideOver(list: List<J>, chId: String, guideV: Int, onOpen: (String) -> Unit, onLeave: () -> Unit, onWatchFrom: (String, Long) -> Unit) {
-    val tv = LocalTv.current
-    val ctx = LocalContext.current
-    val scope = rememberCoroutineScope()
-    var looked by remember { mutableStateOf<Pair<com.kolnoa.app.ui.bob.Live.Channel, com.kolnoa.app.ui.bob.Guide.Item?>?>(null) }
-    var view by remember { mutableStateOf<com.kolnoa.app.ui.bob.GuideView?>(null) }
-    val channels = remember(list) { list.take(400).map { com.kolnoa.app.ui.bob.Live.of(it) } }
-    LaunchedEffect(view, channels) { view?.show(channels, chId); if (tv) { delay(80); view?.requestFocus() } }
-    LaunchedEffect(view, guideV) { view?.fresh() }
-    BoxWithConstraints(Modifier.fillMaxSize().pointerInput(Unit) { detectTapGestures { } }) {
-        val edge = bd(if (tv) 80 else 48)
-        val top = bd(if (tv) 54 else 28)
-        val vh = maxHeight * (if (tv) 0.27f else 0.30f)
-        val vw = vh * 16f / 9f
-        BobGuideHead(looked?.first, looked?.second, !tv, Modifier.padding(start = edge, top = top, end = edge + vw + bd(40)).height(vh))
-        // the picture in the corner: a tap goes back to it
-        Box(Modifier.align(Alignment.TopEnd).padding(top = top, end = edge).size(vw, vh).clickable(remember { MutableInteractionSource() }, null) { onLeave() }) {
-            if (!tv) Box(Modifier.align(Alignment.BottomEnd).padding(bd(12)).size(bd(56)).clip(CircleShape).background(Color(0x99000000)), contentAlignment = Alignment.Center) {
-                Icon(Icons.Rounded.OpenInFull, "Back to the channel", tint = Color.White, modifier = Modifier.size(bd(30)))
-            }
-        }
-        AndroidView({ cx ->
-            com.kolnoa.app.ui.bob.GuideView(cx, !tv).also { g ->
-                g.archive = { (it.j.int("archive") ?: 0) * 86_400_000L }
-                g.leave = onLeave
-                g.look = { c, i -> looked = c to i }
-                g.open = { onOpen(it.id) }
-                g.choose = { c, i ->
-                    val now = System.currentTimeMillis()
-                    when {
-                        i == null || (i.from <= now && now < i.to) -> onOpen(c.id)
-                        i.to <= now -> if ((c.j.int("archive") ?: 0) > 0) onWatchFrom(c.id, i.from) else onOpen(c.id)
-                        else -> scope.launch {
-                            val recs = runCatching { Store.recordings().map { it as JsonObject } }.getOrDefault(emptyList())
-                            toggleRecording(ctx, c.id, Prog(i.from, i.to, i.title, i.wall, i.about), recFor(recs, c.id, i.from, i.to))
-                        }
-                    }
-                }
-                view = g
-            }
-        }, Modifier.padding(start = edge, top = top + vh + bd(20)).fillMaxSize())
     }
 }
 

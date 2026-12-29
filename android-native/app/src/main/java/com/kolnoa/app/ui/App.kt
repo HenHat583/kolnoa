@@ -117,6 +117,8 @@ private fun AppNav() {
     val upd by Updater.state.collectAsStateWithLifecycle()
     val hasUpdate = upd is Updater.S.Available || upd is Updater.S.Downloading || upd is Updater.S.Ready
     // Like a TV box: open on the last channel watched (once per app start, not on every profile switch or rotation).
+    val appCtx = androidx.compose.ui.platform.LocalContext.current.applicationContext
+    LaunchedEffect(Unit) { LiveWarm.start(appCtx); HomeWarm.start() } // Live TV, its guide and the last channel; Home's sources
     LaunchedEffect(Unit) {
         if (resumed) return@LaunchedEffect
         resumed = true
@@ -270,7 +272,7 @@ private fun Host(nav: NavHostController) {
         composable("discover") { Page { DiscoverScreen(nav) } }
         composable("search") { Page { SearchScreen(nav) } }
         composable("library") { Page { LibraryScreen(nav) } }
-        composable("live") { Page { BobLiveScreen(nav) } }
+        composable("live") { Page { CodexLiveScreen(nav) } }
         composable("recordings") { Page { RecordingsScreen(nav) } }
         composable("settings") { Page { SettingsScreen() } }
         composable("detail/{type}/{id}?video={video}") { b ->
@@ -282,7 +284,7 @@ private fun Host(nav: NavHostController) {
             PlayerScreen(nav, a.getString("type")!!, a.getString("id")!!, a.getString("video")!!,
                 a.getString("t")?.toDoubleOrNull()?.takeIf { it >= 0 }, a.getString("s")?.ifEmpty { null }, a.getString("panel")?.ifEmpty { null })
         }
-        composable("guide?g={g}") { b -> BobGuideScreen(nav, b.arguments?.getString("g")?.ifEmpty { null } ?: ALL) }
+        composable("guide?g={g}") { b -> CodexGuideScreen(nav, b.arguments?.getString("g")?.ifEmpty { null } ?: ALL) }
         composable("watch/{ch}?g={g}&from={from}") { b ->
             val a = b.arguments!!
             LivePlayerScreen(nav, a.getString("ch")!!, a.getString("g") ?: "", a.getString("from")?.toLongOrNull()?.takeIf { it > 0 })

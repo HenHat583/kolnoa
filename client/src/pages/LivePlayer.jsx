@@ -5,6 +5,7 @@
 //  Android plays TS channels directly.
 //  The seek bar spans the current programme (TV guide). Inside the local buffer it seeks; before it, on channels
 //  with catch-up, playback re-opens from the provider's archive at that moment ("from"), and LIVE returns.
+import { warmUsed } from './LiveTV.jsx';
 import { useEffect, useRef, useState } from 'react';
 import Hls from 'hls.js';
 import { Icon, Spinner, useSettings } from '../components.jsx';
@@ -27,7 +28,7 @@ const wallOf = (ms, ref) => {
   return `${d.getUTCFullYear()}-${pad(d.getUTCMonth() + 1)}-${pad(d.getUTCDate())}:${pad(d.getUTCHours())}-${pad(d.getUTCMinutes())}`;
 };
 // One id per browser tab: the engine stops this tab's previous channel before opening a new one (providers cap connections).
-const VIEWER = sessionStorage.getItem('kolnoa:viewer') || Math.random().toString(36).slice(2);
+export const VIEWER = sessionStorage.getItem('kolnoa:viewer') || Math.random().toString(36).slice(2);
 sessionStorage.setItem('kolnoa:viewer', VIEWER);
 
 export const toggleFullscreen = () => (document.fullscreenElement ? document.exitFullscreen() : document.documentElement.requestFullscreen().catch(() => {}));
@@ -79,6 +80,7 @@ export default function LivePlayer({ ch, full, art, title, subtitle, onBack, onE
         v.play();
       }, (e) => fail(e.message));
     } else if (NATIVE || (!from && !ff && sel.audio == null && sel.sub == null && Hls.isSupported())) {
+      warmUsed();
       req('POST', '/api/dvr', { ch: ch.id, viewer: VIEWER }).then((r) => {
         if (!live) return r.id && navigator.sendBeacon(`/api/live/${r.id}/release`);
         sessionId = r.id;

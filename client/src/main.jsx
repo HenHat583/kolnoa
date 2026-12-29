@@ -7,7 +7,8 @@ import './live.css';
 import { NavBar, TopBar, Spinner, Empty, Ambient } from './components.jsx';
 import { useRoute, href, restorePlace } from './lib/router.js';
 import { ALL } from './lib/tv.js';
-import { load, useStore } from './lib/store.js';
+import { preloadLive } from './pages/LiveTV.jsx';
+import { load, useStore, getState } from './lib/store.js';
 import { initPlatform, waitForEngine } from './lib/platform.js';
 import Board from './pages/Board.jsx';
 import Discover from './pages/Discover.jsx';
@@ -37,6 +38,7 @@ function App() {
   useLayoutEffect(() => { if (parts[0] !== 'player') restorePlace(); }, [parts[0], parts[1], parts[2], parts[3]]);
   // Like a TV box: open on the last channel watched (once per start, and only from the home screen).
   const resume = useStore((s) => (s.settings?.startOnLive && s.iptvSources?.length && s.tv?.recent?.[0]) || null);
+  useEffect(() => { if (profileId) preloadLive(getState()); }, [profileId]);
   useEffect(() => {
     if (resumed || !profileId) return;
     resumed = true;
