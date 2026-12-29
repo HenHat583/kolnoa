@@ -31,13 +31,24 @@ let next = null; // server-side only: what "available" refers to (the UI never g
 
 export const state = () => ({ current: VERSION, canInstall: canInstall(), ...st });
 
+async function fromWebsite() {
+  const web = 'https://github.com/HenHat583/kolnoa/releases';
+  const r = await fetch(`${web}/latest`, { method: 'HEAD', headers: { 'User-Agent': 'Kolnoa' }, signal: AbortSignal.timeout(15000) });
+  const tag = new URL(r.url).pathname.split('/').pop();
+  const v = parseVersion(tag).join('.');
+  const asset = (name) => ({ name, browser_download_url: `${web}/download/${tag}/${name}` });
+  return { tag_name: tag, body: '', html_url: r.url, assets: [asset(`Kolnoa-Setup-${v}.exe`), asset('SHA256SUMS.txt')] };
+}
+
 export async function check() {
   if (['checking', 'downloading', 'ready'].includes(st.status)) return state();
   st = { status: 'checking' };
   try {
     const r = await fetch(API, { headers: { Accept: 'application/vnd.github+json', 'User-Agent': 'Kolnoa' }, signal: AbortSignal.timeout(15000) });
-    if (!r.ok) throw new Error(`The update server answered ${r.status}`);
-    const rel = await r.json();
+    // The API allows 60 calls an hour per IP. When that runs out, the website still answers: /releases/latest
+    // redirects to /tag/vX.Y.Z, and the assets have fixed URLs.
+    const rel = r.ok ? await r.json() : (r.status === 403 || r.status === 429) && !process.env.KOLNOA_UPDATE_API ? await fromWebsite() : null;
+    if (!rel) throw new Error(`The update server answered ${r.status}`);
     const latest = parseVersion(rel.tag_name).join('.');
     if (!isNewer(latest, VERSION)) { next = null; st = { status: 'uptodate', checkedAt: Date.now() }; return state(); }
     const find = (name) => rel.assets?.find((a) => a.name === name);

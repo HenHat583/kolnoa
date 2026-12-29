@@ -96,7 +96,12 @@ object Updater {
         _s.value = S.Checking
         Store.scope.launch {
             _s.value = runCatching {
-                val rel = Http.getObj(api())
+                val rel = try { Http.getObj(api()) } catch (e: HttpError) {
+                    // The API allows 60 calls an hour per IP, and a shared phone-carrier IP runs out of them. The website
+                    // has no such limit: /releases/latest redirects to /tag/vX.Y.Z, and the assets have fixed URLs.
+                    if (e.status != 403 && e.status != 429) throw e
+                    return@runCatching fromWebsite()
+                }
                 val v = parts(rel.str("tag_name") ?: "")?.joinToString(".") ?: error("Unreadable release")
                 if (!isNewer(v, current)) { prefs.edit().putLong("last", System.currentTimeMillis()).apply(); return@runCatching S.UpToDate }
                 val name = "Kolnoa-${if (tv) "TV" else "Mobile"}-$v.apk"
@@ -107,6 +112,15 @@ object Updater {
                 S.Available(Info(v, cleanNotes(rel.str("body") ?: ""), apk.long("size") ?: 0, name, apk.str("browser_download_url")!!, sums.str("browser_download_url")!!))
             }.getOrElse { S.Failed(if (it is HttpError) "Couldn't check for updates (${it.status})." else "Couldn't check for updates: ${it.message}") }
         }
+    }
+
+    private suspend fun fromWebsite(): S = withContext(Dispatchers.IO) {
+        val web = "https://github.com/HenHat583/kolnoa/releases"
+        val tag = Http.client.newCall(Request.Builder().url("$web/latest").head().build()).execute().use { it.request.url.pathSegments.last() }
+        val v = parts(tag)?.joinToString(".") ?: error("Unreadable release")
+        if (!isNewer(v, current)) { prefs.edit().putLong("last", System.currentTimeMillis()).apply(); return@withContext S.UpToDate }
+        val name = "Kolnoa-${if (tv) "TV" else "Mobile"}-$v.apk"
+        S.Available(Info(v, "", 0, name, "$web/download/$tag/$name", "$web/download/$tag/SHA256SUMS.txt"))
     }
 
     private fun cleanNotes(s: String) = s.replace(Regex("[#*`]"), "").lines().map { it.trim() }.filter { it.isNotEmpty() }.take(30).joinToString("\n")
