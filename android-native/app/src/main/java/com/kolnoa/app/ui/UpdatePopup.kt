@@ -37,7 +37,11 @@ fun UpdatePopup() {
     val s by Updater.state.collectAsStateWithLifecycle()
     val info = when (val x = s) { is Updater.S.Available -> x.i; is Updater.S.Downloading -> x.i; is Updater.S.Ready -> x.i; else -> null }
     var open by remember { mutableStateOf<String?>(null) } // the version shown; it stays up through download and install
-    LaunchedEffect(info?.version) { info?.version?.let { if (open == null && Updater.popupWanted(it)) open = it } }
+    // Downloaded quietly on start: the pop-up appears only once the file is ready, and goes straight to the system install.
+    val ready = (s as? Updater.S.Ready)?.i?.version
+    LaunchedEffect(ready) { ready?.let { if (open == null && Updater.popupWanted(it)) open = it } }
+    val ctxAuto = LocalContext.current
+    LaunchedEffect(open) { if (open != null && (Updater.state.value as? Updater.S.Ready)?.needsPermission == false) Updater.install(ctxAuto) }
     val version = open ?: return
     val he = hebrewDevice()
     val t = { h: String, e: String -> if (he) h else e }

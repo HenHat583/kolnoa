@@ -66,7 +66,7 @@ object Updater {
         // start (nothing about it is kept), so the pop-up can offer it again.
         Store.scope.launch {
             delay(4_000)
-            if (_auto.value && System.currentTimeMillis() - prefs.getLong("last", 0) > RECHECK_MS) check()
+            if (_auto.value) check(autoDownload = true) // on every start: found -> downloaded quietly -> the install pops up
         }
     }
 
@@ -91,7 +91,7 @@ object Updater {
         return false
     }
 
-    fun check() {
+    fun check(autoDownload: Boolean = false) {
         if (_s.value.let { it is S.Checking || it is S.Downloading || it is S.Ready || it is S.Installing }) return
         _s.value = S.Checking
         Store.scope.launch {
@@ -111,6 +111,7 @@ object Updater {
                 if (apk == null || sums == null) error("Version $v is out, but its Android file isn't published yet. Try again later.")
                 S.Available(Info(v, cleanNotes(rel.str("body") ?: ""), apk.long("size") ?: 0, name, apk.str("browser_download_url")!!, sums.str("browser_download_url")!!))
             }.getOrElse { S.Failed(if (it is HttpError) "Couldn't check for updates (${it.status})." else "Couldn't check for updates: ${it.message}") }
+            if (autoDownload && _s.value is S.Available && popupWanted((_s.value as S.Available).i.version)) download()
         }
     }
 
