@@ -26,6 +26,7 @@ import android.media.AudioManager
 import android.view.WindowManager
 import kotlin.math.roundToInt
 import androidx.compose.runtime.*
+import kotlinx.coroutines.flow.first
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -188,12 +189,18 @@ fun Immersive() {
         val c = w?.let { WindowCompat.getInsetsController(it, view) }
         c?.hide(WindowInsetsCompat.Type.systemBars())
         c?.systemBarsBehavior = WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
-        if (!tv) act?.requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE
         onDispose {
             w?.let { it.attributes = it.attributes.apply { screenBrightness = WindowManager.LayoutParams.BRIGHTNESS_OVERRIDE_NONE } } // undo swipe brightness
+            if (!tv && act != null) turnNow(act, false) // (already upright when left by Back)
             c?.show(WindowInsetsCompat.Type.systemBars())
-            if (!tv) act?.requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED
         }
+    }
+    // Turn only once the card's dialog window is gone: with two windows up the system can't turn seamlessly and freezes
+    // the screen on a screenshot (~600 ms) instead.
+    if (!tv) LaunchedEffect(Unit) {
+        snapshotFlow { com.kolnoa.app.ui.Preview.req == null }.first { it }
+        kotlinx.coroutines.delay(80) // (the dialog window is removed a frame or two later)
+        (view.context as? Activity)?.let { turnNow(it, true) }
     }
 }
 
@@ -443,4 +450,36 @@ fun PickerDialog(title: String, sections: List<Pair<String?, List<TrackChoice>>>
     }
     // Again when the list changes under it (a guide that has just loaded): the remote goes to what is on now.
     LaunchedEffect(flat.size) { list.scrollToItem((at - 2).coerceAtLeast(0)); kotlinx.coroutines.delay(80); runCatching { first.requestFocus() } }
+}
+
+/** Phone, leaving a player: the screen turns upright first (seamless, the same picture), then the page under it comes
+ *  back already upright, so it never lays out sideways and turns again. */
+fun leavePlayer(nav: androidx.navigation.NavHostController, tv: Boolean) {
+    val act = nav.context.findActivity()
+    if (!tv && act != null) turnNow(act, false)
+    nav.popBackStack()
+}
+
+fun Context.findActivity(): Activity? {
+    var c: Context? = this
+    while (c is android.content.ContextWrapper) { if (c is Activity) return c; c = c.baseContext }
+    return null
+}
+
+/** Turn the screen without the system's rotating animation: seamless (the app's next frame simply is the turned one),
+ *  falling back to a crossfade where seamless isn't possible; the normal rotation animation comes back afterwards. */
+fun turnNow(act: Activity, landscape: Boolean) {
+    val want = if (landscape) ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE else ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED
+    if (act.requestedOrientation == want) return
+    val w = act.window
+    val had = w.attributes.flags and WindowManager.LayoutParams.FLAG_FULLSCREEN != 0
+    w.attributes = w.attributes.apply {
+        rotationAnimation = if (android.os.Build.VERSION.SDK_INT >= 26) WindowManager.LayoutParams.ROTATION_ANIMATION_SEAMLESS else WindowManager.LayoutParams.ROTATION_ANIMATION_CROSSFADE
+    }
+    w.addFlags(WindowManager.LayoutParams.FLAG_FULLSCREEN) // (rotationAnimation only counts on full-screen windows)
+    act.requestedOrientation = want
+    w.decorView.postDelayed({
+        w.attributes = w.attributes.apply { rotationAnimation = WindowManager.LayoutParams.ROTATION_ANIMATION_ROTATE }
+        if (!had) w.clearFlags(WindowManager.LayoutParams.FLAG_FULLSCREEN)
+    }, 900)
 }

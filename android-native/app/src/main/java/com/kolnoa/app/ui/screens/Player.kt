@@ -416,6 +416,7 @@ fun PlayerScreen(nav: NavHostController, type: String, id: String, videoId: Stri
             override fun onRenderedFirstFrame() {
                 // Audio can advance while the video decoder is stuck. Only a picture stops the timer.
                 if (!debridClip(streamNow, player.duration)) started = true
+                Preview.req = null // a card handed this player on: its picture is on this screen now, the card can go
             }
             override fun onTracksChanged(tracks: androidx.media3.common.Tracks) { tracksKnown = !tracks.isEmpty }
             override fun onPlaybackStateChanged(state: Int) {
@@ -461,13 +462,13 @@ fun PlayerScreen(nav: NavHostController, type: String, id: String, videoId: Stri
 
     // ---- controls
     var controls by remember { mutableStateOf(true) }
-    var menu by remember { mutableStateOf(panelArg) } // "episodes" / "about" (the side panel) or a picker
+    var menu by remember { mutableStateOf<String?>(null) } // "episodes" / "about" (the side panel) or a picker; never open on arrival
     BackHandler(menu == "episodes" || menu == "about") { menu = null }
     var lastInput by remember { mutableLongStateOf(System.currentTimeMillis()) }
     val bump = { controls = true; lastInput = System.currentTimeMillis() }
     LaunchedEffect(lastInput, playing, menu) {
         if (!playing || menu != null) return@LaunchedEffect
-        delay(4000); controls = false
+        delay(3000); controls = false
     }
     val root = remember { FocusRequester() }
     val playBtn = remember { FocusRequester() }
@@ -479,7 +480,7 @@ fun PlayerScreen(nav: NavHostController, type: String, id: String, videoId: Stri
         when {
             menu != null -> menu = null
             tv && controls && playing -> controls = false
-            else -> nav.popBackStack()
+            else -> leavePlayer(nav, tv)
         }
     }
 
@@ -501,7 +502,8 @@ fun PlayerScreen(nav: NavHostController, type: String, id: String, videoId: Stri
             }
             .pointerInput(Unit) {
                 detectTapGestures(
-                    onTap = { if (menu == null) { controls = !controls; lastInput = System.currentTimeMillis() } },
+                    // A tap shows / hides the controls; with the side panel open, a tap beside it closes it.
+                    onTap = { if (menu == "episodes" || menu == "about") menu = null else if (menu == null) { controls = !controls; lastInput = System.currentTimeMillis() } },
                     onDoubleTap = { o -> val w = size.width; if (o.x < w / 3) seekBy(-10_000) else if (o.x > w * 2 / 3) seekBy(10_000) else toggle() },
                 )
             }
@@ -555,7 +557,7 @@ fun PlayerScreen(nav: NavHostController, type: String, id: String, videoId: Stri
                     Modifier.fillMaxWidth().background(Brush.verticalGradient(listOf(Color(0xB30A0B0E), Color.Transparent))).padding(start = if (tv) 40.dp else 12.dp, end = 40.dp, top = if (tv) 26.dp else 14.dp, bottom = 40.dp),
                     verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
-                    if (!tv) IconBtn(Icons.AutoMirrored.Rounded.ArrowBack, "Back", { nav.popBackStack() })
+                    if (!tv) IconBtn(Icons.AutoMirrored.Rounded.ArrowBack, "Back", { leavePlayer(nav, tv) })
                     Text(title, color = K.text, fontSize = 19.sp, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
                 }
                 Column(

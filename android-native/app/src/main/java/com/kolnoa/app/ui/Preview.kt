@@ -291,29 +291,26 @@ private fun Card(nav: NavHostController, req: Preview.Req) {
     val grow = remember { Animatable(0f) }
     val scope = rememberCoroutineScope()
     var leaving by remember { mutableStateOf(false) }
-    var turned by remember { mutableStateOf(false) } // a phone held upright: the portal turns the picture to landscape
-    val rotatedAway = turned && screenBox?.let { it.width > it.height } == true // the screen did turn: the player under it shows
-    var dialogWindow by remember { mutableStateOf<android.view.Window?>(null) }
     // Back into the poster it came from, quicker than it came; Browse lets it go over the page that opens under it.
     val close = { if (!full && !leaving) { leaving = true; scope.launch { open.animateTo(0f, tween(200, easing = EaseOutStrong)); Preview.req = null } } }
     val browse = { if (!full && !leaving) { leaving = true; nav.navigate(Routes.detail(type, id)); scope.launch { delay(90); grow.animateTo(1f, tween(180)); Preview.req = null } } }
     val watch = { panel: Boolean ->
         val s = streams.getOrNull(at)
-        val p = if (panel) "episodes" else null
+        val p: String? = null // (the player opens on the video alone; its episodes button opens the list)
         if (videoId != null && !full && !leaving) when {
             s != null -> {
                 full = true
-                turned = !tv && !calm && screenBox?.let { it.height > it.width } == true
                 scope.launch {
                     // Weak boxes (calmMotion): straight to the player, the card just fades over it.
                     if (!calm) grow.animateTo(1f, tween(PORTAL_MS, easing = PORTAL)) { player.volume = value }
-                    if (turned) landscapeNow(ctx.findActivity(), dialogWindow)
                     Log.i(PlayerLog.TAG, "handoff pos=${player.currentPosition} state=${player.playbackState} playing=${player.isPlaying}")
                     Handoff.give(Handoff.Given(player, "$type/$id/$videoId", streamKey(s), showing))
                     handed = true // Back during the animation must still release the card's player.
                     nav.navigate(Routes.player(type, id, videoId, stream = b64(s), panel = p))
-                    // The player screen sits under the dialog now, on the same picture: give it a moment to draw, then go.
-                    if (calm) grow.animateTo(1f, tween(220)) else delay(300)
+                    // The player screen sits under the dialog now: the card stays until the player's own surface has drawn the
+                    // picture (it clears Preview.req on its first frame), so nothing goes black or stalls; a slow one is let go.
+                    if (calm) grow.animateTo(1f, tween(220))
+                    delay(1500)
                     Preview.req = null
                 }
             }
@@ -335,8 +332,6 @@ private fun Card(nav: NavHostController, req: Preview.Req) {
 
     Dialog(close, DialogProperties(usePlatformDefaultWidth = false, decorFitsSystemWindows = false)) {
         BareWindow()
-        val dw = (androidx.compose.ui.platform.LocalView.current.parent as? androidx.compose.ui.window.DialogWindowProvider)?.window
-        SideEffect { dialogWindow = dw }
         // What it is, on the picture on a TV, under it on a phone.
         val body: @Composable ColumnScope.() -> Unit = {
             TitleLogo(meta, if (tv) 84.dp else 64.dp, Modifier.arrive(1), if (tv) 36 else 28)
@@ -354,7 +349,7 @@ private fun Card(nav: NavHostController, req: Preview.Req) {
             }
         }
         Box(Modifier.fillMaxSize().onGloballyPositioned { screenBox = it.boundsInWindow() }
-            .drawBehind { if (!rotatedAway) drawRect(K.bg.copy(alpha = ((0.86f + 0.14f * g) * open.value * (1 - fade)).coerceIn(0f, 1f))) }.onTap(close), contentAlignment = Alignment.Center) {
+            .drawBehind { drawRect(K.bg.copy(alpha = ((0.86f + 0.14f * g) * open.value * (1 - fade)).coerceIn(0f, 1f))) }.onTap(close), contentAlignment = Alignment.Center) {
             Column(
                 Modifier
                     .widthIn(max = if (tv) 1100.dp else 640.dp).fillMaxWidth(if (tv) 0.86f else 0.94f)
@@ -367,18 +362,14 @@ private fun Card(nav: NavHostController, req: Preview.Req) {
                         val m = mediaBox
                         val sc = screenBox
                         if (c != null && m != null && sc != null && g > 0f) {
-                            // A phone held upright: the picture turns as it grows, landing exactly where the landscape player
-                            // will be; the screen then switches to landscape without its rotation animation (same picture).
-                            val turn = turned && sc.height > sc.width
-                            val k = if (turn) minOf(sc.height / m.width, sc.width / m.height) else minOf(sc.width / m.width, sc.height / m.height)
+                            val k = minOf(sc.width / m.width, sc.height / m.height) // fitted: 16:9 fills a TV, sits mid-screen on a phone
                             val z = 1 + (k - 1) * g
                             scaleX = z; scaleY = z
-                            if (turn) rotationZ = 90f * g
                             // the media box's centre travels to the screen's, the card scaling about its own centre
                             translationX = (m.center.x + (sc.center.x - m.center.x) * g) - c.center.x - z * (m.center.x - c.center.x)
                             translationY = (m.center.y + (sc.center.y - m.center.y) * g) - c.center.y - z * (m.center.y - c.center.y)
                         }
-                        alpha = p.coerceIn(0f, 1f) * (1 - fade) * (if (rotatedAway) 0f else 1f)
+                        alpha = p.coerceIn(0f, 1f) * (1 - fade)
                     }
                     .clip(RoundedCornerShape((24f * (1 - g)).dp)).background(K.surface.copy(alpha = 1 - g))
                     .onTap {}, // taps on the card don't close it
@@ -404,31 +395,6 @@ private fun Card(nav: NavHostController, req: Preview.Req) {
                         .graphicsLayer { alpha = (1 - g * 3).coerceIn(0f, 1f) }.height(300.dp).verticalScroll(rememberScrollState()).padding(start = 22.dp, end = 22.dp, bottom = 24.dp), // (fixed: the card keeps its shape as the details come in)
                     verticalArrangement = Arrangement.spacedBy(10.dp), content = body)
             }
-        }
-    }
-}
-
-fun android.content.Context.findActivity(): android.app.Activity? {
-    var c: android.content.Context? = this
-    while (c is android.content.ContextWrapper) { if (c is android.app.Activity) return c; c = c.baseContext }
-    return null
-}
-
-/** The portal ended turned (the picture already lies as landscape shows it): switch the screen to landscape with a jump cut
- *  instead of the rotation animation, so nothing visibly moves; the normal rotation comes back for the way out. */
-private fun landscapeNow(act: android.app.Activity?, dialog: android.view.Window?) {
-    val ws = listOfNotNull(act?.window, dialog)
-    val had = act?.window?.attributes?.flags?.and(android.view.WindowManager.LayoutParams.FLAG_FULLSCREEN) != 0
-    for (w in ws) {
-        w.attributes = w.attributes.apply { rotationAnimation = android.view.WindowManager.LayoutParams.ROTATION_ANIMATION_JUMPCUT }
-        w.addFlags(android.view.WindowManager.LayoutParams.FLAG_FULLSCREEN) // (rotationAnimation only counts on full-screen windows)
-    }
-    act?.requestedOrientation = android.content.pm.ActivityInfo.SCREEN_ORIENTATION_LANDSCAPE
-    Store.scope.launch {
-        delay(1500)
-        act?.window?.let { w ->
-            w.attributes = w.attributes.apply { rotationAnimation = android.view.WindowManager.LayoutParams.ROTATION_ANIMATION_ROTATE }
-            if (!had) w.clearFlags(android.view.WindowManager.LayoutParams.FLAG_FULLSCREEN)
         }
     }
 }
