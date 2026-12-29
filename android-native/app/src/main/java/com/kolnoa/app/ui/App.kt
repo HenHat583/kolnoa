@@ -137,7 +137,7 @@ private fun AppNav() {
         if (tv) AnimatedVisibility(shell, enter = fadeIn(tween(200, 80)), exit = fadeOut(tween(80))) { SideNav(route, hasUpdate) {
             if (it == route) focus.moveFocus(FocusDirection.Right) else { enterPage = true; go(nav, it) }
         } }
-        else AnimatedVisibility(shell, Modifier.align(Alignment.BottomCenter), enter = slideInVertically(Motion.slow()) { it }, exit = slideOutVertically(tween(160)) { it }) { BottomBar(route, hasUpdate) { go(nav, it) } }
+        else if (!watching) AnimatedVisibility(shell, Modifier.align(Alignment.BottomCenter), enter = slideInVertically(Motion.slow()) { it }, exit = slideOutVertically(tween(160)) { it }) { BottomBar(route, hasUpdate) { go(nav, it) } }
     }
 }
 

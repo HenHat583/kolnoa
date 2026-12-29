@@ -40,6 +40,10 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.input.key.*
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalConfiguration
+import android.content.res.Configuration
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.withTimeoutOrNull
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -133,8 +137,10 @@ fun PlayerScreen(nav: NavHostController, type: String, id: String, videoId: Stri
     val given = remember {
         givenB64?.let(::unb64) ?: if (resuming && startAt.doubleValue > 0) itemState?.obj("lastStream")?.takeIf { it.str("videoId") == videoId }?.obj("stream") else null
     }
-    var meta by remember { mutableStateOf<J?>(null) }
-    LaunchedEffect(Unit) { meta = runCatching { Addons.meta(st.addons, type, id) }.getOrNull() }
+    // Phone, from a card: its details (the backdrop is on screen at once) and where Back goes.
+    val back = remember { Preview.back.also { Preview.back = null }?.takeIf { it.str("id") == id } }
+    var meta by remember { mutableStateOf(back) }
+    LaunchedEffect(Unit) { meta = runCatching { Addons.meta(st.addons, type, id) }.getOrNull() ?: meta }
     val videos = remember(meta) { sortVideos(meta?.objs("videos") ?: emptyList()) }
     val video = videos.firstOrNull { it.str("id") == videoId }
     val next = remember(videos) {
@@ -147,6 +153,7 @@ fun PlayerScreen(nav: NavHostController, type: String, id: String, videoId: Stri
     var idx by remember { mutableIntStateOf(0) }
     // The card already faded in this frame. Do not play the loading overlay again on handoff.
     var started by remember { mutableStateOf(adopted?.hasFrame == true) }
+    var frameHere by remember { mutableStateOf(false) } // a frame drawn on this screen's own surface
     var tracksKnown by remember { mutableStateOf(false) } // the source's tracks are read (during loading, before it plays)
     var loadedKey by remember { mutableStateOf<String?>(null) } // the source the player was given (load / the adopted preview)
     var exhausted by remember { mutableStateOf(false) }
@@ -389,7 +396,7 @@ fun PlayerScreen(nav: NavHostController, type: String, id: String, videoId: Stri
         // (Not a card's player that is idle: not prepared yet, or failed. Play starts nothing there; it loads like any other.)
         if (adopted != null && loadedKey == null && streamKey(stream) == adopted.streamKey && player.playbackState != Player.STATE_IDLE) {
             loadedKey = adopted.streamKey
-            player.volume = 1f; player.playWhenReady = true
+            player.volume = if (tv) 1f else 0f; player.playWhenReady = true // (phone: the sound comes with the picture)
             Log.i(PlayerLog.TAG, "adopted pos=${player.currentPosition} state=${player.playbackState} muted=${player.volume == 0f}")
             started = adopted.hasFrame // audio alone can play even when the decoder can't show this video
             return@LaunchedEffect
@@ -415,7 +422,7 @@ fun PlayerScreen(nav: NavHostController, type: String, id: String, videoId: Stri
             override fun onPlayerError(error: PlaybackException) { if (!started || error.errorCode in 2000..2999) failed() }
             override fun onRenderedFirstFrame() {
                 // Audio can advance while the video decoder is stuck. Only a picture stops the timer.
-                if (!debridClip(streamNow, player.duration)) started = true
+                if (!debridClip(streamNow, player.duration)) { started = true; frameHere = true }
                 Preview.req = null // a card handed this player on: its picture is on this screen now, the card can go
             }
             override fun onTracksChanged(tracks: androidx.media3.common.Tracks) { tracksKnown = !tracks.isEmpty }
@@ -476,11 +483,41 @@ fun PlayerScreen(nav: NavHostController, type: String, id: String, videoId: Stri
     val swipe = remember { SwipeLevel() }
     val seekBy = { d: Long -> player.seekTo((player.currentPosition + d).coerceIn(0, if (player.duration > 0) player.duration - 1000 else Long.MAX_VALUE)); bump() }
     val toggle = { if (player.isPlaying) player.pause() else player.play(); bump() }
+    // Phone: the picture only ever shows in landscape. Until it is there (turning, loading, a source switch) and again on
+    // Back, the title's backdrop fills the screen with a small spinner; the video crosses in over it in 200 ms.
+    val landscape = LocalConfiguration.current.orientation == Configuration.ORIENTATION_LANDSCAPE
+    val landNow by rememberUpdatedState(landscape)
+    var closing by remember { mutableStateOf(false) }
+    var ready by remember { mutableStateOf(false) }
+    // The video's surface exists only once the screen is landscape (no frame can be shown upright, even while Android
+    // is still turning the screen); its own first frame then lifts the backdrop.
+    val surfaceOn = tv || (landscape && !closing)
+    LaunchedEffect(surfaceOn) { if (!surfaceOn) frameHere = false }
+    LaunchedEffect(surfaceOn && frameHere && started) {
+        if (!(surfaceOn && frameHere && started)) { ready = false; return@LaunchedEffect }
+        delay(150) // (the turn has settled)
+        ready = true; player.volume = 1f
+    }
+    val cover = !tv && (!ready || closing)
+    if (back != null) LaunchedEffect(Unit) { repeat(2) { withFrameNanos {} }; Preview.req = null } // its backdrop is on screen: the card's can go
+    fun exit() {
+        if (tv) return leavePlayer(nav, tv)
+        if (closing) return
+        closing = true; player.volume = 0f
+        scope.launch {
+            withFrameNanos {}; withFrameNanos {} // the backdrop is drawn before the screen turns
+            nav.context.findActivity()?.let { turnNow(it, false) }
+            withTimeoutOrNull(1500) { snapshotFlow { landNow }.first { !it } }
+            // The card first, over this backdrop; this screen goes once the card has drawn (a slow card keeps the backdrop).
+            back?.let { Preview.open(it, null); repeat(3) { withFrameNanos {} } }
+            nav.popBackStack()
+        }
+    }
     BackHandler {
         when {
             menu != null -> menu = null
             tv && controls && playing -> controls = false
-            else -> leavePlayer(nav, tv)
+            else -> exit()
         }
     }
 
@@ -509,7 +546,7 @@ fun PlayerScreen(nav: NavHostController, type: String, id: String, videoId: Stri
             }
             .swipeLevels(ctx, swipe, !tv),
     ) {
-        VideoSurface(player, Modifier.fillMaxSize(), (st.settings.num("subtitlesSize") ?: 100.0).toFloat() / 100f, raised = controls, ownSubs = !refHidden)
+        VideoSurface(player, Modifier.fillMaxSize(), (st.settings.num("subtitlesSize") ?: 100.0).toFloat() / 100f, raised = controls, ownSubs = !refHidden, show = surfaceOn)
         ExtSubtitles(player, cues, (st.settings.num("subtitlesSize") ?: 100.0).toFloat() / 100f, raised = controls, Modifier.fillMaxSize())
         SwipeLevelBar(swipe)
 
@@ -517,7 +554,17 @@ fun PlayerScreen(nav: NavHostController, type: String, id: String, videoId: Stri
         // When the picture comes it leaves through black (art -> black -> video), not with a hard cut.
         val calm = calmMotion()
         val leave by animateFloatAsState(if (started) 1f else 0f, if (started) tween(if (calm) 360 else 620, easing = LinearEasing) else tween(0), label = "heroLeave")
-        if (!exhausted && leave < 1f) Box(Modifier.fillMaxSize().graphicsLayer { alpha = (2 - leave * 2).coerceIn(0f, 1f) }) {
+        if (!tv) {
+            val coverA by animateFloatAsState(if (cover) 1f else 0f, if (cover) tween(0) else tween(200, easing = LinearEasing), label = "cover")
+            val none = list?.isEmpty() == true
+            // (full at once when asked for: the animated value is a frame late, and the surface is already hidden then)
+            if ((cover || coverA > 0f) && (!exhausted || closing)) PlayerBackdrop(meta, Modifier.fillMaxSize().graphicsLayer { alpha = if (cover) 1f else coverA }, spinner = !none) {
+                if (none && !closing) Column(Modifier.align(Alignment.Center).clip(RoundedCornerShape(16.dp)).background(K.glass).padding(20.dp), horizontalAlignment = Alignment.CenterHorizontally) {
+                    Text("No sources found", color = K.text, fontSize = 19.sp, fontWeight = FontWeight.SemiBold)
+                    Text("None of your addons has a stream for this title.", color = K.muted, fontSize = 14.sp)
+                }
+            } else if (buffering && !exhausted) Spinner(Modifier.align(Alignment.Center), 52.dp)
+        } else if (!exhausted && leave < 1f) Box(Modifier.fillMaxSize().graphicsLayer { alpha = (2 - leave * 2).coerceIn(0f, 1f) }) {
             meta?.let { large(backdropOf(it)) }?.let { FadeImage(it, null, Modifier.fillMaxSize().graphicsLayer { alpha = 0.6f }) }
             Box(Modifier.fillMaxSize().background(Brush.horizontalGradient(0f to Color(0xB30A0B0E), 0.7f to Color.Transparent)))
             Box(Modifier.fillMaxSize().background(Brush.verticalGradient(0.3f to Color.Transparent, 1f to Color(0xE60A0B0E))))
@@ -544,20 +591,20 @@ fun PlayerScreen(nav: NavHostController, type: String, id: String, videoId: Stri
                 .padding(horizontal = 18.dp, vertical = 9.dp), color = K.text, fontSize = 14.sp, fontWeight = FontWeight.Medium)
         }
         // Small corner note while a source is being tried.
-        if (stream != null && !started && !exhausted) Column(
+        if (stream != null && !started && !exhausted && !closing) Column(
             Modifier.align(Alignment.TopEnd).padding(if (tv) 40.dp else 20.dp).clip(RoundedCornerShape(16.dp)).background(K.glass).padding(horizontal = 16.dp, vertical = 11.dp).widthIn(max = 320.dp),
         ) {
             Text("Source ${idx + 1} of ${list?.size ?: 1} · ${streamName(stream)}", color = K.text, fontSize = 13.sp, lineHeight = 17.sp, fontWeight = FontWeight.Medium, maxLines = 2, overflow = TextOverflow.Ellipsis)
             if (untried().isNotEmpty()) Text(if (left > 0) "Trying the next one in ${left}s" else "Switching…", color = K.muted, fontSize = 12.sp)
         }
 
-        AnimatedVisibility(controls, Modifier.fillMaxSize(), enter = fadeIn(tween(160)), exit = fadeOut(tween(220))) {
+        AnimatedVisibility(controls && !cover, Modifier.fillMaxSize(), enter = fadeIn(tween(160)), exit = fadeOut(tween(220))) {
             Box(Modifier.fillMaxSize()) {
                 Row(
                     Modifier.fillMaxWidth().background(Brush.verticalGradient(listOf(Color(0xB30A0B0E), Color.Transparent))).padding(start = if (tv) 40.dp else 12.dp, end = 40.dp, top = if (tv) 26.dp else 14.dp, bottom = 40.dp),
                     verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
-                    if (!tv) IconBtn(Icons.AutoMirrored.Rounded.ArrowBack, "Back", { leavePlayer(nav, tv) })
+                    if (!tv) IconBtn(Icons.AutoMirrored.Rounded.ArrowBack, "Back", { exit() })
                     Text(title, color = K.text, fontSize = 19.sp, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
                 }
                 Column(

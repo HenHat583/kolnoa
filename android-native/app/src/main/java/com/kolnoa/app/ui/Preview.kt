@@ -66,6 +66,8 @@ object Preview {
     data class Req(val meta: J, val from: Rect?)
     var req by mutableStateOf<Req?>(null)
     fun open(meta: J, from: Rect?) { req = Req(meta, from) }
+    /** Phone: the title Watch left from; Back in the player brings this card back. */
+    var back: J? = null
 
     /** Resting on a poster for a few seconds: details and sources are asked for (cached by Addons) and the first source
      *  warmed up in the engine, so the card and the player open on something already loading. */
@@ -187,6 +189,10 @@ private fun Card(nav: NavHostController, req: Preview.Req) {
     var metaReady by remember { mutableStateOf(false) }
     LaunchedEffect(Unit) { runCatching { Addons.meta(st.addons, type, id) }.getOrNull()?.let { meta = it }; metaReady = true }
     val item = st.library[id]
+    // The backdrop in memory from the start (the card's own image goes once its video plays): Watch on a phone shows it
+    // full screen at once (PlayerBackdrop).
+    val art = large(backdropOf(meta)) ?: meta.str("poster")
+    LaunchedEffect(art) { if (!tv && art != null) coil3.SingletonImageLoader.get(ctx).enqueue(coil3.request.ImageRequest.Builder(ctx).data(art).size(1280, 720).build()) }
     val videoId = remember(meta) { videoOf(meta, item) }
     val video = sortVideos(meta.objs("videos")).firstOrNull { it.str("id") == videoId }.takeIf { seriesOf(meta) }
     val state = item?.obj("state")
@@ -291,6 +297,7 @@ private fun Card(nav: NavHostController, req: Preview.Req) {
     val grow = remember { Animatable(0f) }
     val scope = rememberCoroutineScope()
     var leaving by remember { mutableStateOf(false) }
+    var cover by remember { mutableStateOf(false) } // phone Watch: the whole window is the backdrop
     // Back into the poster it came from, quicker than it came; Browse lets it go over the page that opens under it.
     val close = { if (!full && !leaving) { leaving = true; scope.launch { open.animateTo(0f, tween(200, easing = EaseOutStrong)); Preview.req = null } } }
     val browse = { if (!full && !leaving) { leaving = true; nav.navigate(Routes.detail(type, id)); scope.launch { delay(90); grow.animateTo(1f, tween(180)); Preview.req = null } } }
@@ -298,6 +305,23 @@ private fun Card(nav: NavHostController, req: Preview.Req) {
         val s = streams.getOrNull(at)
         val p: String? = null // (the player opens on the video alone; its episodes button opens the list)
         if (videoId != null && !full && !leaving) when {
+            !tv && (s != null || fetched) -> {
+                // Phone, like Netflix: the screen turns to landscape at once and the card goes; the player screen shows the
+                // backdrop there until its picture comes. The video is never shown upright (no portal on a phone).
+                full = true
+                if (s != null) {
+                    Log.i(PlayerLog.TAG, "handoff pos=${player.currentPosition} state=${player.playbackState} playing=${player.isPlaying}")
+                    Handoff.give(Handoff.Given(player, "$type/$id/$videoId", streamKey(s), showing))
+                    handed = true
+                }
+                // This card turns into the backdrop at once; the player screen opens under it and lets it go once its own
+                // backdrop is on screen (Preview.req), then turns the screen (with this window up, the card would be laid
+                // out sideways for a moment).
+                cover = true
+                Preview.back = meta
+                nav.navigate(Routes.player(type, id, videoId, stream = s?.let(::b64), panel = p))
+                scope.launch { delay(4000); Preview.req = null } // (a player that never draws doesn't keep it)
+            }
             s != null -> {
                 full = true
                 scope.launch {
@@ -396,6 +420,22 @@ private fun Card(nav: NavHostController, req: Preview.Req) {
                     verticalArrangement = Arrangement.spacedBy(10.dp), content = body)
             }
         }
+        if (cover) PlayerBackdrop(meta, Modifier.fillMaxSize())
+    }
+}
+
+/** Phone, Watch to Back: the title's backdrop full-bleed with a small spinner, what shows while the screen turns and the
+ *  picture loads (the card and the player screen both draw it, so their hand-over can't be seen). */
+@Composable
+fun PlayerBackdrop(meta: J?, modifier: Modifier, spinner: Boolean = true, content: @Composable BoxScope.() -> Unit = {}) {
+    Box(modifier.background(Brush.radialGradient(listOf(Color(0xFF343842), K.surface)))) {
+        val ctx = LocalContext.current
+        // The size the card preloaded: the same copy, already in memory, shows at once (a full-size decode took ~1 s).
+        meta?.let { large(backdropOf(it)) ?: it.str("poster") }?.let { url ->
+            AsyncImage(remember(url) { coil3.request.ImageRequest.Builder(ctx).data(url).size(1280, 720).build() }, null, Modifier.fillMaxSize(), contentScale = ContentScale.Crop)
+        }
+        if (spinner) Spinner(Modifier.align(Alignment.Center), 36.dp)
+        content()
     }
 }
 

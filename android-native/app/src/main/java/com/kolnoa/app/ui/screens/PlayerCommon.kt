@@ -108,7 +108,7 @@ object Players {
 /** ExoPlayer's surface + subtitle renderer; controls are drawn in Compose on top. */
 @OptIn(UnstableApi::class)
 @Composable
-fun VideoSurface(player: ExoPlayer, modifier: Modifier = Modifier, subtitleScale: Float = 1f, resize: Int = PlayerPrefs.resize, raised: Boolean = false, ownSubs: Boolean = true) {
+fun VideoSurface(player: ExoPlayer, modifier: Modifier = Modifier, subtitleScale: Float = 1f, resize: Int = PlayerPrefs.resize, raised: Boolean = false, ownSubs: Boolean = true, show: Boolean = true) {
     AndroidView(
         factory = { ctx ->
             PlayerView(ctx).apply {
@@ -128,6 +128,7 @@ fun VideoSurface(player: ExoPlayer, modifier: Modifier = Modifier, subtitleScale
             it.player = player; it.resizeMode = resize
             it.subtitleView?.setBottomPaddingFraction(if (raised) 0.24f else SubtitleView.DEFAULT_BOTTOM_PADDING_FRACTION)
             it.subtitleView?.visibility = if (ownSubs) android.view.View.VISIBLE else android.view.View.GONE // the track still decodes (sync reference)
+            it.videoSurfaceView?.visibility = if (show) android.view.View.VISIBLE else android.view.View.INVISIBLE // (no surface: nothing can show)
         },
         modifier = modifier,
     )
@@ -195,12 +196,15 @@ fun Immersive() {
             c?.show(WindowInsetsCompat.Type.systemBars())
         }
     }
-    // Turn only once the card's dialog window is gone: with two windows up the system can't turn seamlessly and freezes
-    // the screen on a screenshot (~600 ms) instead.
+    // Turn once the card's dialog window is gone and this screen (the backdrop, never the video: see PlayerScreen) has been
+    // put on screen: Android holds the last shown frame while every window redraws turned, so that frame must be ours.
     if (!tv) LaunchedEffect(Unit) {
         snapshotFlow { com.kolnoa.app.ui.Preview.req == null }.first { it }
-        kotlinx.coroutines.delay(80) // (the dialog window is removed a frame or two later)
-        (view.context as? Activity)?.let { turnNow(it, true) }
+        repeat(3) { androidx.compose.runtime.withFrameNanos {} }
+        (view.context as? Activity)?.let { act -> // (hidden while the card's window had focus: the status bar stayed)
+            act.window?.let { WindowCompat.getInsetsController(it, view).hide(WindowInsetsCompat.Type.systemBars()) }
+            turnNow(act, true)
+        }
     }
 }
 
@@ -474,7 +478,7 @@ fun turnNow(act: Activity, landscape: Boolean) {
     val w = act.window
     val had = w.attributes.flags and WindowManager.LayoutParams.FLAG_FULLSCREEN != 0
     w.attributes = w.attributes.apply {
-        rotationAnimation = if (android.os.Build.VERSION.SDK_INT >= 26) WindowManager.LayoutParams.ROTATION_ANIMATION_SEAMLESS else WindowManager.LayoutParams.ROTATION_ANIMATION_CROSSFADE
+        rotationAnimation = WindowManager.LayoutParams.ROTATION_ANIMATION_JUMPCUT
     }
     w.addFlags(WindowManager.LayoutParams.FLAG_FULLSCREEN) // (rotationAnimation only counts on full-screen windows)
     act.requestedOrientation = want
