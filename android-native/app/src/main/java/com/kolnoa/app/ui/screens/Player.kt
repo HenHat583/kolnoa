@@ -130,7 +130,8 @@ fun PlayerScreen(nav: NavHostController, type: String, id: String, videoId: Stri
     var keep by remember { mutableStateOf(flown) }
     // Its very picture comes along (BobTV Carried): the card's SurfaceTexture is shown here, the decoder never switches surface.
     val carried = remember { if (flown) adopted?.texture?.takeIf { it.isAvailable && it.surfaceTexture != null } else null }
-    DisposableEffect(Unit) { onDispose { player.release() } }
+    var handedBack by remember { mutableStateOf(false) } // (phone: Back gave this player to the card again)
+    DisposableEffect(Unit) { onDispose { if (!handedBack) player.release() } }
     Immersive()
     LaunchedEffect(Unit) { LiveWarm.release() } // a film takes over: the channel warmed at launch is given back
 
@@ -342,7 +343,7 @@ fun PlayerScreen(nav: NavHostController, type: String, id: String, videoId: Stri
         val s = stream ?: return
         s.str("ytId")?.let { yt ->
             runCatching { ctx.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse("https://www.youtube.com/watch?v=$yt"))) }
-            nav.popBackStack(); return
+            (nav.context.findActivity() as? com.kolnoa.app.PlayerActivity)?.takeIf { nav.previousBackStackEntry == null }?.finish() ?: nav.popBackStack(); return
         }
         val (url, headers) = streamUrl(s)
         val pos = if (keepPosition) player.currentPosition else (startAt.doubleValue * 1000).toLong()
@@ -424,8 +425,9 @@ fun PlayerScreen(nav: NavHostController, type: String, id: String, videoId: Stri
     }
     DisposableEffect(Unit) {
         val l = object : Player.Listener {
-            override fun onPlayerError(error: PlaybackException) { if (!started || error.errorCode in 2000..2999) failed() }
+            override fun onPlayerError(error: PlaybackException) { if (!handedBack && (!started || error.errorCode in 2000..2999)) failed() }
             override fun onRenderedFirstFrame() {
+                if (handedBack) return // (the card's own first frame: this screen is closing)
                 // Audio can advance while the video decoder is stuck. Only a picture stops the timer.
                 if (!debridClip(streamNow, player.duration)) { started = true; frameHere = true }
                 // A card handed this player on: its picture is on this screen now, the card can go (flown: a few frames
@@ -434,6 +436,7 @@ fun PlayerScreen(nav: NavHostController, type: String, id: String, videoId: Stri
             }
             override fun onTracksChanged(tracks: androidx.media3.common.Tracks) { tracksKnown = !tracks.isEmpty }
             override fun onPlaybackStateChanged(state: Int) {
+                if (handedBack) return
                 // Watch can be pressed before the card has even learned the duration.
                 if ((state == Player.STATE_READY || state == Player.STATE_ENDED) && debridClip(streamNow, player.duration)) {
                     player.pause()
@@ -479,6 +482,11 @@ fun PlayerScreen(nav: NavHostController, type: String, id: String, videoId: Stri
     var menu by remember { mutableStateOf<String?>(null) } // "episodes" / "about" (the side panel) or a picker; never open on arrival
     BackHandler(menu == "episodes" || menu == "about") { menu = null }
     var lastInput by remember { mutableLongStateOf(System.currentTimeMillis()) }
+    // Phone, carried into PlayerActivity (BobTV ground() first, buildUi later): its first frames are the picture alone, which
+    // Android waits for before it turns the screen; the controls and the subtitle view come once the turn is done (traced:
+    // composing and drawing them first cost a cold start ~250 ms of that wait).
+    var dressed by remember { mutableStateOf(carried == null) }
+    if (!dressed) LaunchedEffect(Unit) { repeat(3) { withFrameNanos {} }; delay(350); dressed = true; lastInput = System.currentTimeMillis() }
     val bump = { controls = true; lastInput = System.currentTimeMillis() }
     LaunchedEffect(lastInput, playing, menu) {
         if (!playing || menu != null) return@LaunchedEffect
@@ -512,11 +520,24 @@ fun PlayerScreen(nav: NavHostController, type: String, id: String, videoId: Stri
     if (back != null) LaunchedEffect(landscape) {
         if (!landscape) return@LaunchedEffect
         if (flown) delay(1000) else repeat(2) { withFrameNanos {} }
-        Preview.req = null
+        if (ctx.findActivity()?.isFinishing != true) Preview.req = null // (Back already opened the card again)
     }
     fun exit() {
         if (tv) return leavePlayer(nav, tv)
         if (closing) return
+        // Phone (PlayerActivity, BobTV): this screen simply goes, in one cut; the page under it never turned. The card
+        // comes back with this very player, still playing (muted, like a card), no reload.
+        (nav.context.findActivity() as? com.kolnoa.app.PlayerActivity)?.let { act ->
+            val s = streamNow
+            if (back != null && s != null && loadedKey == streamKey(s) && player.playbackState != Player.STATE_IDLE && !debridClip(s, player.duration)) {
+                player.volume = 0f
+                Handoff.giveBack(Handoff.Given(player, "$type/$id/$videoId", streamKey(s), true, stream = s))
+                handedBack = true
+            }
+            back?.let { Preview.open(it, null) }
+            act.finish()
+            return
+        }
         closing = true; player.volume = 0f
         scope.launch {
             withFrameNanos {}; withFrameNanos {} // the backdrop is drawn before the screen turns
@@ -560,7 +581,8 @@ fun PlayerScreen(nav: NavHostController, type: String, id: String, videoId: Stri
             }
             .swipeLevels(ctx, swipe, !tv),
     ) {
-        if (carried != null) CarriedVideo(player, carried, { Preview.req = null }, Modifier.fillMaxSize(), show = surfaceOn)
+        if (carried != null) CarriedVideo(player, carried, { Preview.req = null }, Modifier.fillMaxSize(), show = surfaceOn, kept = { handedBack })
+        if (!dressed) return@Box
         VideoSurface(player, Modifier.fillMaxSize(), (st.settings.num("subtitlesSize") ?: 100.0).toFloat() / 100f, raised = controls, ownSubs = !refHidden, show = surfaceOn, video = carried == null)
         ExtSubtitles(player, cues, (st.settings.num("subtitlesSize") ?: 100.0).toFloat() / 100f, raised = controls, Modifier.fillMaxSize())
         SwipeLevelBar(swipe)

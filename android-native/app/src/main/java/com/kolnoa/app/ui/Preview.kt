@@ -73,6 +73,7 @@ object Preview {
     fun open(meta: J, from: Rect?) { req = Req(meta, from) }
     /** Phone: the title Watch left from; Back in the player brings this card back. */
     var back: J? = null
+    var warmView = false
 
     /** Resting on a poster for a few seconds: details and sources are asked for (cached by Addons) and the first source
      *  warmed up in the engine, so the card and the player open on something already loading. */
@@ -140,11 +141,21 @@ fun WarmShown(type: String?, id: String?, video: String? = null) {
 object Handoff {
     class Given(val player: ExoPlayer, val key: String, val streamKey: String, val hasFrame: Boolean, val flown: Boolean = false,
                 /** The card's picture (flown): the player screen moves its SurfaceTexture over, like BobTV's Carried. */
-                val texture: android.view.TextureView? = null)
+                val texture: android.view.TextureView? = null,
+                /** Handed back (phone, Back in PlayerActivity): the source it plays, which the card keeps showing. */
+                val stream: J? = null)
     private var given: Given? = null
     fun give(g: Given) { given?.player?.release(); given = g }
     /** The next player screen takes it, or it is let go: never left playing muted in the background. */
     fun take(key: String): Given? { val g = given; given = null; if (g != null && g.key != key) { g.player.release(); return null }; return g }
+
+    /** Back from the phone's player: the card that opens again goes on with that very player (BobTV hands it the other way
+     *  only; here the card is where Back lands). Not taken within 10 s, it is let go. */
+    private var back: Given? = null
+    private val main = android.os.Handler(android.os.Looper.getMainLooper())
+    private val lost = Runnable { back?.player?.release(); back = null }
+    fun giveBack(g: Given) { back?.player?.release(); back = g; main.removeCallbacks(lost); main.postDelayed(lost, 10_000) }
+    fun takeBack(key: String): Given? { main.removeCallbacks(lost); val g = back; back = null; if (g != null && g.key != key) { g.player.release(); return null }; return g }
 }
 
 private fun seriesOf(meta: J) = sortVideos(meta.objs("videos")).let { v -> v.isNotEmpty() && !(v.size == 1 && v[0].str("id") == meta.str("id")) }
@@ -210,16 +221,19 @@ private fun Card(nav: NavHostController, req: Preview.Req) {
     val resume = if (state?.str("video_id") == videoId) state?.num("timeOffset") ?: 0.0 else 0.0
 
     // ---- the title itself: muted, playing, from the resume point.
-    val player = remember { Players.create(ctx).apply { volume = 0f } }
+    val again = remember { if (tv) null else Handoff.takeBack("$type/$id/$videoId")?.takeIf { it.stream != null } }
+    val player = remember { (again?.player ?: Players.create(ctx)).apply { volume = 0f } }
     var handed by remember { mutableStateOf(false) }
     var cardTexture by remember { mutableStateOf<TextureView?>(null) }
     DisposableEffect(Unit) { onDispose { if (!handed) player.release() } }
-    var streams by remember { mutableStateOf<List<J>>(emptyList()) }
-    var fetched by remember { mutableStateOf(false) }
+    var streams by remember { mutableStateOf(listOfNotNull(again?.stream)) }
+    var fetched by remember { mutableStateOf(again != null) }
     var at by remember { mutableIntStateOf(0) }
     var showing by remember { mutableStateOf(false) }
     var aspect by remember { mutableFloatStateOf(16f / 9f) } // the video's own shape (the card shows it cropped to 16:9)
     LaunchedEffect(videoId, metaReady) {
+        // (back from the player: its source, still playing, is this card's; Watch hands it on again)
+        if (again != null) return@LaunchedEffect
         val v = videoId?.takeIf { metaReady } ?: return@LaunchedEffect
         val got = mutableListOf<J>()
         // Anime: AnimeIL (Hebrew subtitles) is the first source (server/rank.js), so its answer is waited for, up to 15 s,
@@ -255,6 +269,7 @@ private fun Card(nav: NavHostController, req: Preview.Req) {
         showing = false
         if (at > 0) player.stop() // a previous decoder must not deliver a late frame during the next check
         val s = source ?: return@LaunchedEffect
+        if (again != null && at == 0 && player.playbackState != Player.STATE_IDLE) { player.playWhenReady = true; return@LaunchedEffect } // (its picture comes to this card's view: onRenderedFirstFrame)
         val start = android.os.SystemClock.elapsedRealtime()
         val ok = preflight(s)
         if (full || handed) return@LaunchedEffect // Watch took over while the engine was checking this URL
@@ -300,6 +315,13 @@ private fun Card(nav: NavHostController, req: Preview.Req) {
 
     // ---- folder-like open (from the poster), and the "portal" on Watch: the playing picture itself grows out of the card
     // into the whole screen (same ExoPlayer, still playing, its sound coming up), then the player screen takes it over.
+    // Phone: the player's view is built once while the card is read (its video already on), so PlayerActivity's first frame,
+    // which Android waits for before it turns the screen, doesn't pay for the first one (traced: 98 ms on a cold start).
+    if (!tv) LaunchedEffect(showing) { if (showing && !Preview.warmView) { delay(1200); if (full) return@LaunchedEffect; Preview.warmView = true
+        val t = android.os.SystemClock.uptimeMillis()
+        runCatching { android.view.LayoutInflater.from(ctx).inflate(com.kolnoa.app.R.layout.player_no_surface, null) }.onFailure { Log.w(PlayerLog.TAG, "warm view", it) }
+        Log.i(PlayerLog.TAG, "warm view ${android.os.SystemClock.uptimeMillis() - t} ms")
+    } }
     val calm = calmMotion()
     val open = remember { Animatable(0f) }
     LaunchedEffect(Unit) { open.animateTo(1f, Motion.slow()) }
@@ -316,8 +338,6 @@ private fun Card(nav: NavHostController, req: Preview.Req) {
     var flyLive by remember { mutableStateOf(false) } // the video (not its backdrop) is what flies
     var frozen by remember { mutableStateOf<androidx.compose.ui.unit.IntSize?>(null) }
     var cardSize by remember { mutableStateOf(androidx.compose.ui.unit.IntSize.Zero) }
-    var dialogWindow: android.view.Window? by remember { mutableStateOf(null) }
-    val landNow by rememberUpdatedState(LocalConfiguration.current.orientation == Configuration.ORIENTATION_LANDSCAPE)
     // Back into the poster it came from, quicker than it came; Browse lets it go over the page that opens under it.
     val close = { if (!full && !leaving) { leaving = true; scope.launch { open.animateTo(0f, tween(200, easing = EaseOutStrong)); Preview.req = null } } }
     val browse = { if (!full && !leaving) { leaving = true; nav.navigate(Routes.detail(type, id)); scope.launch { delay(90); grow.animateTo(1f, tween(180)); Preview.req = null } } }
@@ -346,24 +366,16 @@ private fun Card(nav: NavHostController, req: Preview.Req) {
                         fly.snapTo(FLY.transform((at / FLY_MS).coerceAtMost(1f)))
                         if (live) player.volume = fly.value
                     }
-                    // The bars go only now, with the flip, on both windows: hidden at the flight's start they relaid the card's
-                    // window out on every frame of the flight (measured: 39-52 ms layouts, 3 of 24 frames drawn).
-                    listOfNotNull(dialogWindow, ctx.findActivity()?.window).forEach { w -> androidx.core.view.WindowCompat.getInsetsController(w, w.decorView).let { c ->
-                        c.systemBarsBehavior = androidx.core.view.WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
-                        c.hide(androidx.core.view.WindowInsetsCompat.Type.systemBars())
-                    } }
-                    ctx.findActivity()?.let { turnNow(it, true) }
-                    withTimeoutOrNull(1500) { snapshotFlow { landNow }.first { it } }
-                    repeat(2) { withFrameNanos {} } // (the turned frame is on screen)
-                    // The player screen opens under the card, already landscape, takes this very player over and shows its
-                    // picture; the card goes on that picture's first frame there.
+                    // Like BobTV: the player is an Activity of its own, landscape from the start. It opens over this page, which
+                    // never turns: Android turns only the new window, in one cut (JUMPCUT), once it has drawn; this picture
+                    // keeps playing here until then. It takes this very player over, and its picture (Handoff.texture).
                     if (s != null) {
                         Log.i(PlayerLog.TAG, "handoff pos=${player.currentPosition} state=${player.playbackState} playing=${player.isPlaying} flown")
                         Handoff.give(Handoff.Given(player, "$type/$id/$videoId", streamKey(s), showing, flown = live, texture = cardTexture))
                         handed = true
                     }
                     Preview.back = meta
-                    nav.navigate(Routes.player(type, id, videoId, stream = s?.let(::b64), panel = p))
+                    ctx.findActivity()?.let { com.kolnoa.app.PlayerActivity.open(it, type, id, videoId, s?.let(::b64)) }
                     delay(4000); Preview.req = null // (a player that never draws doesn't keep it)
                 }
             }
@@ -404,7 +416,6 @@ private fun Card(nav: NavHostController, req: Preview.Req) {
         val dv = LocalView.current
         // (phone: set once as the card opens, never during its flight; a window change mid-flight drops frames)
         if (!tv) SideEffect { (dv.parent as? androidx.compose.ui.window.DialogWindowProvider)?.window?.let { w ->
-            dialogWindow = w
             if (w.attributes.rotationAnimation != android.view.WindowManager.LayoutParams.ROTATION_ANIMATION_JUMPCUT)
                 w.attributes = w.attributes.apply { rotationAnimation = android.view.WindowManager.LayoutParams.ROTATION_ANIMATION_JUMPCUT }
         } }

@@ -279,11 +279,7 @@ private fun Host(nav: NavHostController) {
             val a = b.arguments!!
             DetailScreen(nav, a.getString("type")!!, a.getString("id")!!, a.getString("video")?.ifEmpty { null })
         }
-        composable("player?type={type}&id={id}&video={video}&t={t}&s={s}&panel={panel}") { b ->
-            val a = b.arguments!!
-            PlayerScreen(nav, a.getString("type")!!, a.getString("id")!!, a.getString("video")!!,
-                a.getString("t")?.toDoubleOrNull()?.takeIf { it >= 0 }, a.getString("s")?.ifEmpty { null }, a.getString("panel")?.ifEmpty { null })
-        }
+        playerRoute(this, nav)
         composable("guide?g={g}") { b -> CodexGuideScreen(nav, b.arguments?.getString("g")?.ifEmpty { null } ?: ALL) }
         composable("watch/{ch}?g={g}&from={from}") { b ->
             val a = b.arguments!!
@@ -291,3 +287,11 @@ private fun Host(nav: NavHostController) {
         }
     }
 }
+
+/** The player's route: in the app's NavHost, and in the phone's PlayerActivity (its next episode). */
+fun playerRoute(g: androidx.navigation.NavGraphBuilder, nav: NavHostController) =
+    g.composable("player?type={type}&id={id}&video={video}&t={t}&s={s}&panel={panel}") { b ->
+        val a = b.arguments!!
+        PlayerScreen(nav, a.getString("type")!!, a.getString("id")!!, a.getString("video")!!,
+            a.getString("t")?.toDoubleOrNull()?.takeIf { it >= 0 }, a.getString("s")?.ifEmpty { null }, a.getString("panel")?.ifEmpty { null })
+    }

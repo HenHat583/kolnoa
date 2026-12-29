@@ -35,6 +35,14 @@
             </intent-filter>
         </activity>
 
+        <!-- Phone: the player of a card's Watch, already landscape (BobTV PlayerActivity). The page under it never turns. -->
+        <activity
+            android:name=".PlayerActivity"
+            android:exported="false"
+            android:screenOrientation="sensorLandscape"
+            android:theme="@style/Theme.Kolnoa.Player"
+            android:configChanges="orientation|keyboardHidden|keyboard|screenSize|smallestScreenSize|screenLayout|uiMode|navigation|density" />
+
         <service
             android:name=".RecordingService"
             android:exported="false"

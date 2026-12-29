@@ -131,6 +131,7 @@ fun VideoSurface(player: ExoPlayer, modifier: Modifier = Modifier, subtitleScale
             it.subtitleView?.visibility = if (ownSubs) android.view.View.VISIBLE else android.view.View.GONE // the track still decodes (sync reference)
             it.videoSurfaceView?.visibility = if (show) android.view.View.VISIBLE else android.view.View.INVISIBLE // (no surface: nothing can show)
         },
+        onRelease = { it.player = null }, // (the player may live on, handed back to the card: no listener left on a gone view)
         modifier = modifier,
     )
 }
@@ -141,7 +142,7 @@ fun VideoSurface(player: ExoPlayer, modifier: Modifier = Modifier, subtitleScale
  *  view has drawn a picture. */
 @OptIn(UnstableApi::class)
 @Composable
-fun CarriedVideo(player: ExoPlayer, from: android.view.TextureView, onShown: () -> Unit, modifier: Modifier = Modifier, resize: Int = PlayerPrefs.resize, show: Boolean = true) {
+fun CarriedVideo(player: ExoPlayer, from: android.view.TextureView, onShown: () -> Unit, modifier: Modifier = Modifier, resize: Int = PlayerPrefs.resize, show: Boolean = true, kept: () -> Boolean = { false }) {
     val shown by androidx.compose.runtime.rememberUpdatedState(onShown)
     AndroidView(
         factory = { ctx ->
@@ -187,8 +188,10 @@ fun CarriedVideo(player: ExoPlayer, from: android.view.TextureView, onShown: () 
         onRelease = { f ->
             val (_, l, sheet) = @Suppress("UNCHECKED_CAST") (f.tag as Triple<AspectRatioFrameLayout, Player.Listener, android.graphics.SurfaceTexture>)
             player.removeListener(l)
-            player.clearVideoSurface() // (before the sheet goes: never rendering into a released one)
-            sheet.release()
+            // Handed back to the card: it sets its own view on the player (clearing here would blank the card); the sheet goes
+            // once that is surely done.
+            if (kept()) android.os.Handler(android.os.Looper.getMainLooper()).postDelayed({ sheet.release() }, 3000)
+            else { player.clearVideoSurface(); sheet.release() } // (before the sheet goes: never rendering into a released one)
         },
         modifier = modifier,
     )
@@ -533,6 +536,7 @@ fun Context.findActivity(): Activity? {
 /** Turn the screen without the system's rotating animation: seamless (the app's next frame simply is the turned one),
  *  falling back to a crossfade where seamless isn't possible; the normal rotation animation comes back afterwards. */
 fun turnNow(act: Activity, landscape: Boolean) {
+    if (act is com.kolnoa.app.PlayerActivity) return // (landscape by its manifest; it never turns, it just closes)
     val want = if (landscape) ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE else ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED
     if (act.requestedOrientation == want) return
     val w = act.window

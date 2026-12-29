@@ -8,4 +8,11 @@
         <item name="android:statusBarColor">@android:color/transparent</item>
         <item name="android:navigationBarColor">@android:color/transparent</item>
     </style>
+    <!-- Phone player (BobTV PlayerActivity): black, full screen, and no starting window, so the card's flight stays on
+         screen until this one has drawn its first (landscape) frame. -->
+    <style name="Theme.Kolnoa.Player">
+        <item name="android:windowBackground">@android:color/black</item>
+        <item name="android:windowFullscreen">true</item>
+        <item name="android:windowDisablePreview">true</item>
+    </style>
 </resources>
