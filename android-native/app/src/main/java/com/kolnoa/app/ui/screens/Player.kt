@@ -128,6 +128,8 @@ fun PlayerScreen(nav: NavHostController, type: String, id: String, videoId: Stri
     // Phone: the card's playing picture flew into the landscape screen; it stays this screen's picture (no backdrop over it).
     val flown = adopted?.flown == true && adopted.hasFrame
     var keep by remember { mutableStateOf(flown) }
+    // Its very picture comes along (BobTV Carried): the card's SurfaceTexture is shown here, the decoder never switches surface.
+    val carried = remember { if (flown) adopted?.texture?.takeIf { it.isAvailable && it.surfaceTexture != null } else null }
     DisposableEffect(Unit) { onDispose { player.release() } }
     Immersive()
     LaunchedEffect(Unit) { LiveWarm.release() } // a film takes over: the channel warmed at launch is given back
@@ -156,7 +158,7 @@ fun PlayerScreen(nav: NavHostController, type: String, id: String, videoId: Stri
     var idx by remember { mutableIntStateOf(0) }
     // The card already faded in this frame. Do not play the loading overlay again on handoff.
     var started by remember { mutableStateOf(adopted?.hasFrame == true) }
-    var frameHere by remember { mutableStateOf(false) } // a frame drawn on this screen's own surface
+    var frameHere by remember { mutableStateOf(carried != null) } // a frame drawn on this screen's own surface
     var tracksKnown by remember { mutableStateOf(false) } // the source's tracks are read (during loading, before it plays)
     var loadedKey by remember { mutableStateOf<String?>(null) } // the source the player was given (load / the adopted preview)
     var exhausted by remember { mutableStateOf(false) }
@@ -497,7 +499,7 @@ fun PlayerScreen(nav: NavHostController, type: String, id: String, videoId: Stri
     // The video's surface exists only once the screen is landscape (no frame can be shown upright, even while Android
     // is still turning the screen); its own first frame then lifts the backdrop.
     val surfaceOn = tv || (landscape && !closing)
-    LaunchedEffect(surfaceOn) { if (!surfaceOn) frameHere = false }
+    LaunchedEffect(surfaceOn) { if (!surfaceOn && carried == null) frameHere = false }
     LaunchedEffect(surfaceOn && frameHere && started) {
         if (!(surfaceOn && frameHere && started)) { ready = false; return@LaunchedEffect }
         delay(150) // (the turn has settled)
@@ -558,7 +560,8 @@ fun PlayerScreen(nav: NavHostController, type: String, id: String, videoId: Stri
             }
             .swipeLevels(ctx, swipe, !tv),
     ) {
-        VideoSurface(player, Modifier.fillMaxSize(), (st.settings.num("subtitlesSize") ?: 100.0).toFloat() / 100f, raised = controls, ownSubs = !refHidden, show = surfaceOn)
+        if (carried != null) CarriedVideo(player, carried, { Preview.req = null }, Modifier.fillMaxSize(), show = surfaceOn)
+        VideoSurface(player, Modifier.fillMaxSize(), (st.settings.num("subtitlesSize") ?: 100.0).toFloat() / 100f, raised = controls, ownSubs = !refHidden, show = surfaceOn, video = carried == null)
         ExtSubtitles(player, cues, (st.settings.num("subtitlesSize") ?: 100.0).toFloat() / 100f, raised = controls, Modifier.fillMaxSize())
         SwipeLevelBar(swipe)
 

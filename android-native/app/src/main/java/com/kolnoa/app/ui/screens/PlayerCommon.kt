@@ -108,15 +108,16 @@ object Players {
 /** ExoPlayer's surface + subtitle renderer; controls are drawn in Compose on top. */
 @OptIn(UnstableApi::class)
 @Composable
-fun VideoSurface(player: ExoPlayer, modifier: Modifier = Modifier, subtitleScale: Float = 1f, resize: Int = PlayerPrefs.resize, raised: Boolean = false, ownSubs: Boolean = true, show: Boolean = true) {
+fun VideoSurface(player: ExoPlayer, modifier: Modifier = Modifier, subtitleScale: Float = 1f, resize: Int = PlayerPrefs.resize, raised: Boolean = false, ownSubs: Boolean = true, show: Boolean = true, video: Boolean = true) {
     AndroidView(
         factory = { ctx ->
-            PlayerView(ctx).apply {
+            // (video = false: subtitles only, over a CarriedVideo; no surface of its own, so the player's output is untouched)
+            (if (video) PlayerView(ctx) else android.view.LayoutInflater.from(ctx).inflate(com.kolnoa.app.R.layout.player_no_surface, null) as PlayerView).apply {
                 useController = false
                 isFocusable = false
                 descendantFocusability = ViewGroup.FOCUS_BLOCK_DESCENDANTS
-                setShutterBackgroundColor(AColor.BLACK)
-                setBackgroundColor(AColor.BLACK)
+                setShutterBackgroundColor(if (video) AColor.BLACK else AColor.TRANSPARENT)
+                setBackgroundColor(if (video) AColor.BLACK else AColor.TRANSPARENT)
                 resizeMode = AspectRatioFrameLayout.RESIZE_MODE_FIT
                 keepScreenOn = true
                 subtitleView?.let { styleSubtitles(it, subtitleScale) }
@@ -129,6 +130,65 @@ fun VideoSurface(player: ExoPlayer, modifier: Modifier = Modifier, subtitleScale
             it.subtitleView?.setBottomPaddingFraction(if (raised) 0.24f else SubtitleView.DEFAULT_BOTTOM_PADDING_FRACTION)
             it.subtitleView?.visibility = if (ownSubs) android.view.View.VISIBLE else android.view.View.GONE // the track still decodes (sync reference)
             it.videoSurfaceView?.visibility = if (show) android.view.View.VISIBLE else android.view.View.INVISIBLE // (no surface: nothing can show)
+        },
+        modifier = modifier,
+    )
+}
+
+/** Phone, flown from the card (BobTV Carried.over): the card's TextureView is taken out of the card and its SurfaceTexture
+ *  set on this screen's own view. The decoder's output never changes: no new surface, no decoder reconfigure, no frozen
+ *  picture while the player screen sets up (measured: 0.7-1.5 s with a surface of its own). The card is let go once this
+ *  view has drawn a picture. */
+@OptIn(UnstableApi::class)
+@Composable
+fun CarriedVideo(player: ExoPlayer, from: android.view.TextureView, onShown: () -> Unit, modifier: Modifier = Modifier, resize: Int = PlayerPrefs.resize, show: Boolean = true) {
+    val shown by androidx.compose.runtime.rememberUpdatedState(onShown)
+    AndroidView(
+        factory = { ctx ->
+            val box = AspectRatioFrameLayout(ctx)
+            val to = android.view.TextureView(ctx)
+            box.addView(to, android.widget.FrameLayout.LayoutParams(-1, -1))
+            fun fit(v: androidx.media3.common.VideoSize) { if (v.width > 0 && v.height > 0) box.setAspectRatio(v.width * v.pixelWidthHeightRatio / v.height) }
+            fit(player.videoSize)
+            val l = object : Player.Listener { override fun onVideoSizeChanged(videoSize: androidx.media3.common.VideoSize) = fit(videoSize) }
+            player.addListener(l)
+            val sheet = from.surfaceTexture!!
+            var first = true
+            val keep = object : android.view.TextureView.SurfaceTextureListener {
+                override fun onSurfaceTextureAvailable(t: android.graphics.SurfaceTexture, w: Int, h: Int) {}
+                override fun onSurfaceTextureSizeChanged(t: android.graphics.SurfaceTexture, w: Int, h: Int) {}
+                override fun onSurfaceTextureDestroyed(t: android.graphics.SurfaceTexture) = false // let go of with the player, below
+                override fun onSurfaceTextureUpdated(t: android.graphics.SurfaceTexture) {
+                    if (first) { first = false; android.util.Log.i(PlayerLog.TAG, "carried first frame pos=${player.currentPosition}"); to.postOnAnimation { to.postOnAnimation { shown() } } }
+                }
+            }
+            from.surfaceTextureListener = keep
+            // (the card shows a copy of this very moment for the frame or two until it is gone)
+            (from.parent as? ViewGroup)?.let { at ->
+                runCatching { from.getBitmap(maxOf(2, from.width / 2), maxOf(2, from.height / 2)) }.getOrNull()?.let { b ->
+                    at.addView(android.widget.ImageView(at.context).apply { scaleType = android.widget.ImageView.ScaleType.FIT_XY; setImageBitmap(b) }, at.indexOfChild(from))
+                }
+                at.removeView(from)
+            }
+            to.surfaceTextureListener = keep
+            to.setSurfaceTexture(sheet)
+            android.util.Log.i(PlayerLog.TAG, "carried over pos=${player.currentPosition} state=${player.playbackState}")
+            android.widget.FrameLayout(ctx).apply {
+                setBackgroundColor(AColor.BLACK)
+                addView(box, android.widget.FrameLayout.LayoutParams(-1, -1, android.view.Gravity.CENTER))
+                tag = Triple(box, l, sheet)
+            }
+        },
+        update = { f ->
+            val (box, _, _) = @Suppress("UNCHECKED_CAST") (f.tag as Triple<AspectRatioFrameLayout, Player.Listener, android.graphics.SurfaceTexture>)
+            box.resizeMode = resize
+            f.visibility = if (show) android.view.View.VISIBLE else android.view.View.INVISIBLE
+        },
+        onRelease = { f ->
+            val (_, l, sheet) = @Suppress("UNCHECKED_CAST") (f.tag as Triple<AspectRatioFrameLayout, Player.Listener, android.graphics.SurfaceTexture>)
+            player.removeListener(l)
+            player.clearVideoSurface() // (before the sheet goes: never rendering into a released one)
+            sheet.release()
         },
         modifier = modifier,
     )

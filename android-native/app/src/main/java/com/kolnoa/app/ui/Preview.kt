@@ -138,7 +138,9 @@ fun WarmShown(type: String?, id: String?, video: String? = null) {
 
 /** The card's player, passed to PlayerScreen for the same title, episode and stream. */
 object Handoff {
-    class Given(val player: ExoPlayer, val key: String, val streamKey: String, val hasFrame: Boolean, val flown: Boolean = false)
+    class Given(val player: ExoPlayer, val key: String, val streamKey: String, val hasFrame: Boolean, val flown: Boolean = false,
+                /** The card's picture (flown): the player screen moves its SurfaceTexture over, like BobTV's Carried. */
+                val texture: android.view.TextureView? = null)
     private var given: Given? = null
     fun give(g: Given) { given?.player?.release(); given = g }
     /** The next player screen takes it, or it is let go: never left playing muted in the background. */
@@ -161,7 +163,7 @@ const val PORTAL_MS = 520
 /** Phone Watch, like BobTV: the card's playing picture grows and turns a quarter until it fills the upright screen
  *  sideways, then the screen flips to landscape in one cut (BobTV TrailerBox.fly: its curve, a bit quicker). */
 private val FLY = CubicBezierEasing(0.5f, 0f, 0.1f, 1f)
-private const val FLY_MS = 400
+private const val FLY_MS = 520 // BobTV's own flight
 
 // After a decoder failure, try a conventional HD stream from that same addon before more 4K / HEVC variants.
 private val hd = Regex("""\b(1080p|720p|[xh][. ]?264|avc)\b""", RegexOption.IGNORE_CASE)
@@ -210,6 +212,7 @@ private fun Card(nav: NavHostController, req: Preview.Req) {
     // ---- the title itself: muted, playing, from the resume point.
     val player = remember { Players.create(ctx).apply { volume = 0f } }
     var handed by remember { mutableStateOf(false) }
+    var cardTexture by remember { mutableStateOf<TextureView?>(null) }
     DisposableEffect(Unit) { onDispose { if (!handed) player.release() } }
     var streams by remember { mutableStateOf<List<J>>(emptyList()) }
     var fetched by remember { mutableStateOf(false) }
@@ -333,9 +336,22 @@ private fun Card(nav: NavHostController, req: Preview.Req) {
                 val live = s != null && showing
                 flyLive = live
                 scope.launch {
-                    fly.animateTo(1f, tween(FLY_MS, easing = FLY)) { if (live) player.volume = value }
-                    // (the bars: as the card's picture starts flying, see below; the window under it follows here, with the flip)
-                    ctx.findActivity()?.window?.let { w -> androidx.core.view.WindowCompat.getInsetsController(w, w.decorView).hide(androidx.core.view.WindowInsetsCompat.Type.systemBars()) }
+                    // Stepped like BobTV's Glide: each frame moves it on by the time since the last one, but never more than
+                    // 24 ms, and the first frame not at all. Its first frames are slow (composing the flight, GL shaders:
+                    // ~150 ms traced); on the clock (animateTo) the picture was already most of the way when it was first
+                    // drawn, so only 1-2 of its frames were seen.
+                    var at = 0f; var last = 0L
+                    while (at < FLY_MS) {
+                        withFrameNanos { now -> if (last != 0L) at += minOf((now - last) / 1e6f, 24f); last = now }
+                        fly.snapTo(FLY.transform((at / FLY_MS).coerceAtMost(1f)))
+                        if (live) player.volume = fly.value
+                    }
+                    // The bars go only now, with the flip, on both windows: hidden at the flight's start they relaid the card's
+                    // window out on every frame of the flight (measured: 39-52 ms layouts, 3 of 24 frames drawn).
+                    listOfNotNull(dialogWindow, ctx.findActivity()?.window).forEach { w -> androidx.core.view.WindowCompat.getInsetsController(w, w.decorView).let { c ->
+                        c.systemBarsBehavior = androidx.core.view.WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
+                        c.hide(androidx.core.view.WindowInsetsCompat.Type.systemBars())
+                    } }
                     ctx.findActivity()?.let { turnNow(it, true) }
                     withTimeoutOrNull(1500) { snapshotFlow { landNow }.first { it } }
                     repeat(2) { withFrameNanos {} } // (the turned frame is on screen)
@@ -343,7 +359,7 @@ private fun Card(nav: NavHostController, req: Preview.Req) {
                     // picture; the card goes on that picture's first frame there.
                     if (s != null) {
                         Log.i(PlayerLog.TAG, "handoff pos=${player.currentPosition} state=${player.playbackState} playing=${player.isPlaying} flown")
-                        Handoff.give(Handoff.Given(player, "$type/$id/$videoId", streamKey(s), showing, flown = live))
+                        Handoff.give(Handoff.Given(player, "$type/$id/$videoId", streamKey(s), showing, flown = live, texture = cardTexture))
                         handed = true
                     }
                     Preview.back = meta
@@ -387,14 +403,6 @@ private fun Card(nav: NavHostController, req: Preview.Req) {
         BareWindow()
         val dv = LocalView.current
         // (phone: set once as the card opens, never during its flight; a window change mid-flight drops frames)
-        // Like BobTV, the bars go as the picture starts flying: asked of this window only (the one under it would lay its
-        // page out again mid-flight; it follows with the flip).
-        if (flying) LaunchedEffect(Unit) {
-            dialogWindow?.let { w -> androidx.core.view.WindowCompat.getInsetsController(w, w.decorView).let { c ->
-                c.systemBarsBehavior = androidx.core.view.WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
-                c.hide(androidx.core.view.WindowInsetsCompat.Type.systemBars())
-            } }
-        }
         if (!tv) SideEffect { (dv.parent as? androidx.compose.ui.window.DialogWindowProvider)?.window?.let { w ->
             dialogWindow = w
             if (w.attributes.rotationAnimation != android.view.WindowManager.LayoutParams.ROTATION_ANIMATION_JUMPCUT)
@@ -496,7 +504,7 @@ private fun Card(nav: NavHostController, req: Preview.Req) {
                     // The surface is there from the start (the player needs it to draw a first frame); the backdrop covers it until
                     // then, so a slow source shows artwork, never an empty black box.
                     if (reveal > 0f) Box(Modifier.fillMaxSize().background(Color.Black))
-                    CardVideo(player, { aspect = it }, Modifier.layout { m, c ->
+                    CardVideo(player, { aspect = it }, { cardTexture = it }, Modifier.layout { m, c ->
                         val bw = c.maxWidth; val bh = c.maxHeight
                         val (w, h) = zoomed(bw.toFloat(), bh.toFloat(), aspect)
                         val pl = m.measure(androidx.compose.ui.unit.Constraints.fixed(w.toInt(), h.toInt()))
@@ -541,11 +549,13 @@ private fun zoomed(w: Float, h: Float, a: Float): Pair<Float, Float> = if (a > w
  *  video's own shape; the card crops it. [onAspect]: the video's shape once known. */
 @androidx.annotation.OptIn(UnstableApi::class)
 @Composable
-private fun CardVideo(player: ExoPlayer, onAspect: (Float) -> Unit, modifier: Modifier) {
+private fun CardVideo(player: ExoPlayer, onAspect: (Float) -> Unit, onView: (TextureView) -> Unit, modifier: Modifier) {
     val aspect by rememberUpdatedState(onAspect)
     AndroidView(
+        // In a frame of its own: the player screen can take the TextureView out (and its SurfaceTexture over), leaving a
+        // still copy in its place for the frame or two until the card is gone (BobTV Carried.over).
         factory = { c ->
-            TextureView(c).apply {
+            val t = TextureView(c).apply {
                 player.setVideoTextureView(this)
                 fun fit(v: VideoSize) { if (v.width > 0 && v.height > 0) aspect(v.width * v.pixelWidthHeightRatio / v.height) }
                 fit(player.videoSize)
@@ -553,9 +563,12 @@ private fun CardVideo(player: ExoPlayer, onAspect: (Float) -> Unit, modifier: Mo
                 player.addListener(l)
                 tag = l
             }
+            onView(t)
+            android.widget.FrameLayout(c).apply { addView(t, android.widget.FrameLayout.LayoutParams(-1, -1)); tag = t }
         },
-        // The full-screen player sets its own surface on the handed-over player; this clears only its own view.
-        onRelease = { player.removeListener(it.tag as Player.Listener); player.clearVideoTextureView(it) },
+        // The full-screen player sets its own surface on the handed-over player; this clears only its own view (not one
+        // whose picture was carried over: that one goes on showing it there).
+        onRelease = { f -> val t = f.tag as TextureView; player.removeListener(t.tag as Player.Listener); if (t.parent === f) player.clearVideoTextureView(t) },
         modifier = modifier,
     )
 }
