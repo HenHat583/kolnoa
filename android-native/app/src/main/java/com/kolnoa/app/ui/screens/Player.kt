@@ -125,6 +125,9 @@ fun PlayerScreen(nav: NavHostController, type: String, id: String, videoId: Stri
     // From the preview card: its player, already playing this stream or still loading it.
     val adopted = remember { Handoff.take("$type/$id/$videoId") }
     val player = remember { adopted?.player ?: Players.create(ctx) }
+    // Phone: the card's playing picture flew into the landscape screen; it stays this screen's picture (no backdrop over it).
+    val flown = adopted?.flown == true && adopted.hasFrame
+    var keep by remember { mutableStateOf(flown) }
     DisposableEffect(Unit) { onDispose { player.release() } }
     Immersive()
     LaunchedEffect(Unit) { LiveWarm.release() } // a film takes over: the channel warmed at launch is given back
@@ -387,7 +390,7 @@ fun PlayerScreen(nav: NavHostController, type: String, id: String, videoId: Stri
         val n = list?.size ?: 0
         if (i in 0 until n) idx = i else if (auto) exhausted = true
     }
-    fun failed() { tried += idx; pick(nextUp(), true) }
+    fun failed() { keep = false; tried += idx; pick(nextUp(), true) }
     LaunchedEffect(list, exhausted) {
         if (exhausted && untried().isNotEmpty()) pick(nextUp(), true)
     }
@@ -396,7 +399,7 @@ fun PlayerScreen(nav: NavHostController, type: String, id: String, videoId: Stri
         // (Not a card's player that is idle: not prepared yet, or failed. Play starts nothing there; it loads like any other.)
         if (adopted != null && loadedKey == null && streamKey(stream) == adopted.streamKey && player.playbackState != Player.STATE_IDLE) {
             loadedKey = adopted.streamKey
-            player.volume = if (tv) 1f else 0f; player.playWhenReady = true // (phone: the sound comes with the picture)
+            player.volume = if (tv || flown) 1f else 0f; player.playWhenReady = true // (phone: the sound comes with the picture)
             Log.i(PlayerLog.TAG, "adopted pos=${player.currentPosition} state=${player.playbackState} muted=${player.volume == 0f}")
             started = adopted.hasFrame // audio alone can play even when the decoder can't show this video
             return@LaunchedEffect
@@ -423,7 +426,9 @@ fun PlayerScreen(nav: NavHostController, type: String, id: String, videoId: Stri
             override fun onRenderedFirstFrame() {
                 // Audio can advance while the video decoder is stuck. Only a picture stops the timer.
                 if (!debridClip(streamNow, player.duration)) { started = true; frameHere = true }
-                Preview.req = null // a card handed this player on: its picture is on this screen now, the card can go
+                // A card handed this player on: its picture is on this screen now, the card can go (flown: a few frames
+                // later, the surface shows a frame a little after it was rendered; sooner, the screen went black for two).
+                if (keep) scope.launch { repeat(4) { withFrameNanos {} }; Preview.req = null } else Preview.req = null
             }
             override fun onTracksChanged(tracks: androidx.media3.common.Tracks) { tracksKnown = !tracks.isEmpty }
             override fun onPlaybackStateChanged(state: Int) {
@@ -498,8 +503,15 @@ fun PlayerScreen(nav: NavHostController, type: String, id: String, videoId: Stri
         delay(150) // (the turn has settled)
         ready = true; player.volume = 1f
     }
-    val cover = !tv && (!ready || closing)
-    if (back != null) LaunchedEffect(Unit) { repeat(2) { withFrameNanos {} }; Preview.req = null } // its backdrop is on screen: the card's can go
+    LaunchedEffect(ready) { if (ready) keep = false }
+    val cover = !tv && ((!ready && !keep) || closing)
+    // The card flew in and stays over this screen until the screen has turned: then its backdrop is on screen here (the
+    // card can go), or its video, which takes the card away on its first frame here (or after a second at the latest).
+    if (back != null) LaunchedEffect(landscape) {
+        if (!landscape) return@LaunchedEffect
+        if (flown) delay(1000) else repeat(2) { withFrameNanos {} }
+        Preview.req = null
+    }
     fun exit() {
         if (tv) return leavePlayer(nav, tv)
         if (closing) return

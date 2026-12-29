@@ -1,9 +1,8 @@
 package com.kolnoa.app.ui
 
 import android.util.Log
-import android.view.Gravity
+import android.content.res.Configuration
 import android.view.TextureView
-import android.widget.FrameLayout
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.CubicBezierEasing
 import androidx.compose.animation.core.LinearEasing
@@ -23,6 +22,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.zIndex
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.geometry.Rect
@@ -33,7 +33,10 @@ import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.layout.boundsInWindow
 import androidx.compose.ui.layout.layout
 import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -55,6 +58,8 @@ import com.kolnoa.app.ui.screens.*
 import kotlinx.coroutines.async
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.withTimeoutOrNull
 
 /**
  * The preview card a poster opens: it grows out of the poster like an app folder; on top the title itself plays (muted,
@@ -133,7 +138,7 @@ fun WarmShown(type: String?, id: String?, video: String? = null) {
 
 /** The card's player, passed to PlayerScreen for the same title, episode and stream. */
 object Handoff {
-    class Given(val player: ExoPlayer, val key: String, val streamKey: String, val hasFrame: Boolean)
+    class Given(val player: ExoPlayer, val key: String, val streamKey: String, val hasFrame: Boolean, val flown: Boolean = false)
     private var given: Given? = null
     fun give(g: Given) { given?.player?.release(); given = g }
     /** The next player screen takes it, or it is let go: never left playing muted in the background. */
@@ -153,6 +158,10 @@ fun videoOf(meta: J, item: J?): String? {
 /** The portal on Watch: quick to leave the card, long soft landing on the full screen (iOS-sheet-like curve). */
 private val PORTAL = CubicBezierEasing(0.32f, 0.72f, 0f, 1f)
 const val PORTAL_MS = 520
+/** Phone Watch, like BobTV: the card's playing picture grows and turns a quarter until it fills the upright screen
+ *  sideways, then the screen flips to landscape in one cut (BobTV TrailerBox.fly: its curve, a bit quicker). */
+private val FLY = CubicBezierEasing(0.5f, 0f, 0.1f, 1f)
+private const val FLY_MS = 400
 
 // After a decoder failure, try a conventional HD stream from that same addon before more 4K / HEVC variants.
 private val hd = Regex("""\b(1080p|720p|[xh][. ]?264|avc)\b""", RegexOption.IGNORE_CASE)
@@ -206,6 +215,7 @@ private fun Card(nav: NavHostController, req: Preview.Req) {
     var fetched by remember { mutableStateOf(false) }
     var at by remember { mutableIntStateOf(0) }
     var showing by remember { mutableStateOf(false) }
+    var aspect by remember { mutableFloatStateOf(16f / 9f) } // the video's own shape (the card shows it cropped to 16:9)
     LaunchedEffect(videoId, metaReady) {
         val v = videoId?.takeIf { metaReady } ?: return@LaunchedEffect
         val got = mutableListOf<J>()
@@ -297,7 +307,14 @@ private fun Card(nav: NavHostController, req: Preview.Req) {
     val grow = remember { Animatable(0f) }
     val scope = rememberCoroutineScope()
     var leaving by remember { mutableStateOf(false) }
-    var cover by remember { mutableStateOf(false) } // phone Watch: the whole window is the backdrop
+    // Phone Watch: the card is held at its size (so it lays out the same in landscape) and its picture flies (fly 0..1).
+    val fly = remember { Animatable(0f) }
+    var flying by remember { mutableStateOf(false) }
+    var flyLive by remember { mutableStateOf(false) } // the video (not its backdrop) is what flies
+    var frozen by remember { mutableStateOf<androidx.compose.ui.unit.IntSize?>(null) }
+    var cardSize by remember { mutableStateOf(androidx.compose.ui.unit.IntSize.Zero) }
+    var dialogWindow: android.view.Window? by remember { mutableStateOf(null) }
+    val landNow by rememberUpdatedState(LocalConfiguration.current.orientation == Configuration.ORIENTATION_LANDSCAPE)
     // Back into the poster it came from, quicker than it came; Browse lets it go over the page that opens under it.
     val close = { if (!full && !leaving) { leaving = true; scope.launch { open.animateTo(0f, tween(200, easing = EaseOutStrong)); Preview.req = null } } }
     val browse = { if (!full && !leaving) { leaving = true; nav.navigate(Routes.detail(type, id)); scope.launch { delay(90); grow.animateTo(1f, tween(180)); Preview.req = null } } }
@@ -306,21 +323,33 @@ private fun Card(nav: NavHostController, req: Preview.Req) {
         val p: String? = null // (the player opens on the video alone; its episodes button opens the list)
         if (videoId != null && !full && !leaving) when {
             !tv && (s != null || fetched) -> {
-                // Phone, like Netflix: the screen turns to landscape at once and the card goes; the player screen shows the
-                // backdrop there until its picture comes. The video is never shown upright (no portal on a phone).
+                // Phone, like BobTV: the card's own picture (the video, or its backdrop until the video comes) grows out of the
+                // card and turns a quarter until it fills the upright screen sideways; the screen then flips to landscape in a
+                // single cut while the picture's turn is undone in that same frame, and the player takes this very player
+                // over, still playing. Nothing loads, nothing is created during the animation.
                 full = true
-                if (s != null) {
-                    Log.i(PlayerLog.TAG, "handoff pos=${player.currentPosition} state=${player.playbackState} playing=${player.isPlaying}")
-                    Handoff.give(Handoff.Given(player, "$type/$id/$videoId", streamKey(s), showing))
-                    handed = true
+                frozen = cardBox?.let { androidx.compose.ui.unit.IntSize(it.width.toInt(), it.height.toInt()) }
+                flying = true
+                val live = s != null && showing
+                flyLive = live
+                scope.launch {
+                    fly.animateTo(1f, tween(FLY_MS, easing = FLY)) { if (live) player.volume = value }
+                    // (the bars: as the card's picture starts flying, see below; the window under it follows here, with the flip)
+                    ctx.findActivity()?.window?.let { w -> androidx.core.view.WindowCompat.getInsetsController(w, w.decorView).hide(androidx.core.view.WindowInsetsCompat.Type.systemBars()) }
+                    ctx.findActivity()?.let { turnNow(it, true) }
+                    withTimeoutOrNull(1500) { snapshotFlow { landNow }.first { it } }
+                    repeat(2) { withFrameNanos {} } // (the turned frame is on screen)
+                    // The player screen opens under the card, already landscape, takes this very player over and shows its
+                    // picture; the card goes on that picture's first frame there.
+                    if (s != null) {
+                        Log.i(PlayerLog.TAG, "handoff pos=${player.currentPosition} state=${player.playbackState} playing=${player.isPlaying} flown")
+                        Handoff.give(Handoff.Given(player, "$type/$id/$videoId", streamKey(s), showing, flown = live))
+                        handed = true
+                    }
+                    Preview.back = meta
+                    nav.navigate(Routes.player(type, id, videoId, stream = s?.let(::b64), panel = p))
+                    delay(4000); Preview.req = null // (a player that never draws doesn't keep it)
                 }
-                // This card turns into the backdrop at once; the player screen opens under it and lets it go once its own
-                // backdrop is on screen (Preview.req), then turns the screen (with this window up, the card would be laid
-                // out sideways for a moment).
-                cover = true
-                Preview.back = meta
-                nav.navigate(Routes.player(type, id, videoId, stream = s?.let(::b64), panel = p))
-                scope.launch { delay(4000); Preview.req = null } // (a player that never draws doesn't keep it)
             }
             s != null -> {
                 full = true
@@ -356,6 +385,21 @@ private fun Card(nav: NavHostController, req: Preview.Req) {
 
     Dialog(close, DialogProperties(usePlatformDefaultWidth = false, decorFitsSystemWindows = false)) {
         BareWindow()
+        val dv = LocalView.current
+        // (phone: set once as the card opens, never during its flight; a window change mid-flight drops frames)
+        // Like BobTV, the bars go as the picture starts flying: asked of this window only (the one under it would lay its
+        // page out again mid-flight; it follows with the flip).
+        if (flying) LaunchedEffect(Unit) {
+            dialogWindow?.let { w -> androidx.core.view.WindowCompat.getInsetsController(w, w.decorView).let { c ->
+                c.systemBarsBehavior = androidx.core.view.WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
+                c.hide(androidx.core.view.WindowInsetsCompat.Type.systemBars())
+            } }
+        }
+        if (!tv) SideEffect { (dv.parent as? androidx.compose.ui.window.DialogWindowProvider)?.window?.let { w ->
+            dialogWindow = w
+            if (w.attributes.rotationAnimation != android.view.WindowManager.LayoutParams.ROTATION_ANIMATION_JUMPCUT)
+                w.attributes = w.attributes.apply { rotationAnimation = android.view.WindowManager.LayoutParams.ROTATION_ANIMATION_JUMPCUT }
+        } }
         // What it is, on the picture on a TV, under it on a phone.
         val body: @Composable ColumnScope.() -> Unit = {
             TitleLogo(meta, if (tv) 84.dp else 64.dp, Modifier.arrive(1), if (tv) 36 else 28)
@@ -372,12 +416,19 @@ private fun Card(nav: NavHostController, req: Preview.Req) {
                 KButton("Browse", browse, icon = Icons.Outlined.Info)
             }
         }
-        Box(Modifier.fillMaxSize().onGloballyPositioned { screenBox = it.boundsInWindow() }
-            .drawBehind { drawRect(K.bg.copy(alpha = ((0.86f + 0.14f * g) * open.value * (1 - fade)).coerceIn(0f, 1f))) }.onTap(close), contentAlignment = Alignment.Center) {
+        BoxWithConstraints(Modifier.fillMaxSize().onGloballyPositioned { screenBox = it.boundsInWindow() }
+            .drawBehind {
+                drawRect(K.bg.copy(alpha = ((0.86f + 0.14f * g) * open.value * (1 - fade)).coerceIn(0f, 1f)))
+                if (flying) drawRect(Color.Black, alpha = (fly.value * 1.6f).coerceAtMost(1f))
+            }.onTap(close), contentAlignment = Alignment.Center) {
+            val sw = constraints.maxWidth.toFloat()
+            val sh = constraints.maxHeight.toFloat()
+            val density = LocalDensity.current
             Column(
                 Modifier
-                    .widthIn(max = if (tv) 1100.dp else 640.dp).fillMaxWidth(if (tv) 0.86f else 0.94f)
-                    .onGloballyPositioned { if (!full) cardBox = it.boundsInWindow() }
+                    .then(frozen?.let { f -> with(density) { Modifier.requiredSize(f.width.toDp(), f.height.toDp()) } }
+                        ?: Modifier.widthIn(max = if (tv) 1100.dp else 640.dp).fillMaxWidth(if (tv) 0.86f else 0.94f))
+                    .onGloballyPositioned { if (!full) cardBox = it.boundsInWindow(); cardSize = it.size }
                     .graphicsLayer {
                         val c = cardBox
                         val p = open.value
@@ -395,19 +446,64 @@ private fun Card(nav: NavHostController, req: Preview.Req) {
                         }
                         alpha = p.coerceIn(0f, 1f) * (1 - fade)
                     }
-                    .clip(RoundedCornerShape((24f * (1 - g)).dp)).background(K.surface.copy(alpha = 1 - g))
+                    .then(if (flying) Modifier else Modifier.clip(RoundedCornerShape((24f * (1 - g)).dp)))
+                    .drawBehind { drawRect(K.surface.copy(alpha = if (flying) (1 - fly.value * 4).coerceIn(0f, 1f) else 1 - g)) }
                     .onTap {}, // taps on the card don't close it
             ) {
                 // A title without any artwork still gets a lit panel, not a black box, until its picture comes.
                 Box(Modifier.fillMaxWidth().aspectRatio(16f / 9f).onGloballyPositioned { if (!full) mediaBox = it.boundsInWindow() }
+                    .then(if (flying) Modifier.zIndex(1f) else Modifier)
+                    .graphicsLayer {
+                        if (flying) {
+                            // Like BobTV, only the picture moves: the card is centred on the screen, the picture's centre
+                            // travels to the screen's centre while it grows and turns a quarter about its own centre. In
+                            // landscape (after the flip) the same end, unturned. The rest of the card fades where it is.
+                            val land = sw > sh
+                            val k = if (land) 1f else fly.value
+                            val col = cardSize
+                            val off = size.height / 2 - col.height / 2
+                            val a = if (flyLive) aspect else 16f / 9f
+                            val (cw, _) = zoomed(size.width, size.height, a)
+                            val long = maxOf(sw, sh)
+                            val short = minOf(sw, sh)
+                            // where the player shows it: Fill covers the screen, Fit fits it (the backdrop always covers)
+                            val pw = if (!flyLive || PlayerPrefs.resize == AspectRatioFrameLayout.RESIZE_MODE_ZOOM) maxOf(long, short * a) else minOf(long, short * a)
+                            val z = kotlin.math.exp(kotlin.math.ln(pw / cw) * k)
+                            rotationZ = if (land) 0f else 90f * k
+                            scaleX = z; scaleY = z
+                            translationY = -k * off
+                        }
+                        // Its picture is the video's own shape, cropped to this box; flying, the crop opens up to the whole
+                        // picture (no clip at all when the picture is this box's shape: a clip on a turning layer is costly).
+                        val a = if (flyLive) aspect else 16f / 9f
+                        clip = !flying || kotlin.math.abs(a - 16f / 9f) > 0.02f
+                        shape = if (!flying) androidx.compose.ui.graphics.RectangleShape else {
+                            val k = fly.value
+                            val a = if (flyLive) aspect else 16f / 9f
+                            object : androidx.compose.ui.graphics.Shape {
+                                override fun createOutline(size: androidx.compose.ui.geometry.Size, layoutDirection: androidx.compose.ui.unit.LayoutDirection, density: androidx.compose.ui.unit.Density): androidx.compose.ui.graphics.Outline {
+                                    val (cw, ch) = zoomed(size.width, size.height, a)
+                                    val w = size.width + (cw - size.width) * k
+                                    val h = size.height + (ch - size.height) * k
+                                    // (a plain rectangle: a rounded clip on a turning layer costs an offscreen pass per frame)
+                                    return androidx.compose.ui.graphics.Outline.Rectangle(Rect((size.width - w) / 2, (size.height - h) / 2, (size.width + w) / 2, (size.height + h) / 2))
+                                }
+                            }
+                        }
+                    }
                     .background(Brush.radialGradient(listOf(Color(0xFF343842), K.surface))).onTap { watch(true) }) {
                     val bg = large(backdropOf(meta)) ?: meta.str("poster") ?: req.meta.str("poster")
                     // The surface is there from the start (the player needs it to draw a first frame); the backdrop covers it until
                     // then, so a slow source shows artwork, never an empty black box.
                     if (reveal > 0f) Box(Modifier.fillMaxSize().background(Color.Black))
-                    CardVideo(player, Modifier.fillMaxSize().graphicsLayer { alpha = ((reveal - 0.5f) * 2).coerceIn(0f, 1f) })
+                    CardVideo(player, { aspect = it }, Modifier.layout { m, c ->
+                        val bw = c.maxWidth; val bh = c.maxHeight
+                        val (w, h) = zoomed(bw.toFloat(), bh.toFloat(), aspect)
+                        val pl = m.measure(androidx.compose.ui.unit.Constraints.fixed(w.toInt(), h.toInt()))
+                        layout(bw, bh) { pl.place((bw - pl.width) / 2, (bh - pl.height) / 2) }
+                    }.graphicsLayer { alpha = ((reveal - 0.5f) * 2).coerceIn(0f, 1f) })
                     if (bg != null && reveal < 0.5f) AsyncImage(bg, null, Modifier.fillMaxSize().graphicsLayer { alpha = 1 - reveal * 2 }, contentScale = ContentScale.Crop)
-                    val shade = Modifier.graphicsLayer { alpha = (1 - g * 2).coerceIn(0f, 1f) }
+                    val shade = Modifier.graphicsLayer { compositingStrategy = androidx.compose.ui.graphics.CompositingStrategy.ModulateAlpha; alpha = (1 - g * 2).coerceIn(0f, 1f) * (if (flying) (1 - fly.value * 4).coerceIn(0f, 1f) else 1f) }
                     if (tv) {
                         Box(shade.fillMaxSize().background(Brush.horizontalGradient(0f to K.bg.copy(alpha = 0.92f), 0.34f to K.bg.copy(alpha = 0.7f), 0.72f to Color.Transparent)))
                         Box(shade.fillMaxSize().background(Brush.verticalGradient(0.5f to Color.Transparent, 1f to K.bg.copy(alpha = 0.6f))))
@@ -416,11 +512,10 @@ private fun Card(nav: NavHostController, req: Preview.Req) {
                 }
                 if (!tv) Column(
                     Modifier.layout { x, c -> val up = 48.dp.roundToPx(); val p = x.measure(c); layout(p.width, (p.height - up).coerceAtLeast(0)) { p.place(0, -up) } }
-                        .graphicsLayer { alpha = (1 - g * 3).coerceIn(0f, 1f) }.height(300.dp).verticalScroll(rememberScrollState()).padding(start = 22.dp, end = 22.dp, bottom = 24.dp), // (fixed: the card keeps its shape as the details come in)
+                        .graphicsLayer { compositingStrategy = androidx.compose.ui.graphics.CompositingStrategy.ModulateAlpha; alpha = (1 - g * 3).coerceIn(0f, 1f) * (if (flying) (1 - fly.value * 4).coerceIn(0f, 1f) else 1f) }.height(300.dp).verticalScroll(rememberScrollState()).padding(start = 22.dp, end = 22.dp, bottom = 24.dp), // (fixed: the card keeps its shape as the details come in)
                     verticalArrangement = Arrangement.spacedBy(10.dp), content = body)
             }
         }
-        if (cover) PlayerBackdrop(meta, Modifier.fillMaxSize())
     }
 }
 
@@ -439,27 +534,28 @@ fun PlayerBackdrop(meta: J?, modifier: Modifier, spinner: Boolean = true, conten
     }
 }
 
-/** The card's picture: a TextureView, not PlayerView's SurfaceView — a SurfaceView in the dialog window sat a status bar
- *  lower than the card (a black band on top) and ignores the card's open / grow animation. Cropped to fill (zoom). */
+/** The size of a picture of shape [a] cropped to fill a [w] x [h] box (zoom). */
+private fun zoomed(w: Float, h: Float, a: Float): Pair<Float, Float> = if (a > w / h) h * a to h else w to w / a
+
+/** The card's picture: a TextureView (a SurfaceView ignores the card's animations and can't be turned), laid out at the
+ *  video's own shape; the card crops it. [onAspect]: the video's shape once known. */
 @androidx.annotation.OptIn(UnstableApi::class)
 @Composable
-private fun CardVideo(player: ExoPlayer, modifier: Modifier) {
+private fun CardVideo(player: ExoPlayer, onAspect: (Float) -> Unit, modifier: Modifier) {
+    val aspect by rememberUpdatedState(onAspect)
     AndroidView(
         factory = { c ->
-            AspectRatioFrameLayout(c).apply {
-                resizeMode = AspectRatioFrameLayout.RESIZE_MODE_ZOOM
-                val tv = TextureView(c)
-                addView(tv, FrameLayout.LayoutParams(FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT, Gravity.CENTER))
-                player.setVideoTextureView(tv)
-                fun fit(v: VideoSize) { if (v.width > 0 && v.height > 0) setAspectRatio(v.width * v.pixelWidthHeightRatio / v.height) }
+            TextureView(c).apply {
+                player.setVideoTextureView(this)
+                fun fit(v: VideoSize) { if (v.width > 0 && v.height > 0) aspect(v.width * v.pixelWidthHeightRatio / v.height) }
                 fit(player.videoSize)
                 val l = object : Player.Listener { override fun onVideoSizeChanged(videoSize: VideoSize) = fit(videoSize) }
                 player.addListener(l)
-                tag = tv to l
+                tag = l
             }
         },
         // The full-screen player sets its own surface on the handed-over player; this clears only its own view.
-        onRelease = { @Suppress("UNCHECKED_CAST") (it.tag as Pair<TextureView, Player.Listener>).let { (tv, l) -> player.removeListener(l); player.clearVideoTextureView(tv) } },
+        onRelease = { player.removeListener(it.tag as Player.Listener); player.clearVideoTextureView(it) },
         modifier = modifier,
     )
 }

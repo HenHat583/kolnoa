@@ -26,10 +26,13 @@ class KolnoaApp : Application() {
 }
 
 class MainActivity : ComponentActivity() {
+    @androidx.annotation.OptIn(androidx.media3.common.util.UnstableApi::class)
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
         val tv = isTv(this)
+        // Phone: the picture fills the screen by default, like BobTV (the Watch flight lands on exactly that)
+        if (!tv && savedInstanceState == null) com.kolnoa.app.ui.screens.PlayerPrefs.resize = androidx.media3.ui.AspectRatioFrameLayout.RESIZE_MODE_ZOOM
         setContent {
             KolnoaTheme {
                 CompositionLocalProvider(LocalTv provides tv) { Root() }

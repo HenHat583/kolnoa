@@ -477,10 +477,10 @@ fun turnNow(act: Activity, landscape: Boolean) {
     if (act.requestedOrientation == want) return
     val w = act.window
     val had = w.attributes.flags and WindowManager.LayoutParams.FLAG_FULLSCREEN != 0
-    w.attributes = w.attributes.apply {
+    w.attributes = w.attributes.apply { // (one window change: each one costs a relayout)
         rotationAnimation = WindowManager.LayoutParams.ROTATION_ANIMATION_JUMPCUT
+        flags = flags or WindowManager.LayoutParams.FLAG_FULLSCREEN // (rotationAnimation only counts on full-screen windows)
     }
-    w.addFlags(WindowManager.LayoutParams.FLAG_FULLSCREEN) // (rotationAnimation only counts on full-screen windows)
     act.requestedOrientation = want
     w.decorView.postDelayed({
         w.attributes = w.attributes.apply { rotationAnimation = WindowManager.LayoutParams.ROTATION_ANIMATION_ROTATE }
