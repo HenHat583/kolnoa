@@ -60,6 +60,7 @@ export function sourceOf(stream) {
 
 const qs = (o) => new URLSearchParams(Object.entries(o).filter(([, v]) => v != null && v !== '')).toString();
 
+const AUTO_HE = 'Hebrew (auto-translated)';
 const getJson = async (url, ms = 30000) => {
   const ctrl = new AbortController();
   const t = setTimeout(() => ctrl.abort(), ms);
@@ -306,7 +307,7 @@ function PlayerCore({ stream, start, announce, sources, pos, onFail, onStarted, 
 
   // Latest values for timers / listeners.
   const L = useRef({});
-  L.current = { meta, plan, offset, probe, next, settings, selSub, preview };
+  L.current = { meta, plan, offset, probe, next, settings, selSub, preview, tracks };
   const absTime = () => (videoRef.current ? (L.current.plan?.mode === 'transcode' ? L.current.offset : 0) + videoRef.current.currentTime : 0);
   const duration = probe?.duration || (plan?.mode === 'direct' && isFinite(videoRef.current?.duration) ? videoRef.current.duration : 0);
   const finished = useRef(false);
@@ -473,7 +474,9 @@ function PlayerCore({ stream, start, announce, sources, pos, onFail, onStarted, 
       await fetchAll(addons, 'subtitles', type, videoId, extra, ({ addon, res }) => {
         if (!live || !res?.subtitles) return;
         const order = addons.indexOf(addon);
-        setTracks((prev) => [...prev, ...res.subtitles.map((s, i) => ({ id: `${addon.manifest.id}:${s.id ?? i}:${i}`, lang: s.lang, url: s.url, origin: addon.manifest.name, order }))]);
+        // A translate addon's files are machine-translated Hebrew (Hen's "Auto Subtitle Translate"), whatever code they carry.
+        const tr = /translat/i.test(addon.manifest.name);
+        setTracks((prev) => [...prev, ...res.subtitles.map((s, i) => ({ id: `${addon.manifest.id}:${s.id ?? i}:${i}`, lang: tr ? 'heb' : s.lang, url: s.url, origin: tr ? `${AUTO_HE} · ${addon.manifest.name}` : addon.manifest.name, auto: tr, order: tr ? 900 : order }))]);
       });
       if (live) setAddonSubsDone(true);
     })();
@@ -503,13 +506,25 @@ function PlayerCore({ stream, start, announce, sources, pos, onFail, onStarted, 
   const userPicked = useRef(false);
   useEffect(() => {
     if (userPicked.current || probe === undefined || (NATIVE && !nativeTracks.ready)) return;
-    const usable = (lang) => lang && allTracks.find((x) => sameLang(x.lang, lang) && !/forced/.test(x.label || ''));
-    const t = usable(settings.subtitlesLanguage) || (addonSubsDone && usable(settings.subtitlesSecondary));
+    const usable = (lang) => lang && allTracks.find((x) => sameLang(x.lang, lang) && !x.auto && !/forced/.test(x.label || ''));
+    // No Hebrew made by people: machine-translated Hebrew (the translate addon's, else the engine's from English).
+    const t = usable(settings.subtitlesLanguage) || (addonSubsDone && sameLang(settings.subtitlesLanguage, 'heb') && (allTracks.find((x) => x.auto) || machineHebrew()))
+      || (addonSubsDone && usable(settings.subtitlesSecondary));
     if (!t && !addonSubsDone) return;
     userPicked.current = true;
     if (t) { setSelSub(t.id); setSubLang(langName(t.lang)); }
   }, [addonSubsDone, probe, nativeTracks.ready, allTracks]);
 
+  /** The engine's Hebrew translation of the best English addon file (added to the list), or null when there is none. */
+  const machineHebrew = () => {
+    const done = L.current.tracks.find((x) => x.id === 'auto-he');
+    if (done) return done;
+    const en = L.current.tracks.find((x) => sameLang(x.lang, 'eng') && !x.auto && x.url);
+    if (!en) return null;
+    const t = { id: 'auto-he', lang: 'heb', url: `${ENGINE}/api/subtitles/translate?` + qs({ url: en.url, lang: en.lang }), origin: AUTO_HE, auto: true, order: 901 };
+    setTracks((prev) => [...prev, t]);
+    return t;
+  };
   const selTrack = allTracks.find((t) => t.id === selSub);
   const origCues = useRef([]);
   // Failed previews must not fill every connection to the engine with long subtitle scans.
@@ -525,7 +540,13 @@ function PlayerCore({ stream, start, announce, sources, pos, onFail, onStarted, 
     const url = selTrack.embedded != null
       ? '/api/subtitles/embedded?' + qs({ url: src.url, index: selTrack.embedded, h })
       : '/api/subtitles?' + qs({ url: selTrack.url, lang: selTrack.lang });
-    getJson(url, 600000).then((c) => { if (live) { origCues.current = c; setCues(c); setSubState({}); if (selTrack.embedded == null) syncSubs(c); } }, (e) => live && setSubState({ error: e.message }));
+    getJson(url, 600000).then((c) => {
+      if (!live) return;
+      // The translate addon answers "translating…" (a line or two) until its file is ready: the engine translates instead.
+      const fallback = selTrack.auto && selTrack.id !== 'auto-he' && c.length < 20 && machineHebrew();
+      if (fallback) return setSelSub(fallback.id);
+      origCues.current = c; setCues(c); setSubState({}); if (selTrack.embedded == null) syncSubs(c);
+    }, (e) => live && setSubState({ error: e.message }));
     return () => { live = false; syncRun.current = null; };
   }, [selSub, waitForPreview]);
   // An addon file is often off by seconds, timed for another frame rate, or for another cut of the episode (a broadcast copy
@@ -696,7 +717,29 @@ function PlayerCore({ stream, start, announce, sources, pos, onFail, onStarted, 
   }
 
   const shown = scrub ?? time;
-  const nearEnd = next && duration && duration - time < 45;
+  // Skip intro / recap / credits (IntroDB, AniSkip, the file's chapters) and Up next with a countdown, like BobTV.
+  const [marks, setMarks] = useState([]);
+  const [skipUsed, setSkipUsed] = useState(null);
+  const [upHidden, setUpHidden] = useState(false);
+  const hasDur = duration > 0;
+  useEffect(() => {
+    if (!hasDur || !src.url || preview || type === 'tv') return;
+    let live = true;
+    getJson('/api/skips?' + qs({ id: videoId, anime: isAnime(meta, id) ? 1 : '', dur: Math.round(duration), url: src.url, h }), 30000).then((m) => live && setMarks(m), () => {});
+    return () => { live = false; };
+  }, [hasDur, src.url, preview]);
+  const skipNow = sources.started && marks.find((m) => m.kind !== 'credits' && time >= m.start && time < m.end - 2 && m !== skipUsed);
+  const credits = marks.find((m) => m.kind === 'credits' && m.start > 60 && m.start < duration)?.start;
+  const upFrom = credits ?? duration - 20;
+  const upNext = !!next && !preview && settings.autoplayNext && duration > 120 && time >= upFrom && time < duration && !upHidden;
+  // The 15 s count from where the card appeared (a seek deep into the credits still gets the whole count).
+  const upStart = useRef(null);
+  if (!upNext) upStart.current = null; else upStart.current ??= time;
+  const upAt = Math.min(duration, (upStart.current ?? upFrom) + 15);
+  // On from the credits: this episode counts as watched (saveNow alone would keep it in progress before 90 %).
+  const nextFromCredits = () => { if (!finished.current && L.current.meta) { finished.current = true; finishVideo(L.current.meta, videoId, next?.id); } playNext(); };
+  useEffect(() => { if (upNext && time >= upAt) nextFromCredits(); }, [upNext && time >= upAt]);
+  const nearEnd = next && duration && duration - time < 45 && !upNext;
   const langs = [...new Set(allTracks.map((t) => langName(t.lang)))].sort((a, b) => {
     const rank = (l) => (sameLang(l, settings.subtitlesLanguage) || l === langName(settings.subtitlesLanguage) ? 0 : l === langName(settings.subtitlesSecondary) ? 1 : 2);
     return rank(a) - rank(b) || a.localeCompare(b);
@@ -779,6 +822,23 @@ function PlayerCore({ stream, start, announce, sources, pos, onFail, onStarted, 
         </div>
       </div>
 
+      {skipNow && !preview && (
+        <button className="btn primary skip-btn" onClick={() => { setSkipUsed(skipNow); seek(Math.min(skipNow.end, duration - 0.5)); }}>
+          <Icon name="next" size={16} />{skipNow.kind === 'recap' ? 'Skip recap' : 'Skip intro'}
+        </button>
+      )}
+      {upNext && !skipNow && (
+        <div className="next-card up-next">
+          <Still v={next} meta={meta} />
+          <div>
+            <small>Up next · {episodeLabel(next)}</small>
+            <b>{next.title || next.name}</b>
+            <small>Playing in {Math.max(0, Math.ceil(upAt - time))} s</small>
+            <div className="wide-bar"><i style={{ width: `${Math.min(100, ((time - upStart.current) / Math.max(1, upAt - upStart.current)) * 100)}%` }} /></div>
+            <div className="actions"><button className="btn primary" onClick={nextFromCredits}><Icon name="next" size={16} />Play now</button><button className="btn" onClick={() => setUpHidden(true)}>Hide</button></div>
+          </div>
+        </div>
+      )}
       {nearEnd && (
         <div className="next-card">
           <small>Up next</small>

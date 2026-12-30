@@ -14,6 +14,9 @@ import * as recorder from './recorder.js';
 import { toSrt } from './subs.js';
 import { alignPiecewise, retime } from './subsync.js';
 import { rankStreams, isAnime } from './rank.js';
+import { skips } from './skips.js';
+import { translateCues } from './translate.js';
+import * as downloads from './downloads.js';
 
 const PORT = process.env.PORT != null ? +process.env.PORT : 8787;
 const HOST = process.env.HOST || '0.0.0.0';
@@ -71,6 +74,8 @@ async function api(req, res, url) {
 
   if (p === '/api/state' && M === 'GET') {
     const pid = q.get('profile');
+    // Signed in: what other devices (and the Stremio apps) watched since is pulled first, briefly.
+    if (pid && stremio.syncs(pid)) await Promise.race([stremio.libraryPull(store.data(pid).library), new Promise((r) => setTimeout(r, 4000))]);
     return json(res, {
       ...store.publicState(),
       profileData: pid && store.profile(pid) ? store.data(pid) : null,
@@ -122,7 +127,12 @@ async function api(req, res, url) {
     let k;
     if ((k = rest.match(/^library\/(.+)$/))) {
       const id = decodeURIComponent(k[1]);
-      if (M === 'PUT') { d.library[id] = await body(req); store.save(); return json(res, d.library[id]); }
+      if (M === 'PUT') {
+        d.library[id] = await body(req);
+        store.save();
+        if (stremio.syncs(m[1])) stremio.libraryPush(d.library[id]);
+        return json(res, d.library[id]);
+      }
       if (M === 'DELETE') { delete d.library[id]; store.save(); return json(res, { ok: true }); }
     }
     if (rest === 'settings' && M === 'PUT') { d.settings = { ...d.settings, ...(await body(req)) }; store.save(); return json(res, d.settings); }
@@ -220,6 +230,23 @@ async function api(req, res, url) {
     const apply = sync.confident && (sync.scale !== 1 || sync.segments.some((g) => Math.abs(g.offset) >= 0.3));
     return json(res, { cues: apply ? retime(cues, sync) : cues, sync: { ...sync, applied: apply } });
   }
+  // An addon's subtitle file machine-translated (Hebrew by default), as SubRip: for titles with no subtitles in the
+  // viewer's language. Clients read it like any addon file (/api/subtitles?url=<this>), so it is cached and synced the same.
+  if (p === '/api/subtitles/translate') {
+    const cues = await translateCues(await media.subtitles(q.get('url'), q.get('lang') || ''), q.get('to') || 'iw');
+    res.writeHead(200, { 'Content-Type': 'application/x-subrip; charset=utf-8', 'Access-Control-Allow-Origin': '*' });
+    return res.end(toSrt(cues));
+  }
+  // Skip intro / recap / credits marks for what is playing (server/skips.js).
+  if (p === '/api/skips') {
+    const url = q.get('url');
+    return json(res, await skips({ id: q.get('id'), anime: q.get('anime') === '1', dur: +q.get('dur') || 0, url: url && media.assertHttp(url), headers }));
+  }
+  // ---- downloads (phone, offline viewing)
+  if (p === '/api/downloads' && M === 'GET') return json(res, downloads.all());
+  if (p === '/api/downloads' && M === 'POST') { const b = await body(req); media.assertHttp(b.url); return json(res, downloads.add(b)); }
+  if ((m = p.match(/^\/api\/downloads\/(\w+)\/(pause|resume)$/)) && M === 'POST') return json(res, downloads[m[2]](m[1]));
+  if ((m = p.match(/^\/api\/downloads\/(\w+)$/)) && M === 'DELETE') { downloads.remove(m[1]); return json(res, { ok: true }); }
   // The order the player tries sources in (server/rank.js; the desktop client imports it, Android asks here).
   if (p === '/api/streams/rank' && M === 'POST') {
     const { streams, bg, meta, id, maxRes } = await body(req);
@@ -253,6 +280,7 @@ const server = http.createServer(async (req, res) => {
     if (req.method === 'OPTIONS') { res.writeHead(204, CORS); return res.end(); }
     if (url.pathname.startsWith('/api/')) return await api(req, res, url);
     if ((m = url.pathname.match(/^\/recordings\/(\w+)/))) return recorder.serve(req, res, m[1]);
+    if ((m = url.pathname.match(/^\/downloads\/(\w+)(\.srt)?$/))) return downloads.serve(req, res, m[1], !!m[2]);
     if ((m = url.pathname.match(/^\/dvr\/(\w+)\/([\w.-]+)$/))) return dvr.serve(res, m[1], m[2]);
     if (url.pathname.startsWith('/iptv/')) return await iptvAddon(res, url.pathname);
     if ((m = url.pathname.match(/^\/live\/(\w+)\/([\w.-]+)$/))) return live.serve(res, m[1], m[2]);

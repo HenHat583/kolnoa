@@ -212,6 +212,27 @@ object Store {
         put(i.with("state" to st.with("watched" to set.toList())))
     }
 
+    /** The library again from the engine, which first pulls what other devices watched (Stremio account sync). */
+    suspend fun refreshLibrary() {
+        val pid = s.profileId ?: return
+        val d = runCatching { Http.getObj("$E/api/state?profile=$pid") }.getOrNull()?.obj("profileData") ?: return
+        if (s.profileId == pid) _s.update { it.copy(library = d.obj("library")?.mapValues { e -> e.value as J } ?: it.library) }
+    }
+
+    /** Skip marks [{kind: intro|recap|credits, start, end}] (seconds) for a video: IntroDB, AniSkip, the file's chapters. */
+    suspend fun skips(videoId: String, anime: Boolean, durS: Double, url: String?, headers: Map<String, String>) = runCatching {
+        val h = if (headers.isEmpty()) "" else "&h=" + enc(JsonObject(headers.mapValues { kotlinx.serialization.json.JsonPrimitive(it.value) }).toString())
+        (Http.get("$E/api/skips?id=${enc(videoId)}&anime=${if (anime) 1 else 0}&dur=${durS.toLong()}${url?.let { "&url=" + enc(it) } ?: ""}$h") as JsonArray).map { it as J }
+    }.getOrDefault(emptyList())
+    /** An addon subtitle file machine-translated into Hebrew by the engine; read like any addon file (subtitleCues). */
+    fun translatedUrl(url: String, lang: String) = "$E/api/subtitles/translate?url=${enc(url)}&lang=${enc(lang)}"
+
+    // ---- downloads (phone)
+    suspend fun downloads() = (Http.get("$E/api/downloads") as JsonArray).map { it as J }
+    suspend fun download(body: Map<String, Any?>) = Http.request("POST", "$E/api/downloads", body.toJson())
+    suspend fun downloadAction(id: String, action: String) = if (action == "delete") Http.request("DELETE", "$E/api/downloads/$id") else Http.request("POST", "$E/api/downloads/$id/$action")
+    fun downloadUrl(id: String, sub: Boolean = false) = "$E/downloads/$id${if (sub) ".srt" else ""}"
+
     // ---- engine calls the screens use directly
     suspend fun channels() = Http.get("$E/api/iptv/channels") as JsonArray
     suspend fun epg(ids: List<String>, from: Long, to: Long): J {

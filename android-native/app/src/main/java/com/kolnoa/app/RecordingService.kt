@@ -36,19 +36,25 @@ class RecordingService : Service() {
     companion object {
         private const val CHANNEL = "recordings"
 
-        /** Watches the engine's recordings and holds the foreground service while any is pending. */
+        @Volatile private var poked = false
+        /** A download just started: look again now, not in up to 30 s. */
+        fun poke(ctx: Context) { poked = true }
+
+        /** Watches the engine's recordings and downloads, and holds the foreground service while any is pending. */
         fun watch(ctx: Context) = Store.scope.launch {
-            var on = false
+            var on: String? = null
             while (true) {
                 val pending = runCatching { Store.recordings().map { it as JsonObject }.filter { it.str("status") in setOf("scheduled", "recording") } }.getOrNull()
+                val loading = runCatching { Store.downloads().any { it.str("status") == "downloading" } }.getOrDefault(false)
                 if (pending != null) {
-                    val want = pending.isNotEmpty()
-                    if (want != on) {
-                        val i = Intent(ctx, RecordingService::class.java).putExtra("text", if (pending.any { it.str("status") == "recording" }) "Recording" else "Recording scheduled")
-                        on = runCatching { if (want) { if (Build.VERSION.SDK_INT >= 26) ctx.startForegroundService(i) else ctx.startService(i) } else ctx.stopService(i); want }.getOrDefault(on)
+                    val text = when { pending.any { it.str("status") == "recording" } -> "Recording"; loading -> "Downloading"; pending.isNotEmpty() -> "Recording scheduled"; else -> null }
+                    if (text != on) {
+                        val i = Intent(ctx, RecordingService::class.java).putExtra("text", text)
+                        on = runCatching { if (text != null) { if (Build.VERSION.SDK_INT >= 26) ctx.startForegroundService(i) else ctx.startService(i) } else ctx.stopService(i); text }.getOrDefault(on)
                     }
                 }
-                delay(30_000)
+                for (k in 0 until (if (loading) 5 else 30)) { if (poked) break; delay(1000) }
+                poked = false
             }
         }
     }

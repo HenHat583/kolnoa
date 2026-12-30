@@ -53,6 +53,7 @@ import androidx.navigation.compose.NavHost
 import androidx.navigation.compose.composable
 import androidx.navigation.compose.currentBackStackEntryAsState
 import androidx.navigation.compose.rememberNavController
+import kotlinx.coroutines.launch
 import com.kolnoa.app.data.*
 import com.kolnoa.app.ui.screens.*
 import kotlinx.coroutines.delay
@@ -123,6 +124,8 @@ private fun AppNav() {
         if (!s.settings.bool("startOnLive") || s.sources.isEmpty()) return@LaunchedEffect
         if (runCatching { ChannelCache.get() }.getOrNull()?.any { it.str("id") == id } == true) nav.navigate(Routes.watch(id, ALL))
     }
+    // Back in the app (or another profile picked): what other devices watched meanwhile (Stremio account sync).
+    androidx.lifecycle.compose.LifecycleResumeEffect(Unit) { Store.scope.launch { Store.refreshLibrary() }; onPauseOrDispose {} }
     if (!watching) UpdatePopup() // never over something playing
     PreviewCard(nav)
     Box(Modifier.fillMaxSize()) {

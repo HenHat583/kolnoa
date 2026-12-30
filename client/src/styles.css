@@ -521,6 +521,11 @@ input[type=range]:focus-visible::-webkit-slider-thumb { box-shadow: 0 0 0 4px rg
 .next-card small { color: var(--muted); }
 .next-card b { font-size: 17px; }
 .next-card .btn { margin-top: 10px; }
+.next-card.up-next { display: flex; gap: 16px; max-width: 560px; align-items: center; }
+.next-card.up-next > :first-child { width: 190px; flex: none; aspect-ratio: 16 / 9; border-radius: 12px; overflow: hidden; }
+.next-card.up-next > div:last-child { display: grid; gap: 4px; min-width: 0; }
+.next-card.up-next .actions { display: flex; gap: 8px; }
+.skip-btn { position: absolute; right: 40px; bottom: 176px; display: flex; align-items: center; gap: 8px; animation: slide-in .3s var(--spring-slow) backwards; }
 .toast { position: absolute; left: 50%; top: 88px; transform: translateX(-50%); min-height: 44px; padding: 0 20px; border-radius: 22px; display: flex; align-items: center; gap: 8px; font-size: 15px; animation: toast-in .4s var(--spring) backwards; }
 @keyframes toast-in { from { opacity: 0; transform: translate(-50%, -12px) scale(.96); } }
 .toast .link-btn { color: var(--text); font-weight: 600; }

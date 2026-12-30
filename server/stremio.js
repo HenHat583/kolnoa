@@ -70,3 +70,77 @@ export async function push() {
 export const libraryGet = (authKey) => call('datastoreGet', { authKey, collection: 'libraryItem', ids: [], all: true });
 
 setInterval(() => pull().catch(() => {}), 15 * 60 * 1000).unref();
+
+// ---- library sync (Continue watching across devices): the account's library is shared with the Stremio apps and the
+// other Kolnoa devices. Adult profiles (not kids) follow it while an account is signed in; signed out, all stays local.
+export const syncs = (pid) => !!store.get().account && store.profile(pid) && !store.profile(pid).kids;
+
+// Stremio item → Kolnoa item (times in seconds there, milliseconds in Stremio).
+export const fromStremio = (i, local) => ({
+  ...local, _id: i._id, type: i.type, name: i.name, poster: i.poster, posterShape: i.posterShape || 'poster', background: i.background,
+  removed: !!i.removed, temp: !!i.temp, _ctime: i._ctime, _mtime: i._mtime,
+  state: {
+    ...local?.state,
+    lastWatched: i.state?.lastWatched || null, timeOffset: (i.state?.timeOffset || 0) / 1000, duration: (i.state?.duration || 0) / 1000,
+    video_id: i.state?.video_id || null, timesWatched: i.state?.timesWatched || 0,
+    watched: [...new Set([...(local?.state?.watched || []), ...(i.state?.flaggedWatched && i.type === 'movie' ? [i._id] : [])])],
+    upNext: local?.state?.upNext && local.state.video_id === i.state?.video_id && !i.state?.timeOffset || false,
+    lastStream: local?.state?.lastStream || null,
+  },
+});
+
+// Kolnoa item → Stremio item, on top of what the account has (its own fields, e.g. the watched-episodes bitfield, stay).
+export const toStremio = (k, r = {}) => ({
+  ...r, _id: k._id, type: k.type, name: k.name, poster: k.poster, posterShape: k.posterShape || 'poster', background: k.background,
+  removed: !!k.removed, temp: !!k.temp, _ctime: r._ctime || k._ctime, _mtime: k._mtime,
+  behaviorHints: r.behaviorHints || { defaultVideoId: null, featuredVideoId: null, hasScheduledVideos: false },
+  state: {
+    timeWatched: 0, overallTimeWatched: 0, noNotif: false, watched: '', season: 0, episode: 0, ...r.state,
+    lastWatched: k.state?.lastWatched || r.state?.lastWatched || null, timeOffset: Math.round((k.state?.timeOffset || 0) * 1000),
+    duration: Math.round((k.state?.duration || 0) * 1000), video_id: k.state?.video_id || null, timesWatched: k.state?.timesWatched || 0,
+    flaggedWatched: k.type === 'movie' && k.state?.watched?.includes(k._id) ? 1 : r.state?.flaggedWatched || 0,
+  },
+});
+
+const syncable = (id) => /^(tt|kitsu:|tmdb:)/.test(id);
+const pending = new Map(); // id → item, sent a few seconds after the last change (progress is saved every 10 s)
+let flushTimer = null;
+export function libraryPush(item) {
+  if (!store.get().account || !syncable(item._id)) return;
+  pending.set(item._id, item);
+  flushTimer ??= setTimeout(flush, 4000);
+}
+async function flush() {
+  flushTimer = null;
+  const items = [...pending.values()];
+  pending.clear();
+  const authKey = store.get().account?.authKey;
+  if (!authKey || !items.length) return;
+  try {
+    const remote = await call('datastoreGet', { authKey, collection: 'libraryItem', ids: items.map((i) => i._id), all: false });
+    const byId = new Map((remote || []).map((r) => [r._id, r]));
+    await call('datastorePut', { authKey, collection: 'libraryItem', changes: items.map((k) => toStremio(k, byId.get(k._id))) });
+  } catch (e) { console.warn('library push:', e.message); }
+}
+
+const pulls = new WeakMap(); // library → {at, p}
+/** The account's newer items into the profile's library. At most every 20 s (on every opening of the app's state). */
+export function libraryPull(lib) {
+  if (!store.get().account) return Promise.resolve(0);
+  const last = pulls.get(lib);
+  if (last && Date.now() - last.at < 20000) return last.p;
+  const cur = { at: Date.now(), p: null };
+  pulls.set(lib, cur);
+  return (cur.p = (async () => {
+    const remote = await call('datastoreGet', { authKey: store.get().account.authKey, collection: 'libraryItem', ids: [], all: true });
+    let n = 0;
+    for (const r of remote || []) {
+      const l = lib[r._id];
+      if (!syncable(r._id) || (l && new Date(l._mtime) >= new Date(r._mtime)) || (!l && r.removed && !r.state?.timeOffset)) continue;
+      lib[r._id] = fromStremio(r, l);
+      n++;
+    }
+    if (n) store.save();
+    return n;
+  })().catch((e) => { console.warn('library pull:', e.message); return 0; }));
+}

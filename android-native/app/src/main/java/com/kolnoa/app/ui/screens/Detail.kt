@@ -48,6 +48,7 @@ fun DetailScreen(nav: NavHostController, type: String, id: String, focusVideo: S
     var meta by remember { mutableStateOf<J?>(null) }
     var error by remember { mutableStateOf<String?>(null) }
     LaunchedEffect(type, id) { runCatching { Addons.meta(st.addons, type, id) }.onSuccess { meta = it }.onFailure { error = it.message } }
+    LaunchedEffect(id) { Store.refreshLibrary() } // where another device stopped (Stremio account sync)
     val m = meta
     if (m == null) {
         Box(Modifier.fillMaxSize()) {
@@ -88,6 +89,7 @@ fun DetailScreen(nav: NavHostController, type: String, id: String, focusVideo: S
                 KButton(label, { nav.navigate(Routes.player(type, id, playId)) }, Modifier.focusRequester(playFocus), Icons.Rounded.PlayArrow, primary = true)
                 if (resume > 5) KButton("Start over", { nav.navigate(Routes.player(type, id, playId, 0.0)) }, icon = Icons.Rounded.Replay)
             }
+            if (!tv && !series && playId != null) DownloadButton(m, type, playId, m.str("name") ?: "")
             val inLib = item != null && !item.bool("removed")
             KButton("My List", { if (inLib) Store.removeFromLibrary(id) else Store.addToLibrary(m) }, icon = if (inLib) Icons.Rounded.Check else Icons.Rounded.Add)
             if (!series) KButton(if (movieVideo in watched) "Watched" else "Mark watched", { Store.setWatched(m, listOf(movieVideo), movieVideo !in watched) }, icon = if (movieVideo in watched) Icons.Rounded.CheckCircle else Icons.Rounded.Done)
@@ -174,6 +176,7 @@ private fun Episodes(nav: NavHostController, m: J, type: String, id: String, vid
                                 Text(title(v), color = if (released(v)) K.text else K.dim, fontSize = 15.sp, lineHeight = 19.sp, fontWeight = FontWeight.Medium, maxLines = 2, overflow = TextOverflow.Ellipsis)
                                 date(v)?.let { Text(it, color = K.dim, fontSize = 12.sp) }
                             }
+                            if (released(v)) DownloadButton(m, type, v.str("id")!!, "${episodeLabel(v)} ${v.str("title") ?: v.str("name") ?: ""}", icon = true)
                             seen(v)
                         }
                         v.str("overview")?.let { Text(it, Modifier.padding(top = 8.dp), color = K.muted, fontSize = 13.sp, lineHeight = 18.sp, maxLines = 3, overflow = TextOverflow.Ellipsis) }

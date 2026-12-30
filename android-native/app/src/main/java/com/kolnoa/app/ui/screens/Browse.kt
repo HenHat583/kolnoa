@@ -304,6 +304,7 @@ fun LibraryScreen(nav: NavHostController) {
             Spacer(Modifier.windowInsetsTopHeight(WindowInsets.statusBars))
             PageTitle("My List", Modifier.padding(bottom = 12.dp))
             Box(Modifier.fillMaxWidth().padding(bottom = 8.dp), contentAlignment = Alignment.Center) { Segmented(listOf("All", "Series", "Movies"), kind, { kind = it }) }
+            if (!LocalTv.current) DownloadsSection(nav)
             if (kind != 2) EpisodeCalendar(nav)
             if (items.isEmpty()) Empty("Your list is empty", "Press + My List on a title to keep it here.")
         }
