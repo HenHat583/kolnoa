@@ -65,3 +65,15 @@ test('requests in flight share a result, even when browser storage is unavailabl
   await assert.rejects(fetchResource(a, 'subtitles', 'movie', 'n'), /daily limit/);
   assert.equal(calls.length, 1);
 });
+
+test('subtitle answers survive a restart (localStorage) and the test kill switch keeps real addons out', async () => {
+  reply = () => new Response(JSON.stringify({ subtitles: [{ id: 1, lang: 'heb', url: 'x' }] }), { status: 200 });
+  const fresh = await import('./addons.js?restart');
+  calls = [];
+  await fresh.fetchResource(addon(1), 'subtitles', 'series', 'tt1:2:4'); // kept by the first test's module
+  assert.equal(calls.length, 0);
+  fresh.subsGuard.off = true;
+  await assert.rejects(fresh.fetchResource(addon(1), 'subtitles', 'series', 'tt1:2:9'), /off/);
+  await fresh.fetchResource({ transportUrl: 'http://127.0.0.1:8901/addon/manifest.json', manifest: { name: 'Fake' } }, 'subtitles', 'movie', 'ktm1');
+  assert.equal(calls.length, 1);
+});

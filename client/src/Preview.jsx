@@ -160,11 +160,6 @@ function PreviewCard({ p }) {
   const pin = useRef(null);
   if (meta && !pin.current) pin.current = videoOf(meta, item);
   const videoId = pin.current;
-  // The card open: its Hebrew is translated ahead by the engine when no addon has Hebrew for it (like its sources).
-  useEffect(() => {
-    if (!videoId || !/^(he|heb|iw)$/i.test(getState().settings?.subtitlesLanguage || '')) return;
-    fetch('/api/subtitles/translate/warm', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ type: p.type, id: videoId, title: meta?.name }) }).catch(() => {});
-  }, [videoId]);
   const query = useMemo(() => videoId && new URLSearchParams({ type: p.type, id: p.id, video: videoId }), [videoId]);
   const target = videoId && href(['player'], { type: p.type, id: p.id, video: videoId });
   const ep = meta && hasEpisodes(meta) ? sortVideos(meta.videos).find((v) => v.id === videoId) : null;

@@ -6,7 +6,7 @@ import { FFMPEG, FFPROBE, DATA } from './paths.js';
 import fs from 'node:fs';
 import path from 'node:path';
 import crypto from 'node:crypto';
-import { isLimitReply, nextUtcMidnight } from './subtitle-quota.js';
+import { isLimitReply, nextUtcMidnight, isLocalUrl, engineNoRealSubs } from './subtitle-quota.js';
 
 const TEXT_SUBS = new Set(['subrip', 'srt', 'ass', 'ssa', 'webvtt', 'mov_text', 'text']);
 
@@ -153,6 +153,10 @@ export const subtitles = cache(async (url, lang) => {
   subtitleFailures.delete(url);
   const kept = subtitleFile(url);
   try { const b = fs.readFileSync(kept); fs.utimesSync(kept, new Date(), new Date()); return parse(decode(b, lang)); } catch {}
+  const local = isLocalUrl(url);
+  if (!local && engineNoRealSubs()) throw new Error('Real subtitle hosts are off (KOLNOA_NO_REAL_SUBS)');
+  // One line per real request, for auditing the free quotas (Wyzie counts file downloads too).
+  if (!local) console.info('subtitle request file', new URL(url).hostname);
   try {
     const r = await fetch(url, { redirect: 'follow' });
     if (r.status === 429) {

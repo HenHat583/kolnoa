@@ -51,11 +51,22 @@ object Store {
     private lateinit var prefs: SharedPreferences
     private val E = Engine.BASE
 
-    fun init(ctx: Context) { prefs = ctx.getSharedPreferences("kolnoa", Context.MODE_PRIVATE) }
+    fun init(ctx: Context) { prefs = ctx.getSharedPreferences("kolnoa", Context.MODE_PRIVATE); subLists = ctx.getSharedPreferences("kolnoa-sub-lists", Context.MODE_PRIVATE) }
 
     // Keep the pause across restarts without persisting configured addon URLs.
     fun subtitlePause(base: String) = prefs.getLong("subLimit-" + base.hashCode(), 0L)
     fun pauseSubtitles(base: String, until: Long) = prefs.edit().putLong("subLimit-" + base.hashCode(), until).apply()
+
+    // Subtitle addon answers on disk: the last 50, for 24 h, so an app restart never asks the free quotas again.
+    private lateinit var subLists: SharedPreferences
+    fun keptSubtitleList(key: String): J? = subLists.getString(key, null)?.let { v ->
+        val at = v.substringBefore(' ').toLongOrNull() ?: 0L
+        if (System.currentTimeMillis() - at > 86_400_000L) null else runCatching { json.parseToJsonElement(v.substringAfter(' ')) as J }.getOrNull()
+    }
+    fun keepSubtitleList(key: String, v: J) {
+        val old = subLists.all.entries.sortedByDescending { (it.value as? String)?.substringBefore(' ')?.toLongOrNull() ?: 0L }.drop(49)
+        subLists.edit().apply { old.forEach { remove(it.key) } }.putString(key, "${System.currentTimeMillis()} $v").apply()
+    }
 
     private fun applyPublic(p: J) = _s.update {
         it.copy(

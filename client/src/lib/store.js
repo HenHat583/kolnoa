@@ -1,6 +1,6 @@
 // App state mirrored from the server (account, addons, profiles, the active profile's data) + mutations.
 import { useSyncExternalStore } from 'react';
-import { fetchManifest, normalizeUrl } from './addons.js';
+import { fetchManifest, normalizeUrl, subsGuard } from './addons.js';
 import { ENGINE } from './engine.js';
 
 const PROFILE_KEY = 'kolnoa:profile';
@@ -54,6 +54,7 @@ export async function load() {
   const locked = pid && s.profiles.find((p) => p.id === pid).hasPin && sessionStorage.getItem(UNLOCK_KEY) !== pid;
   if (locked) pid = null;
   applyPublic(s);
+  subsGuard.off = !!s.server?.noRealSubs;
   set({ server: s.server, profileId: pid, ...(pid && s.profileData ? s.profileData : { library: {}, settings: {}, tv: {} }), loaded: true });
   loadBuiltin();
 }

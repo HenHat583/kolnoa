@@ -66,6 +66,13 @@ object Addons {
     private val failed = HashMap<String, Long>()
     fun nextUtcMidnight(t: Long = System.currentTimeMillis()) = (t / 86_400_000L + 1) * 86_400_000L
     private val limitMessage = Regex("rate.?limit|limit (reached|exceeded)|quota (exceeded|exhausted|reached)|too many requests", RegexOption.IGNORE_CASE)
+    // Kill switch for automated tests: `adb shell setprop debug.kolnoa.nosubs 1` (then restart the app). Only subtitle
+    // addons on the PC or the LAN (the fake one) are asked; the engine gets KOLNOA_NO_REAL_SUBS too (Engine.kt).
+    val noRealSubs: Boolean by lazy {
+        runCatching { Class.forName("android.os.SystemProperties").getMethod("get", String::class.java).invoke(null, "debug.kolnoa.nosubs") == "1" }.getOrDefault(false)
+    }
+    private val localHost = Regex("^(localhost|127\\.|10\\.|192\\.168\\.|172\\.(1[6-9]|2\\d|3[01])\\.)")
+    fun isLocal(url: String) = runCatching { localHost.containsMatchIn(java.net.URI(url).host ?: "") }.getOrDefault(false)
     fun isLimitReply(status: Int, text: String) = status == 429 || limitMessage.containsMatchIn(text)
 
     suspend fun fetch(addon: Addon, resource: String, type: String, id: String, extra: Map<String, String> = emptyMap()): J {
@@ -78,15 +85,21 @@ object Addons {
         val request = lock.withLock {
             cache[key]?.let { (at, v) -> if (now - at < (if (subs) SUB_TTL else TTL)) return v }
             if (!subs) return@withLock null
+            Store.keptSubtitleList(key)?.let { cache[key] = now to it; return it }
+            if (noRealSubs && !isLocal(url)) {
+                android.util.Log.i("KolnoaPlayer", "subtitle request blocked ${addon.manifest.str("name") ?: "unknown"}")
+                throw java.io.IOException("Real subtitle addons are off (debug.kolnoa.nosubs)")
+            }
             if (Store.subtitlePause(addon.base) > now) throw java.io.IOException("Daily limit reached, paused until 00:00 UTC")
             if (now - (failed[key] ?: 0) < TTL) throw java.io.IOException("Recent subtitle request failed")
             // Switching source cancels the caller, not the shared network request.
             pending.getOrPut(key) {
                 Store.scope.async {
                     try {
-                        android.util.Log.i("KolnoaPlayer", "addon request subtitles ${addon.manifest.str("name") ?: "unknown"}")
+                        android.util.Log.i("KolnoaPlayer", "subtitle request list ${addon.manifest.str("name") ?: "unknown"}")
                         val v = Http.request("GET", url, subtitleAddon = true) as J
                         lock.withLock { cache[key] = System.currentTimeMillis() to v }
+                        Store.keepSubtitleList(key, v)
                         v
                     } catch (e: Exception) {
                         if (e is HttpError && e.status == 429) Store.pauseSubtitles(addon.base, nextUtcMidnight())

@@ -7,6 +7,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import crypto from 'node:crypto';
 import { DATA } from './paths.js';
+import { isLocalUrl, engineNoRealSubs } from './subtitle-quota.js';
 
 const NIQQUD = /[֑-ׇ]/g; // vowel points machine translators sometimes add ("בַּיִת"); subtitles never have them
 const GEMINI = 'https://generativelanguage.googleapis.com/v1beta/openai/chat/completions';
@@ -196,8 +197,31 @@ export async function translateCues(cues, opts) {
   return translatedCues(job);
 }
 
+// Subtitle addon answers (the list of files for a title) on disk: the last 50, for 24 h, so an engine restart never asks
+// the free quotas (Wyzie: 1,000 a day) again.
+const LISTS = path.join(DATA, 'subtitle-lists.json'), LISTS_KEEP = 50, LISTS_TTL = 864e5;
+let lists;
+const readLists = () => { try { return JSON.parse(fs.readFileSync(LISTS, 'utf8')); } catch { return {}; } };
+export async function subtitleList(a, type, video) {
+  const base = a.transportUrl.replace(/\/manifest\.json$/, '');
+  const url = `${base}/subtitles/${encodeURIComponent(type)}/${encodeURIComponent(video).replace(/%3A/gi, ':')}.json`;
+  lists ||= readLists();
+  const hit = lists[url];
+  if (hit && Date.now() - hit.at < LISTS_TTL) return hit.subtitles;
+  const local = isLocalUrl(url);
+  if (!local && engineNoRealSubs()) throw new Error('Real subtitle addons are off (KOLNOA_NO_REAL_SUBS)');
+  if (!local) console.info('subtitle request list', a.manifest?.name || 'unknown');
+  const r = await fetch(url, { signal: AbortSignal.timeout(15000) });
+  if (!r.ok) throw new Error(`subtitles HTTP ${r.status}`);
+  const subtitles = (await r.json()).subtitles || [];
+  lists[url] = { at: Date.now(), subtitles };
+  for (const k of Object.keys(lists).sort((x, y) => lists[y].at - lists[x].at).slice(LISTS_KEEP)) delete lists[k];
+  try { fs.mkdirSync(DATA, { recursive: true }); fs.writeFileSync(LISTS, JSON.stringify(lists)); } catch {}
+  return subtitles;
+}
+
 /**
- * Pre-translation of a title (its card opened, or the next episode while one plays): its first English addon file, when
+ * Pre-translation of a title (the next episode while one plays; never on card open: subtitle quotas): its first English addon file, when
  * no addon has Hebrew made by people. addons = the engine's installed addons (state.addons).
  */
 export async function warm(addons, { type, video, title, key }) {
@@ -210,9 +234,7 @@ export async function warm(addons, { type, video, title, key }) {
   const found = [];
   await Promise.all(addons.filter(supports).map(async (a, o) => {
     try {
-      const base = a.transportUrl.replace(/\/manifest\.json$/, '');
-      const r = await fetch(`${base}/subtitles/${encodeURIComponent(type)}/${encodeURIComponent(video).replace(/%3A/gi, ':')}.json`, { signal: AbortSignal.timeout(15000) });
-      for (const s of (await r.json()).subtitles || []) found.push({ ...s, o });
+      for (const s of await subtitleList(a, type, video)) found.push({ ...s, o });
     } catch {}
   }));
   const he = (l) => /^(he|heb|iw)$/i.test(l || ''), en = (l) => /^(en|eng)$/i.test(l || '');

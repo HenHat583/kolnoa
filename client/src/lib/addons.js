@@ -1,5 +1,5 @@
 // Stremio addon protocol client: manifest / catalog / meta / stream / subtitles over HTTP.
-import { isLimitReply, nextUtcMidnight } from '../../../server/subtitle-quota.js';
+import { isLimitReply, nextUtcMidnight, isLocalUrl } from '../../../server/subtitle-quota.js';
 export { isLimitReply, nextUtcMidnight };
 
 export const baseOf = (transportUrl) => transportUrl.replace(/\/manifest\.json$/, '');
@@ -44,6 +44,17 @@ const cache = new Map();
 // the next source, a retry, a seek or the card growing into the player never asks again. An addon that says its limit
 // is reached is left alone until the next 00:00 UTC (when such quotas reset), also across restarts.
 const SUB_TTL = 6 * 3600e3;
+// Subtitle answers also on disk (localStorage): the last 50, for 24 h, so an app restart never asks again.
+// Set by store.js from the engine (started with KOLNOA_NO_REAL_SUBS=1 for automated tests).
+export const subsGuard = { off: false };
+const LISTS = 'kolnoa:sub-lists', LISTS_KEEP = 50, LISTS_TTL = 864e5;
+const readLists = () => { try { return JSON.parse(localStorage.getItem(LISTS)) || {}; } catch { return {}; } };
+function keepList(key, data) {
+  const all = readLists();
+  all[key] = { at: Date.now(), data };
+  for (const k of Object.keys(all).sort((a, b) => all[b].at - all[a].at).slice(LISTS_KEEP)) delete all[k];
+  try { localStorage.setItem(LISTS, JSON.stringify(all)); } catch {}
+}
 const LIMITED = 'kolnoa:subs-limited';
 // Configuration paths can contain credentials. Persist only a short identifier and the reset time.
 const quotaId = (base) => {
@@ -66,6 +77,15 @@ export async function fetchResource(addon, resource, type, id, extra) {
   const quota = subs && quotaId(base);
   const limitError = () => new Error(`${addon.manifest.name}: daily limit reached, paused until 00:00 UTC`);
   if (subs && limited[quota] > Date.now()) throw limitError();
+  if (subs) {
+    const kept = readLists()[key];
+    if (kept && Date.now() - kept.at < LISTS_TTL) { cache.set(key, { p: Promise.resolve(kept.data), until: Date.now() + SUB_TTL }); return kept.data; }
+    if (!isLocalUrl(url)) {
+      // Automated tests (engine started with KOLNOA_NO_REAL_SUBS=1) never touch the real quotas.
+      if (subsGuard.off) throw new Error(`${addon.manifest.name}: real subtitle addons are off (tests)`);
+      console.info('subtitle request list', addon.manifest.name); // one line per real request, for auditing quotas
+    }
+  }
   const p = fetch(url).then(async (r) => {
     if (subs) {
       const text = await r.text().catch(() => '');
@@ -77,7 +97,7 @@ export async function fetchResource(addon, resource, type, id, extra) {
         try { localStorage.setItem(LIMITED, JSON.stringify(limited)); } catch {}
         throw limitError();
       }
-      if (r.ok && data) return data;
+      if (r.ok && data) { keepList(key, data); return data; }
       if (r.ok) throw new Error('Invalid subtitle response');
     }
     if (!r.ok) throw new Error(`${addon.manifest.name}: HTTP ${r.status}`);

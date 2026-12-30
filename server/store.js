@@ -116,7 +116,7 @@ export const publicState = () => ({
   server: serverPublic(),
 });
 // The Gemini API key never leaves the engine: clients only see that there is one.
-export const serverPublic = () => { const { geminiKey, ...rest } = state.server; return { ...rest, hasGeminiKey: !!geminiKey }; };
+export const serverPublic = () => { const { geminiKey, ...rest } = state.server; return { ...rest, hasGeminiKey: !!geminiKey, noRealSubs: process.env.KOLNOA_NO_REAL_SUBS === '1' }; };
 
 export function save() {
   fs.mkdirSync(path.dirname(FILE), { recursive: true });

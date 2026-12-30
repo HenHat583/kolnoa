@@ -36,7 +36,7 @@ object Engine {
                 data.mkdirs()
                 System.loadLibrary("node")
                 System.loadLibrary("engine")
-                val code = runNode(arrayOf("node", File(app, "index.mjs").absolutePath), arrayOf("DATADIR", data.absolutePath))
+                val code = runNode(arrayOf("node", File(app, "index.mjs").absolutePath), arrayOf("DATADIR", data.absolutePath, "KOLNOA_NO_REAL_SUBS", if (com.kolnoa.app.data.Addons.noRealSubs) "1" else "0"))
                 Log.e("KolnoaEngine", "engine exited with $code")
             } catch (e: Throwable) {
                 Log.e("KolnoaEngine", "engine failed to start", e)
