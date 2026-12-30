@@ -116,7 +116,16 @@ fun streamUrl(s: J): Pair<String, Map<String, String>> {
 }
 
 /** auto: machine-translated (Hen's translate addon, or the engine translating an English file). */
-private data class Sub(val url: String, val lang: String, val origin: String, val auto: Boolean = false)
+/** video: the engine's translation of the video's own English track (1.4.8), not of an addon file. */
+private data class Sub(val url: String, val lang: String, val origin: String, val auto: Boolean = false, val video: Boolean = false)
+/** AnimeIL's videos carry their Hebrew subtitles (burned in or a track of their own): no subtitle addon, no translation. */
+fun isAnimeIL(s: J) = listOfNotNull(s.str("_addonName"), s.str("name")).any { Regex("anime\\s*il", RegexOption.IGNORE_CASE).containsMatchIn(it) }
+/** The video has an English subtitle track made of text (SubRip, SSA/ASS, WebVTT, tx3g), not pictures (PGS, VobSub). */
+fun hasEnglishText(player: androidx.media3.exoplayer.ExoPlayer) = player.currentTracks.groups.filter { it.type == C.TRACK_TYPE_TEXT }.any { g ->
+    (0 until g.length).any { i -> val f = g.getTrackFormat(i); val m = "${f.sampleMimeType} ${f.codecs}"
+        sameLang(f.language, "eng") && (f.selectionFlags and C.SELECTION_FLAG_FORCED) == 0 &&
+            Regex("x-ssa|x-subrip|vtt|tx3g|x-media3-cues|ttml").containsMatchIn(m) && !Regex("pgs|vobsub|dvb", RegexOption.IGNORE_CASE).containsMatchIn(m) }
+}
 private val TRANSLATOR = Regex("translat", RegexOption.IGNORE_CASE)
 const val AUTO_HE = "עברית · תרגום אוטומטי" // the engine's; the menu shows which engine translated it once it says (autoBy)
 private const val HOME_ADDON = "עברית · תוסף התרגום הביתי" // Hen's translate addon on his PC
@@ -239,12 +248,16 @@ fun PlayerScreen(nav: NavHostController, type: String, id: String, videoId: Stri
     var autoBy by remember { mutableStateOf<String?>(null) } // "עברית · Gemini 2.5 Flash": who translated the engine's file
     var subError by remember { mutableStateOf<String?>(null) } // why the chosen subtitles show nothing (the menu says it, Try again)
     var subRetry by remember { mutableIntStateOf(0) }
+    val ail = stream?.let(::isAnimeIL) == true
+    var videoFailed by remember(stream?.let(::streamKey)) { mutableStateOf(false) } // its own English can't be read: an addon's file
     LaunchedEffect(stream?.let(::streamKey), loadedKey) {
         val s = stream ?: return@LaunchedEffect
         subsDone = false
         val own = s.objs("subtitles").mapNotNull { x -> x.str("url")?.let { Sub(it, x.str("lang") ?: "und", streamName(s)) } }
         subs = own
-        if (type != "tv") {
+        // AnimeIL (1.4.8): no subtitle addon is asked (Wyzie's quota); another source picked mid-play gets the usual round.
+        if (isAnimeIL(s)) Log.i(PlayerLog.TAG, "AnimeIL: Hebrew in the video, no subtitle addons")
+        else if (type != "tv") {
             // Only hash the source accepted by the player, never a rejected debrid clip.
             if (loadedKey != streamKey(s)) return@LaunchedEffect
             val (url, _) = streamUrl(s)
@@ -261,9 +274,19 @@ fun PlayerScreen(nav: NavHostController, type: String, id: String, videoId: Stri
         }
         subsDone = true
     }
-    /** The engine's Hebrew translation of the best English addon file (added to the list), or null when there is none. */
-    fun machineHebrew(): Sub? {
-        subs.firstOrNull { it.auto && it.origin == AUTO_HE }?.let { return it }
+    /**
+     * The engine's Hebrew translation (added to the list): of the video's own English text track (same release, exact
+     * timing: preferred), or with file = true of the best English addon file; null when there is nothing to translate.
+     */
+    fun machineHebrew(file: Boolean = false): Sub? {
+        if (!file) {
+            if (videoFailed || type == "tv" || !hasEnglishText(player)) return null
+            subs.firstOrNull { it.video }?.let { return it }
+            val (u, h) = streamUrl(stream ?: return null)
+            if (Regex("\\.m3u8($|\\?)").containsMatchIn(u)) return null
+            return Sub(Store.videoTranslatedUrl(u, h, videoId, meta?.str("name") ?: ""), "heb", AUTO_HE, true, video = true).also { subs = subs + it }
+        }
+        subs.firstOrNull { it.auto && it.origin == AUTO_HE && !it.video }?.let { return it }
         val en = subs.firstOrNull { sameLang(it.lang, "eng") && !it.auto } ?: return null
         return Sub(Store.translatedUrl(en.url, en.lang, videoId, meta?.str("name") ?: ""), "heb", AUTO_HE, true).also { subs = subs + it }
     }
@@ -282,7 +305,7 @@ fun PlayerScreen(nav: NavHostController, type: String, id: String, videoId: Stri
         // The addon file may be picked before the video's own tracks are known (a slow start): wait for them, or the
         // reference is missed and nothing gets synced.
         for (i in 0 until 120) { if (!player.currentTracks.isEmpty) break; delay(500) }
-        val ref = referenceText(player, s.lang)
+        val ref = if (s.video) null else referenceText(player, s.lang) // (the video's own track translated: nothing to line up)
         if (ref == null) disableText(player) // the file's own subtitles off while an addon's are drawn
         else player.trackSelectionParameters = player.trackSelectionParameters.buildUpon().setTrackTypeDisabled(C.TRACK_TYPE_TEXT, false)
             .setOverrideForType(androidx.media3.common.TrackSelectionOverride(ref.first, ref.second)).build()
@@ -299,6 +322,13 @@ fun PlayerScreen(nav: NavHostController, type: String, id: String, videoId: Stri
                 fails = 0
                 r.str("error")?.let { err = it }
                 got = (r["cues"] as? kotlinx.serialization.json.JsonArray)?.let(::toCues) ?: got
+                // The video's own English can't be read (or failed with nothing shown): an addon's English file, else the translate addon.
+                if (s.video && (r.bool("none") || err != null && got.isEmpty())) {
+                    Log.i(PlayerLog.TAG, "video track translation: ${if (r.bool("none")) "no readable English track" else err} - addon file instead")
+                    videoFailed = true
+                    (machineHebrew(true) ?: subs.firstOrNull { it.auto && it.origin != AUTO_HE })?.let { subSel = it; return@LaunchedEffect }
+                    subError = "No Hebrew subtitles, and no English file to translate"; subSel = null; return@LaunchedEffect
+                }
                 r.str("by")?.let { autoBy = it }
                 // A weaker engine did part of it (the key busy or out of quota): said once, the menu names it too.
                 if (r.bool("done") && r.bool("free") && (r["engines"] as? kotlinx.serialization.json.JsonArray)?.isNotEmpty() == true)
@@ -312,18 +342,19 @@ fun PlayerScreen(nav: NavHostController, type: String, id: String, videoId: Stri
             got
         } else runCatching { toCues(Store.subtitleCues(s.url, s.lang)) }.getOrDefault(emptyList())
         // The translate addon answers "translating…" (a line or two) until its file is ready: the engine translates instead.
-        if (s.auto && s.origin != AUTO_HE && cues.size < 20) machineHebrew()?.let { Log.i(PlayerLog.TAG, "translate addon not ready: engine translation"); subSel = it; return@LaunchedEffect }
+        if (s.auto && s.origin != AUTO_HE && cues.size < 20) (machineHebrew() ?: machineHebrew(true))?.let { Log.i(PlayerLog.TAG, "translate addon not ready: engine translation"); subSel = it; return@LaunchedEffect }
         // 1.4.6: never nothing on screen while something exists. The translation failed: the English file it was made from;
         // any file that can't be read: the video's own track (the hidden reference) shows. The menu says what happened.
         if (cues.isEmpty()) {
             if (subError == null) subError = "Couldn't load ${s.origin}"
             val en = subs.firstOrNull { sameLang(it.lang, "eng") && !it.auto }
+            if (s.video) videoFailed = true
             if (s.origin == AUTO_HE && en != null) { Log.i(PlayerLog.TAG, "translation failed: English shown"); subSel = en; return@LaunchedEffect }
             refHidden = false
             return@LaunchedEffect
         }
         if (s.origin == AUTO_HE || !s.auto) subError = null
-        if (ref == null && cues.isNotEmpty()) syncNote = "Subtitles not synced: the video has no subtitles of its own to compare with"
+        if (ref == null && cues.isNotEmpty() && !s.video) syncNote = "Subtitles not synced: the video has no subtitles of its own to compare with"
         if (ref == null || cues.isEmpty()) return@LaunchedEffect
         // The reference is read from the file itself, from the loading screen on and a few minutes ahead of the picture
         // (and what earlier viewing read is remembered per video), so the match is recomputed all the way through:
@@ -425,11 +456,14 @@ fun PlayerScreen(nav: NavHostController, type: String, id: String, videoId: Stri
         val secondary = st.settings.str("subtitlesSecondary")?.takeIf { it.isNotBlank() }
         val embedded = player.currentTracks.groups.filter { it.type == C.TRACK_TYPE_TEXT }.flatMap { g -> (0 until g.length).map { g.getTrackFormat(it).language } }
         if (primary == null || embedded.any { sameLang(it, primary) }) { autoSubDone = true; return@LaunchedEffect }
+        // AnimeIL: its Hebrew is burned in (a Hebrew track would have been chosen just above): no other subtitles over it.
+        if (ail) { autoSubDone = true; subSel = null; disableText(player); Log.i(PlayerLog.TAG, "AnimeIL: subtitles in the video"); return@LaunchedEffect }
         subs.firstOrNull { sameLang(it.lang, primary) && !it.auto }?.let { subSel = it; autoSubDone = true; return@LaunchedEffect }
         if (!subsDone) return@LaunchedEffect
         autoSubDone = true
-        // No Hebrew made by people: machine-translated Hebrew (the translate addon's, else the engine's from English).
-        if (sameLang(primary, "heb")) (subs.firstOrNull { it.auto } ?: machineHebrew())?.let { subSel = it; return@LaunchedEffect }
+        // No Hebrew made by people: machine-translated Hebrew, from the video's own English track first, else the translate
+        // addon's, else the engine's from an addon's English file.
+        if (sameLang(primary, "heb")) (machineHebrew() ?: subs.firstOrNull { it.auto && !it.video } ?: machineHebrew(true))?.let { subSel = it; return@LaunchedEffect }
             ?: run { subError = "No Hebrew subtitles, and no English file to translate"; Log.i(PlayerLog.TAG, "no Hebrew and nothing to translate: ${subs.map { it.lang }}") }
         if (secondary == null) return@LaunchedEffect
         if (embedded.any { sameLang(it, secondary) }) player.trackSelectionParameters = player.trackSelectionParameters.buildUpon().setPreferredTextLanguage(secondary).build()
@@ -571,7 +605,10 @@ fun PlayerScreen(nav: NavHostController, type: String, id: String, videoId: Stri
     }
     LaunchedEffect(autoSkipped) { if (autoSkipped != null) { delay(5000); autoSkipped = null } }
     // The next episode's Hebrew is translated while this one plays (when no addon has Hebrew for it).
-    LaunchedEffect(next?.str("id"), started) { if (started) next?.str("id")?.let { Store.warmTranslation(type, it, meta?.str("name")) } }
+    // (not AnimeIL; not when this one's Hebrew is from its own track: the next one is then warmed from its source, below)
+    LaunchedEffect(next?.str("id"), started, autoSubDone, subSel?.video) {
+        if (started && autoSubDone && !ail && subSel?.video != true) next?.str("id")?.let { Store.warmTranslation(type, it, meta?.str("name")) }
+    }
     // Up next: from the credits mark (else the last 20 s), counting down 15 s of playback, then the next episode.
     val creditsAt = marks.firstOrNull { it.str("kind") == "credits" }?.num("start")?.let { (it * 1000).toLong() }?.takeIf { it in 60_000 until dur }
     val upFrom = creditsAt ?: (dur - 20_000)
@@ -602,6 +639,8 @@ fun PlayerScreen(nav: NavHostController, type: String, id: String, videoId: Stri
             }
             val ranked = Store.rankStreams(got.toList().sortedWith(compareBy({ it.int("_o") ?: 0 }, { it.int("_i") ?: 0 })), streamNow?.obj("behaviorHints")?.str("bingeGroup"))
             val s = ranked.take(4).firstOrNull { it.str("ytId") == null && preflight(it) } ?: return@LaunchedEffect
+            // Its Hebrew from its own English track, read and translated before it starts (a debrid / HTTP link only).
+            if (s.str("infoHash") == null && !isAnimeIL(s)) streamUrl(s).let { (u, h) -> Store.warmTranslation(type, nid, meta?.str("name"), u, h) }
             val p = if (s.str("infoHash") != null) null else Players.create(ctx).apply {
                 val (u, h) = streamUrl(s)
                 volume = 0f; playWhenReady = false
@@ -868,7 +907,8 @@ fun PlayerScreen(nav: NavHostController, type: String, id: String, videoId: Stri
             TrackChoice(streamName(s), streamDetail(s), i == idx) { if (i != idx) pick(i, false) }
         })) { menu = null }
         "subs" -> PickerDialog("Subtitles", buildList {
-            subError?.let { add(it to listOf(TrackChoice("Try again", "", false) { subError = null; machineHebrew()?.let { m -> subSel = m }; subRetry++ })) }
+            if (ail) add(null to listOf(TrackChoice("Hebrew subtitles are in the video (AnimeIL)", "", false) {}))
+            subError?.let { add(it to listOf(TrackChoice("Try again", "", false) { subError = null; videoFailed = false; (machineHebrew() ?: machineHebrew(true))?.let { m -> subSel = m }; subRetry++ })) }
             add(null to listOf(TrackChoice("Off", "", false) { subSel = null; disableText(player) }))
             add("In the video" to trackChoices(player, C.TRACK_TYPE_TEXT).map { c -> c.copy(selected = c.selected && subSel == null) { subSel = null; c.apply() } })
             subs.groupBy { langName(it.lang) }.toSortedMap(compareBy({ l -> if (st.settings.str("subtitlesLanguage")?.let { langName(it) } == l) 0 else 1 }, { it })).forEach { (lang, l) ->

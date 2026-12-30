@@ -247,10 +247,13 @@ object Store {
     /** What of that translation is done so far: {cues, done, error}; from (seconds) = where the viewer is, translated first. */
     suspend fun translatedSoFar(url: String, from: Double) = Http.getObj("$url&partial=1&from=${from.toLong()}")
     /** Hebrew translated ahead by the engine (a card opened, the next episode) when no addon has Hebrew for it. */
-    fun warmTranslation(type: String, videoId: String, title: String?) {
+    fun warmTranslation(type: String, videoId: String, title: String?, stream: String? = null, headers: Map<String, String> = emptyMap()) {
         if (!Regex("^(he|heb|iw)$", RegexOption.IGNORE_CASE).matches(s.settings.str("subtitlesLanguage") ?: "")) return
-        scope.launch { runCatching { Http.request("POST", "$E/api/subtitles/translate/warm", jsonOf("type" to type, "id" to videoId, "title" to title)) } }
+        scope.launch { runCatching { Http.request("POST", "$E/api/subtitles/translate/warm", jsonOf("type" to type, "id" to videoId, "title" to title, "stream" to stream, "h" to headers.takeIf { it.isNotEmpty() })) } }
     }
+    /** The engine's Hebrew translation of the video's own English text track (1.4.8): polled like translatedUrl; none = it has none it can read. */
+    fun videoTranslatedUrl(stream: String, headers: Map<String, String>, videoId: String = "", title: String = "") =
+        "$E/api/subtitles/translate?stream=${enc(stream)}${if (headers.isEmpty()) "" else "&h=" + enc(JsonObject(headers.mapValues { kotlinx.serialization.json.JsonPrimitive(it.value) }).toString())}&id=${enc(videoId)}&title=${enc(title)}"
     /** Translation API keys (engine-wide, server/providers.js): every call answers the keys' public view (provider, model,
      *  last 4 characters), kept in server.translate. */
     suspend fun translateApi(method: String, path: String, body: Map<String, Any?>? = null): J {

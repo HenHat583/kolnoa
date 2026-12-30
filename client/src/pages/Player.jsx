@@ -459,11 +459,16 @@ function PlayerCore({ stream, start, announce, sources, pos, onFail, onStarted, 
 
   // ---- subtitles: addons (with OpenSubtitles hash), the stream's own, embedded text tracks. Not for the muted card:
   // asked once Watch makes it the player (addon answers are kept per title, lib/addons.js).
+  // AnimeIL (1.4.8): its videos carry their Hebrew subtitles (burned in or a track of their own): no subtitle addon is
+  // asked (Wyzie's quota), nothing translated, no "no Hebrew" error. Another source picked mid-play: the usual round.
+  const ail = isAnimeIL(stream);
   useEffect(() => {
     if (!src.url || preview) return;
     let live = true;
     const own = (stream.subtitles || []).map((s, i) => ({ id: `stream:${i}`, lang: s.lang, url: s.url, origin: stream._addonName || 'Stream', order: -1 }));
     setTracks(own);
+    userPicked.current = false; setAddonSubsDone(false);
+    if (ail) { setAddonSubsDone(true); return; }
     (async () => {
       // Hashing reads both ends of the file. Share the player's check so a rejected
       // clip cannot supply the hash cached by subtitle addons for the whole title.
@@ -485,7 +490,7 @@ function PlayerCore({ stream, start, announce, sources, pos, onFail, onStarted, 
       if (live) setAddonSubsDone(true);
     })();
     return () => { live = false; };
-  }, [preview]);
+  }, [preview, ail]);
 
   const [nativeTracks, setNativeTracks] = useState({ audio: [], text: [], ready: false });
   const [nativeCue, setNativeCue] = useState([]);
@@ -511,25 +516,47 @@ function PlayerCore({ stream, start, announce, sources, pos, onFail, onStarted, 
   useEffect(() => {
     if (userPicked.current || probe === undefined || (NATIVE && !nativeTracks.ready)) return;
     const usable = (lang) => lang && allTracks.find((x) => sameLang(x.lang, lang) && !x.auto && !/forced/.test(x.label || ''));
-    // No Hebrew made by people: machine-translated Hebrew (the translate addon's, else the engine's from English).
-    const t = usable(settings.subtitlesLanguage) || (addonSubsDone && sameLang(settings.subtitlesLanguage, 'heb') && (allTracks.find((x) => x.auto) || machineHebrew()))
+    if (ail) { // (the video's Hebrew track if it has one, else nothing: the Hebrew is burned in)
+      userPicked.current = true;
+      const he = allTracks.find((x) => (x.embedded != null || x.native != null) && sameLang(x.lang, 'heb'));
+      setSelSub(he?.id ?? null); if (he) setSubLang(langName(he.lang));
+      return;
+    }
+    // No Hebrew made by people: machine-translated Hebrew, from the video's own English track first (same release, exact
+    // timing), else the translate addon's, else the engine's from an addon's English file.
+    const t = usable(settings.subtitlesLanguage) || (addonSubsDone && sameLang(settings.subtitlesLanguage, 'heb') && (machineHebrew() || allTracks.find((x) => x.auto) || machineHebrew(true)))
       || (addonSubsDone && usable(settings.subtitlesSecondary));
     if (!t && !addonSubsDone) return;
     userPicked.current = true;
     if (t) { setSelSub(t.id); setSubLang(langName(t.lang)); }
   }, [addonSubsDone, probe, nativeTracks.ready, allTracks]);
 
-  /** The engine's Hebrew translation of the best English addon file (added to the list), or null when there is none. */
-  const machineHebrew = () => {
-    const done = L.current.tracks.find((x) => x.id === 'auto-he');
-    if (done) return done;
-    const en = L.current.tracks.find((x) => sameLang(x.lang, 'eng') && !x.auto && x.url);
-    if (!en) return null;
-    const t = { id: 'auto-he', lang: 'heb', url: `${ENGINE}/api/subtitles/translate?` + qs({ url: en.url, lang: en.lang, id: videoId, title: L.current.meta?.name }), origin: AUTO_HE, auto: true, order: 901 };
+  /**
+   * The engine's Hebrew translation (added to the list): of the video's own English text track (the engine says none when
+   * it has none it can read: then file = true), or of the best English addon file; null when there is nothing to translate.
+   */
+  const machineHebrew = (file = false) => {
+    // (the video's track is of one source: another source picked mid-play gets its own)
+    const id = file ? 'auto-he-file' : `auto-he@${src.url}`, done = L.current.tracks.find((x) => x.id === id);
+    if (done) return done.failed ? null : done;
+    const en = L.current.tracks.find((x) => sameLang(x.lang, 'eng') && !x.auto && x.url), about = { id: videoId, title: L.current.meta?.name };
+    if (!file && (!src.url || /\.m3u8(\?|$)/.test(src.url))) return null;
+    if (file && !en) return null;
+    // (where ffmpeg can read a file whose lines have no index: its English track, when no addon has an English file)
+    const emb = !en && (L.current.probe?.subs || []).find((x) => x.text && !x.forced && sameLang(x.lang, 'eng'));
+    const url = `${ENGINE}/api/subtitles/translate?` + qs(file ? { url: en.url, lang: en.lang, ...about } : { stream: src.url, h, ...(emb ? { index: emb.index } : {}), ...about });
+    const t = { id, lang: 'heb', url, origin: AUTO_HE, auto: true, engine: true, fromVideo: !file, stream: src.url, order: file ? 902 : 901 };
+    if (!file) { setTracks((prev) => [...prev.filter((x) => !x.fromVideo), t]); return t; }
     setTracks((prev) => [...prev, t]);
     return t;
   };
   const selTrack = allTracks.find((t) => t.id === selSub);
+  // Another source while the Hebrew is translated from the video's own track: that source's track instead.
+  useEffect(() => {
+    if (!selTrack?.fromVideo || selTrack.stream === src.url) return;
+    const t = machineHebrew() || machineHebrew(true) || L.current.tracks.find((x) => x.auto && !x.engine);
+    setSelSub(t?.id ?? null);
+  }, [src.url]);
   const origCues = useRef([]);
   // Failed previews must not fill every connection to the engine with long subtitle scans.
   // A full player still starts syncing during loading, even on an early Watch.
@@ -545,23 +572,31 @@ function PlayerCore({ stream, start, announce, sources, pos, onFail, onStarted, 
       ? '/api/subtitles/embedded?' + qs({ url: src.url, index: selTrack.embedded, h })
       : '/api/subtitles?' + qs({ url: selTrack.url, lang: selTrack.lang });
     // The engine's translation shows as it is made, from where the viewer is first (polled until done; a seek reorders).
-    const made = selTrack.id === 'auto-he' && (async () => {
+    const made = selTrack.engine && (async () => {
       for (;;) {
         const r = await getJson(selTrack.url + '&' + qs({ partial: 1, from: Math.round(absTime() || start || 0) }), 60000);
         if (!live) return [];
+        // The video's track can't be read (or failed with nothing shown): an addon's English file, else the translate addon.
+        if (selTrack.fromVideo && (r.none || r.error && !r.cues?.length)) {
+          setTracks((prev) => prev.map((x) => (x.id === selTrack.id ? { ...x, failed: true } : x)));
+          const f = machineHebrew(true) || L.current.tracks.find((x) => x.auto && !x.engine);
+          if (f) { setSelSub(f.id); return null; }
+          throw new Error(r.none ? 'No Hebrew subtitles, and no English to translate' : r.error);
+        }
         if (r.error) throw new Error(r.error);
-        if (r.by) setTracks((prev) => prev.map((x) => (x.id === 'auto-he' && x.origin !== r.by ? { ...x, origin: r.by } : x)));
+        if (r.by) setTracks((prev) => prev.map((x) => (x.id === selTrack.id && x.origin !== r.by ? { ...x, origin: r.by } : x)));
         if (r.done) return r.cues;
         setCues(r.cues); if (r.cues.length) setSubState({});
         await sleep(r.cues.length ? 2000 : 700);
       }
     })();
     (made || getJson(url, 600000)).then((c) => {
-      if (!live) return;
+      if (!live || !c) return;
       // The translate addon answers "translating…" (a line or two) until its file is ready: the engine translates instead.
-      const fallback = selTrack.auto && selTrack.id !== 'auto-he' && c.length < 20 && machineHebrew();
+      const fallback = selTrack.auto && !selTrack.engine && c.length < 20 && (machineHebrew() || machineHebrew(true));
       if (fallback) return setSelSub(fallback.id);
-      origCues.current = c; setCues(c); setSubState({}); if (selTrack.embedded == null) syncSubs(c);
+      // (the video's own track: same file, nothing to line up)
+      origCues.current = c; setCues(c); setSubState({}); if (selTrack.embedded == null && !selTrack.fromVideo) syncSubs(c);
     }, (e) => live && setSubState({ error: e.message }));
     return () => { live = false; syncRun.current = null; };
   }, [selSub, waitForPreview]);
@@ -756,9 +791,9 @@ function PlayerCore({ stream, start, announce, sources, pos, onFail, onStarted, 
   }, [skipNow]);
   // The next episode's Hebrew is translated while this one plays (no Hebrew addon file for it: the engine's).
   useEffect(() => {
-    if (!next || preview || !sources.started || !sameLang(settings.subtitlesLanguage, 'heb')) return;
+    if (!next || preview || !sources.started || !sameLang(settings.subtitlesLanguage, 'heb') || ail || !addonSubsDone || selTrack?.fromVideo) return;
     fetch('/api/subtitles/translate/warm', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ type, id: next.id, title: meta?.name }) }).catch(() => {});
-  }, [next?.id, preview, sources.started]);
+  }, [next?.id, preview, sources.started, ail, addonSubsDone, selTrack?.fromVideo]);
   const credits = marks.find((m) => m.kind === 'credits' && m.start > 60 && m.start < duration)?.start;
   const upFrom = credits ?? duration - 20;
   // Auto skip credits (Settings > Playback): "Next episode in 5 s" at the credits; a click cancels it.
@@ -780,7 +815,12 @@ function PlayerCore({ stream, start, announce, sources, pos, onFail, onStarted, 
       for (const s of ranked.filter((x) => !x.ytId).slice(0, 4)) {
         if (!live) return;
         // (a torrent is not checked: that would start it beside what plays)
-        if (s.infoHash || await warmCheck(s)) { if (live) preNext.current = { for: nid, s }; console.log(`[player] next episode resolved in ${Date.now() - t0} ms`); return; }
+        if (s.infoHash || await warmCheck(s)) {
+          if (live) preNext.current = { for: nid, s }; console.log(`[player] next episode resolved in ${Date.now() - t0} ms`);
+          // Its Hebrew from its own English track, read and translated before it starts (not a torrent: nothing started beside what plays).
+          if (live && s.url && !isAnimeIL(s) && sameLang(settings.subtitlesLanguage, 'heb')) fetch('/api/subtitles/translate/warm', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ type, id: nid, title: meta?.name, stream: s.url, h: s.behaviorHints?.proxyHeaders?.request }) }).catch(() => {});
+          return;
+        }
       }
     });
     return () => { live = false; preNext.current = null; };
@@ -966,6 +1006,7 @@ function PlayerCore({ stream, start, announce, sources, pos, onFail, onStarted, 
               <button className={'item' + (!selSub ? ' on' : '')} onClick={() => { userPicked.current = true; setSelSub(null); }}>Off</button>
               {langs.map((l) => <button key={l} className={'item' + (curLang === l && selSub ? ' on' : '')} onClick={() => setSubLang(l)}>{l} <small>{allTracks.filter((t) => langName(t.lang) === l).length}</small></button>)}
               {!addonSubsDone && <Spinner />}
+              {ail && <p className="muted small">Hebrew subtitles are in the video (AnimeIL)</p>}
             </div>
             <div className="col">
               <h4>Variant</h4>
@@ -982,7 +1023,7 @@ function PlayerCore({ stream, start, announce, sources, pos, onFail, onStarted, 
               <div className="stepper"><button onClick={() => setSubSize(subSize - 10)}>−</button><span>{subSize}%</span><button onClick={() => setSubSize(subSize + 10)}>+</button></div>
               <button className="link-btn" onClick={() => saveSettings({ subtitlesSize: subSize })}>Save size as default</button>
             </div>
-            {selTrack && selTrack.embedded == null && selTrack.native == null && (
+            {selTrack && selTrack.embedded == null && selTrack.native == null && !selTrack.fromVideo && (
               <div className={'sync-note ' + (sync?.state || '')}>
                 <span>{sync?.text || 'Lined up with the video automatically when it has subtitles of its own'}</span>
                 {['unsure', 'off'].includes(sync?.state) && (

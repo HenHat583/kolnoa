@@ -59,3 +59,26 @@ test('a file left half-way resumes: the key lines stay, fallback lines are asked
   resume(old, { out: ['א', 'ב'], by: null }, true); // kept before 1.4.7: finished by the key
   assert.equal(old.done, true);
 });
+
+test("the video's own track: lines read in windows, nothing-to-say and repeated lines skipped, song lyrics by the free translator", async () => {
+  const { translation, translatedCues, jobLabel } = await import('./translate.js');
+  const { lineText } = await import('./mkvsubs.js');
+  assert.equal(lineText('S_TEXT/ASS', Buffer.from('3,0,Default,,0,0,0,,{\\i1}Run, {\\pos(1,2)}until\\Nwe reach{\\i0}')), 'Run, until\nwe reach');
+  assert.equal(lineText('S_TEXT/ASS', Buffer.from('1,0,On Top,,0,0,0,,{\\i1}kimi ni todoku made{\\i0}')), null);
+  const real = globalThis.fetch;
+  try {
+    globalThis.fetch = async (_u, o) => ({ ok: true, json: async () => o.body.getAll('q').map((t) => [`ה${t}`]) });
+    const src = [{ text: 'Hello there' }, null, { text: 'Hello there' }, { lyric: true }, { text: 'Run until we reach', song: false }, { text: 'You', song: true }, { text: 'Bye' }];
+    const times = [1, 2, 1.05, 5, 5.1, 7, 9];
+    const reads = [];
+    const lines = async (idx) => { reads.push(idx); return idx.map((k) => (src[k] ? { start: times[k], end: times[k] + 1, ...src[k] } : null)); };
+    const cues = times.map((s) => ({ start: s, end: s + 3, text: null }));
+    const job = translation(cues, { keys: [], key: `test-${Date.now()}-${Math.random()}`, lines });
+    await job.promise;
+    assert.equal(job.done, true);
+    assert.equal(job.fromVideo, true);
+    assert.deepEqual(translatedCues(job), [{ start: 1, end: 2, text: '‫הHello there‬' }, { start: 5.1, end: 6.1, text: '‫הRun until we reach‬' }, { start: 7, end: 8, text: '‫הYou‬' }, { start: 9, end: 10, text: '‫הBye‬' }]);
+    assert.deepEqual([job.src[4], job.src[5], job.src[6]], ['song', 'song', 'free']); // (the romaji twin at 5 s makes the 5.1 s line a lyric; 7 s: a song style)
+    assert.match(jobLabel(job), /^עברית \(תרגום אוטומטי · from the video's English\)/);
+  } finally { globalThis.fetch = real; }
+});

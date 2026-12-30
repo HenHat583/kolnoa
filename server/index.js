@@ -15,7 +15,7 @@ import { toSrt } from './subs.js';
 import { alignPiecewise, retime } from './subsync.js';
 import { rankStreams, isAnime } from './rank.js';
 import { skips } from './skips.js';
-import { translateCues, translation, translatedCues, warm, byLabel, history } from './translate.js';
+import { translation, translatedCues, warm, history, videoTranslation, jobLabel } from './translate.js';
 import * as providers from './providers.js';
 
 /** A key's provider (told by its shape, else probed) and one real call: { provider, name, status, model, detail }. */
@@ -29,6 +29,7 @@ async function checkKey({ key, provider, model, baseUrl }) {
 import * as downloads from './downloads.js';
 
 const PORT = process.env.PORT != null ? +process.env.PORT : 8787;
+const whole = new Map(); // ffmpeg extractions of a video's English track for translation (desktop fallback)
 const HOST = process.env.HOST || '0.0.0.0';
 const DEV = process.argv.includes('--dev');
 const MIME = { '.html': 'text/html', '.js': 'text/javascript', '.css': 'text/css', '.svg': 'image/svg+xml', '.png': 'image/png', '.ico': 'image/x-icon', '.json': 'application/json', '.woff2': 'font/woff2' };
@@ -275,18 +276,39 @@ async function api(req, res, url) {
   // An addon's subtitle file machine-translated into Hebrew (server/translate.js), for titles with no Hebrew made by
   // people. As SubRip once all of it is done (clients read it like any addon file, /api/subtitles?url=<this>, so it is
   // synced the same; downloads save it); partial=1: what is done so far as JSON, from=<seconds> translated first.
+  // 1.4.8: stream=<the video's url> translates its own English text track instead (preferred: same release, exact timing);
+  // none: true when it has none that can be read (the client then asks with an addon's English file). index=<ffmpeg
+  // stream>: where ffmpeg exists, a file whose lines can't be read one by one is extracted whole (desktop).
   if (p === '/api/subtitles/translate') {
-    const job = translation(await media.subtitles(q.get('url'), q.get('lang') || ''), { keys: store.translateKeys(), from: +q.get('from') || 0, title: q.get('title') || '', video: q.get('id') || '' });
-    if (q.get('partial') === '1') return json(res, { cues: translatedCues(job), done: job.done, total: job.cues.length, error: job.error, by: job.done || job.by?.engines?.length ? byLabel(job.by) : 'עברית · תרגום אוטומטי', engines: job.by?.engines, free: job.by?.free });
-    const cues = await translateCues(job.cues, { keys: store.translateKeys(), video: q.get('id') || '' });
+    const opts = { keys: store.translateKeys(), from: +q.get('from') || 0, title: q.get('title') || '', video: q.get('id') || '' };
+    let job;
+    if (q.get('stream')) {
+      const url = q.get('stream').startsWith('/') ? `http://127.0.0.1:${actualPort}${q.get('stream')}` : media.assertHttp(q.get('stream'));
+      job = await videoTranslation(url, headers, q.get('track') || '', opts);
+      if (!job && q.get('index') && hasFfmpeg()) {
+        const k = `${url}#${q.get('index')}`;
+        if (!whole.has(k)) whole.set(k, media.embeddedSubtitles(`${k}####`, url, q.get('index'), headers).then((c) => c.map((x) => ({ ...x, text: x.text.replace(/\{[^}]*\}/g, '').trim() })).filter((x) => x.text), () => null));
+        const cues = await Promise.race([whole.get(k), new Promise((r) => setTimeout(r, 1000, 'wait'))]);
+        if (cues === 'wait') return json(res, { cues: [], done: false, total: 0, by: 'עברית (תרגום אוטומטי · from the video\'s English)' });
+        if (cues?.length) job = translation(cues, opts), job.fromVideo = true;
+      }
+      if (!job) return json(res, { cues: [], done: true, none: true, total: 0, error: "No English text subtitles readable in the video" });
+    } else job = translation(await media.subtitles(q.get('url'), q.get('lang') || ''), opts);
+    if (q.get('partial') === '1') return json(res, { cues: translatedCues(job), done: job.done, total: job.cues.length, error: job.error, by: jobLabel(job), engines: job.by?.engines, free: job.by?.free, video: !!job.fromVideo });
+    await job.promise;
+    if (job.error) throw new Error(job.error);
+    const cues = translatedCues(job);
     res.writeHead(200, { 'Content-Type': 'application/x-subrip; charset=utf-8', 'Access-Control-Allow-Origin': '*' });
     return res.end(toSrt(cues));
   }
   // Pre-translation: a title's card opened, or the next episode while one plays (no Hebrew addon file: its English one).
   if (p === '/api/subtitles/translate/warm' && M === 'POST') {
     const b = await body(req);
-    const w = await warm(s.addons, { type: b.type, video: b.id });
-    if (w.url) translation(await media.subtitles(w.url, w.lang), { keys: store.translateKeys(), title: b.title || '', video: b.id });
+    const w = await warm(s.addons, { type: b.type, video: b.id, stream: b.stream });
+    // 1.4.8: the next episode's resolved source (b.stream, a debrid / HTTP link): its own English track first.
+    const opts = { keys: store.translateKeys(), title: b.title || '', video: b.id };
+    if (!w.hebrew && b.stream && await videoTranslation(media.assertHttp(b.stream), b.h, '', opts).catch(() => null)) return json(res, { ...w, video: true });
+    if (w.url) translation(await media.subtitles(w.url, w.lang), opts);
     return json(res, w);
   }
   // Skip intro / recap / credits marks for what is playing (server/skips.js).

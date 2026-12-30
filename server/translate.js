@@ -13,6 +13,7 @@ import crypto from 'node:crypto';
 import { DATA } from './paths.js';
 import { isLocalUrl, engineNoRealSubs, inRounds } from './subtitle-quota.js';
 import { chat, deepl, isLlm, modelOf, PROVIDERS } from './providers.js';
+import { openTrack } from './mkvsubs.js';
 
 const NIQQUD = /[֑-ׇ]/g; // vowel points machine translators sometimes add ("בַּיִת"); subtitles never have them
 const FIRST = 20, CHUNK = 220; // lines: a fast first chunk, then 2 requests for the rest of a ~400-line episode
@@ -185,7 +186,7 @@ async function prepare(job, c, title, video) {
   ctx.gloss = id ? readGloss(id) : null;
   if (c && isLlm(c.provider) && !(ctx.gloss?.videos || []).includes(video || job.hash)) {
     try {
-      const g = await glossary(job.cues, c, ctx);
+      const g = await glossary(job.cues.filter((x) => x.text != null && !x.skip), c, ctx);
       ctx.gloss = { ...g, videos: [...(ctx.gloss?.videos || []), video || job.hash].slice(-50) };
       if (id) keepGloss(id, ctx.gloss);
     } catch (e) { console.warn('[translate] glossary', String(e.message).slice(0, 120)); }
@@ -256,7 +257,9 @@ function keep(file, data) {
 
 /** A job's progress on disk: every line done so far, and whether the key did it ('key') or a fallback engine. */
 export function save(job) {
-  keep(fileOf(job.hash), { out: job.out, src: job.out.map((t, k) => (t == null ? null : job.src[k] === 'key' ? 'key' : 'free')), by: job.by });
+  keep(fileOf(job.hash), { out: job.out, src: job.out.map((t, k) => (job.src[k] === 'skip' ? 'skip' : t == null ? null : job.src[k] === 'key' || job.src[k] === 'song' ? 'key' : 'free')), by: job.by,
+    // (the video's own track, 1.4.8: line ends are only known once a line is read, kept so a finished file needs no reading)
+    ...(job.lines && { ends: job.cues.map((c) => c.end) }) });
 }
 /**
  * A kept file into a job: the key's lines stay; with a key, a fallback engine's lines are shown and asked again (as
@@ -265,8 +268,10 @@ export function save(job) {
  */
 export function resume(job, kept, hasKey) {
   job.out = kept.out; job.by = kept.by || job.by;
-  job.src = kept.src ? kept.src.map((s, k) => (kept.out[k] == null ? undefined : s === 'key' ? 'key' : hasKey ? 'preview' : 'free')) : kept.out.map(() => 'key');
-  job.done = job.out.every((t, k) => t != null && (job.src[k] === 'key' || !hasKey));
+  job.src = kept.src ? kept.src.map((s, k) => (s === 'skip' ? 'skip' : kept.out[k] == null ? undefined : s === 'key' ? 'key' : hasKey ? 'preview' : 'free')) : kept.out.map(() => 'key');
+  if (job.lines && kept.ends?.length === job.cues.length) kept.ends.forEach((e, k) => { if (e) job.cues[k].end = e; });
+  if (job.lines) job.src.forEach((s, k) => { if (s === 'skip') job.cues[k].skip = true; });
+  job.done = job.out.every((t, k) => job.src[k] === 'skip' || t != null && (job.src[k] === 'key' || !hasKey));
   if (!job.done) console.log(`[translate] resuming: ${job.src.filter((s) => s === 'key').length} of ${job.out.length} lines kept on disk`);
 }
 
@@ -275,16 +280,21 @@ function nextChunk(job) {
   const n = job.cues.length;
   let at = job.cues.findIndex((c) => c.end >= job.from);
   if (at < 0) at = 0;
-  const free = (i) => !job.src[i] || job.src[i] === 'preview' ? !job.busy[i] : false; // (a previewed line still needs the key's)
+  // (a previewed line still needs the key's; a line of the video's track not read yet, or with nothing to say, is not asked)
+  const free = (i) => job.cues[i].text != null && !job.cues[i].skip && !job.cues[i].song && (!job.src[i] || job.src[i] === 'preview') && !job.busy[i];
   let i = at;
   while (i < n && !free(i)) i++;
   if (i >= n) { i = 0; while (i < n && !free(i)) i++; }
   if (i >= n) return null;
   const size = job.first ? FIRST : CHUNK;
-  job.first = false;
   const idx = [];
-  for (let k = i; k < n && idx.length < size && free(k); k++) idx.push(k);
-  for (const k of idx) job.busy[k] = true;
+  let k = i;
+  for (; k < n && idx.length < size; k++) { if (job.cues[k].skip || job.cues[k].song) continue; if (!free(k)) break; idx.push(k); }
+  // The video's track still being read right after these lines: wait for a full chunk (fewer, better requests), unless
+  // it is the first one or the reading waits for the playhead (a torrent).
+  if (!job.first && job.pending && !job.idle && idx.length < size && k < n && job.cues[k].text == null) return null;
+  job.first = false;
+  for (const x of idx) job.busy[x] = true;
   return idx;
 }
 
@@ -299,7 +309,7 @@ const clean = (t) => rtl(String(t).replace(NIQQUD, ''));
  * minutes on a free tier) or still preparing the glossary never leaves the screen without Hebrew.
  */
 export function preview(job, idx) {
-  idx = idx.filter((k) => job.out[k] == null);
+  idx = idx.filter((k) => job.out[k] == null && job.cues[k].text != null && !job.cues[k].skip);
   if (!idx.length) return Promise.resolve();
   return google(idx.map((k) => job.cues[k].text)).then((g) => idx.forEach((k, j) => { if (job.out[k] == null && typeof g[j] === 'string') { job.out[k] = clean(g[j]); job.src[k] = 'preview'; } }), () => {});
 }
@@ -309,13 +319,69 @@ const around = (job, from) => {
   return idx;
 };
 
+// ---- the video's own English track (1.4.8, server/mkvsubs.js): every line's time is known from the file's index, its
+// text is read in small windows from where the viewer is (a seek moves the reading), each window shown at once in the
+// free translator's words; the key translates in chunks behind. A torrent is only read up to 10 minutes ahead of the
+// playhead (its pieces are fetched for the player anyway), a debrid / HTTP file all the way through (~1 KB a line).
+const WIN = 12, AHEAD = 600;
+const more = (job, ms = 5000) => new Promise((r) => { (job.waiters ??= []).push(r); setTimeout(r, ms); });
+const wake = (job) => { for (const r of (job.waiters || []).splice(0)) r(); };
+async function readLoop(job, hasKey) {
+  const n = job.cues.length, need = (k) => job.cues[k].text == null && !job.cues[k].skip && job.src[k] !== 'key';
+  let fails = 0, read = 0;
+  const songWork = [];
+  for (;;) {
+    const at = Math.max(0, job.cues.findIndex((c) => c.start >= job.from - 2)), idx = [];
+    for (let k = at; k < n && idx.length < (read ? 3 * WIN : WIN); k++) if (need(k) && job.cues[k].start <= job.from + job.ahead) idx.push(k);
+    if (!idx.length && job.ahead === Infinity) for (let k = 0; k < at && idx.length < 3 * WIN; k++) if (need(k)) idx.push(k);
+    if (!idx.length) {
+      if (!job.cues.some((c, k) => need(k))) break;
+      if (!job.idle) { job.idle = true; wake(job); }
+      await sleep(3000); continue; // (a torrent: the playhead moves on, or a seek)
+    }
+    job.idle = false;
+    try {
+      const got = await job.lines(idx);
+      fails = 0; read += idx.length;
+      idx.forEach((k, j) => {
+        const c = got[j];
+        // (nothing to say: a drawing, song romaji; karaoke and typesetting repeat a line at the same moment: once is enough)
+        const dup = c?.text && job.cues.slice(Math.max(0, k - 4), k).some((p) => p.text === c.text && Math.abs(p.start - c.start) < 0.15);
+        if (!c?.text || dup) { job.cues[k].skip = true; job.src[k] = 'skip'; if (c?.lyric) job.cues[k].lyric = true; } else Object.assign(job.cues[k], { text: c.text, end: c.end, song: !!c.song });
+      });
+      // Song lyrics (an English line with a romaji twin at the same moment, or a song style): Gemini cuts its answer short
+      // on lyrics (recitation), so the free translator does those lines for good.
+      for (const k of idx) if (job.cues[k].lyric) for (let j = Math.max(0, k - 3); j <= Math.min(n - 1, k + 3); j++) if (job.cues[j].text != null && Math.abs(job.cues[j].start - job.cues[k].start) < 0.6) job.cues[j].song = true;
+      const songs = job.cues.flatMap((c, k) => (c.song && job.src[k] !== 'song' && job.src[k] !== 'key' && !job.busy[k] ? [k] : []));
+      for (const k of songs) job.src[k] = 'song';
+      if (songs.length) songWork.push(google(songs.map((k) => job.cues[k].text)).then((g) => songs.forEach((k, j) => { if (typeof g[j] === 'string' && job.src[k] !== 'key') { job.out[k] = clean(g[j]); job.src[k] = 'song'; } }), () => {}));
+      if (hasKey) preview(job, idx.filter((k) => !job.cues[k].song)).then(() => wake(job));
+    } catch (e) {
+      console.warn('[translate] video subtitles', String(e.message).slice(0, 120));
+      if (++fails >= 5) { if (!read) throw new Error("The video's subtitles could not be read"); break; }
+      await sleep(3000 * fails);
+    }
+    wake(job);
+  }
+  await Promise.all(songWork);
+  job.pending = false; job.idle = false; wake(job);
+}
+
 async function run(job, keys, title, video) {
   const live = [...keys];
-  if (live.length) preview(job, around(job, job.from));
+  let reading;
+  if (job.lines) {
+    reading = readLoop(job, live.length > 0);
+    reading.catch(() => {});
+    // The glossary needs the dialogue: what is read in the first ~40 s (all of a debrid file, the next minutes of a torrent).
+    // (nothing readable at all: the job fails, the client falls back to an addon file)
+    const t = Date.now(), llm = live.some((c) => isLlm(c.provider));
+    while (job.pending && !job.idle && (llm ? Date.now() - t < 40000 : !job.cues.some((c) => c.text != null))) await Promise.race([more(job), reading]);
+  } else if (live.length) preview(job, around(job, job.from));
   const ctx = await prepare(job, live.find((c) => isLlm(c.provider)), title, video);
   job.glossary = ctx.gloss?.names?.length || 0;
   // Running context: the 10 lines before a chunk, with the key's Hebrew where it is done.
-  const before = (i0) => job.cues.slice(Math.max(0, i0 - 10), i0).map((c, j) => { const k = Math.max(0, i0 - 10) + j; return { en: c.text, he: job.src[k] === 'key' ? job.out[k] : null }; });
+  const before = (i0) => job.cues.slice(Math.max(0, i0 - 10), i0).map((c, j) => { const k = Math.max(0, i0 - 10) + j; return { en: c.text, he: job.src[k] === 'key' ? job.out[k] : null }; }).filter((x) => x.en != null);
   const chunk = async (idx) => {
     const texts = idx.map((k) => job.cues[k].text);
     preview(job, idx);
@@ -349,11 +415,11 @@ async function run(job, keys, title, video) {
     save(job);
     return true;
   };
-  const worker = async () => { for (let idx; (idx = nextChunk(job));) await chunk(idx); };
+  const worker = async () => { for (;;) { const idx = nextChunk(job); if (idx) await chunk(idx); else if (job.pending) await more(job); else break; } };
   // Two at a time: the first chunk and the one after it start together (Gemini's free tier allows 10 requests a minute).
   await Promise.all([worker(), worker()]);
   // A second chance for the lines the free translator did while the key was busy.
-  const weak = () => job.out.flatMap((_, k) => (job.src[k] === 'key' ? [] : [k]));
+  const weak = () => job.out.flatMap((_, k) => (job.src[k] === 'key' || job.src[k] === 'song' || job.cues[k].skip || job.cues[k].song || job.cues[k].text == null ? [] : [k]));
   for (let i = 0, w = weak(); live.length && i < w.length; i += CHUNK) await chunk(w.slice(i, i + CHUNK));
   job.degraded = job.by.free = weak().length > 0;
   job.done = true;
@@ -370,12 +436,16 @@ async function run(job, keys, title, video) {
  * opts: keys (translation API keys to try in order, [] = free translator only), from (seconds, where the viewer is), title, video (the episode /
  * film id: a warm-up's job for it is used when this exact file has none yet).
  */
-export function translation(cues, { keys = [], from = 0, title = '', video = '' } = {}) {
-  const hash = hashOf(cues, keys[0]?.best ? 'best' : 'fast');
+export function translation(cues, { keys = [], from = 0, title = '', video = '', key, lines, torrent } = {}) {
+  const tier = keys[0]?.best ? 'best' : 'fast';
+  const hash = key ? crypto.createHash('sha1').update(VERSION + tier + key).digest('hex') : hashOf(cues, tier);
   let job = jobs.get(hash);
-  if (!job && video && byVideo.has(video)) job = jobs.get(byVideo.get(video));
+  // (the video's own track is never swapped for a warm-up's addon file)
+  if (!job && video && !lines && byVideo.has(video)) job = jobs.get(byVideo.get(video));
   if (!job) {
-    job = { hash, cues, out: new Array(cues.length).fill(null), src: [], busy: [], fixed: 0, from, first: true, done: false, t0: Date.now(), by: { engines: [], free: false } };
+    job = { hash, cues, out: new Array(cues.length).fill(null), src: [], busy: [], fixed: 0, from, first: true, done: false, t0: Date.now(), by: { engines: [], free: false },
+      // lines: reads the video track's lines idx[] → [{start, end, text} | null] (cues have text null until read)
+      ...(lines && { lines, pending: true, idle: false, ahead: torrent ? AHEAD : Infinity, fromVideo: true }) };
     try {
       const kept = JSON.parse(fs.readFileSync(fileOf(hash), 'utf8'));
       if (kept.out?.length === cues.length) { resume(job, kept, keys.length > 0); fs.utimesSync(fileOf(hash), new Date(), new Date()); }
@@ -391,13 +461,41 @@ export function translation(cues, { keys = [], from = 0, title = '', video = '' 
   if (video) { byVideo.set(video, job.hash); if (byVideo.size > 100) byVideo.delete(byVideo.keys().next().value); }
   // A seek, or a job joined later (a card's warm-up started at 0:00): what is next from there goes first, and its lines
   // show at once in the free translator's words.
-  if (!job.done && from && Math.abs(from - job.from) > 5) { job.from = from; if (keys.length) preview(job, around(job, from)); }
+  if (!job.done && from && Math.abs(from - job.from) > 5) { job.from = from; wake(job); if (keys.length) preview(job, around(job, from)); }
   job.promise ??= Promise.resolve();
   return job;
 }
 
 /** What is translated so far, as cues (lines not yet done are left out). */
-export const translatedCues = (job) => job.cues.flatMap((c, i) => (job.out[i] == null ? [] : [{ ...c, text: job.out[i] }]));
+export const translatedCues = (job) => job.cues.flatMap((c, i) => (job.out[i] == null ? [] : [{ start: c.start, end: c.end, text: job.out[i] }]));
+
+/** The menu's name of a job's translation: the engine, and (1.4.8) that it was made from the video's own English. */
+export function jobLabel(job) {
+  const by = job.done || job.by?.engines?.length ? byLabel(job.by) : 'עברית · תרגום אוטומטי';
+  if (!job.fromVideo) return by;
+  const engine = by.replace(/^עברית · /, '');
+  return `עברית (תרגום אוטומטי · from the video's English)${engine === 'תרגום אוטומטי' ? '' : ` · ${engine}`}`;
+}
+
+// The video's English text track, opened once per file (its index), for videoTranslation.
+const opened = new Map();
+/**
+ * The Hebrew translation of the video's own English text track (url: the stream, as the engine can read it; number: a
+ * track, else the best English one), or null when it has none that can be read that way (not Matroska / MP4, no index
+ * entries for its lines, only picture subtitles): the client then translates an addon's English file.
+ */
+export async function videoTranslation(url, headers, number, opts) {
+  const k = `${url}#${number || ''}`;
+  if (!opened.has(k)) {
+    opened.set(k, openTrack(url, headers, number).catch((e) => { console.warn('[translate] video track', String(e.message).slice(0, 120)); opened.delete(k); return null; }));
+    if (opened.size > 20) opened.delete(opened.keys().next().value);
+  }
+  const t = await opened.get(k);
+  if (!t?.track || !t.times.length) return null;
+  t.cues ??= t.times.map((s, i) => ({ start: s, end: s + (t.durs?.[i] || 3), text: null }));
+  // (the times of every line name the release: the same file from another debrid link or a torrent shares the translation)
+  return translation(t.cues, { ...opts, key: `video|${t.track.codec}|${t.times.map((x) => x.toFixed(2)).join(',')}`, lines: t.lines, torrent: /\/torrent\/[0-9a-f]{40}/i.test(url) });
+}
 
 /** Cues [{start, end, text}] translated in full (times untouched). */
 export async function translateCues(cues, opts) {
@@ -442,8 +540,8 @@ export async function subtitleList(a, type, video) {
  * Pre-translation of a title (the next episode while one plays; never on card open: subtitle quotas): its first English addon file, when
  * no addon has Hebrew made by people. addons = the engine's installed addons (state.addons).
  */
-export async function warm(addons, { type, video, title, key }) {
-  if (!type || !video || byVideo.has(video)) return { ok: true, cached: byVideo.has(video) };
+export async function warm(addons, { type, video, title, key, stream }) {
+  if (!type || !video || (!stream && byVideo.has(video))) return { ok: true, cached: byVideo.has(video) };
   const supports = (a) => {
     const m = a.manifest || {}, r = (m.resources || []).map((x) => (typeof x === 'string' ? { name: x } : x)).find((x) => x.name === 'subtitles');
     const prefixes = r?.idPrefixes || m.idPrefixes;
