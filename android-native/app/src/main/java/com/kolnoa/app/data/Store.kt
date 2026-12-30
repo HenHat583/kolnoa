@@ -225,7 +225,20 @@ object Store {
         (Http.get("$E/api/skips?id=${enc(videoId)}&anime=${if (anime) 1 else 0}&dur=${durS.toLong()}${url?.let { "&url=" + enc(it) } ?: ""}$h") as JsonArray).map { it as J }
     }.getOrDefault(emptyList())
     /** An addon subtitle file machine-translated into Hebrew by the engine; read like any addon file (subtitleCues). */
-    fun translatedUrl(url: String, lang: String) = "$E/api/subtitles/translate?url=${enc(url)}&lang=${enc(lang)}"
+    fun translatedUrl(url: String, lang: String, videoId: String = "", title: String = "") =
+        "$E/api/subtitles/translate?url=${enc(url)}&lang=${enc(lang)}&id=${enc(videoId)}&title=${enc(title)}"
+    /** What of that translation is done so far: {cues, done, error}; from (seconds) = where the viewer is, translated first. */
+    suspend fun translatedSoFar(url: String, from: Double) = Http.getObj("$url&partial=1&from=${from.toLong()}")
+    /** Hebrew translated ahead by the engine (a card opened, the next episode) when no addon has Hebrew for it. */
+    fun warmTranslation(type: String, videoId: String, title: String?) {
+        if (!Regex("^(he|heb|iw)$", RegexOption.IGNORE_CASE).matches(s.settings.str("subtitlesLanguage") ?: "")) return
+        scope.launch { runCatching { Http.request("POST", "$E/api/subtitles/translate/warm", jsonOf("type" to type, "id" to videoId, "title" to title)) } }
+    }
+    /** Engine-wide settings (all profiles): the Gemini API key ("" removes it; the engine only ever says hasGeminiKey). */
+    suspend fun saveServer(patch: Map<String, Any?>) {
+        val srv = Http.request("PUT", "$E/api/server", patch.toJson()) as J
+        _s.update { it.copy(server = JsonObject(it.server + srv)) }
+    }
 
     // ---- downloads (phone)
     suspend fun downloads() = (Http.get("$E/api/downloads") as JsonArray).map { it as J }

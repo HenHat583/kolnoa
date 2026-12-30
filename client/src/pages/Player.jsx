@@ -4,7 +4,7 @@ import { getMeta, fetchAll, supports } from '../lib/addons.js';
 import { rankStreams, isAnime, isAnimeIL } from '../../../server/rank.js';
 import { getState, saveProgress, finishVideo, saveSettings } from '../lib/store.js';
 import { useRoute, usePlayerRoute, go, href } from '../lib/router.js';
-import { unb64, fmtTime, fmtBytes, langName, sameLang, episodeLabel, releasedOf, sortVideos, escapeHtml, FITS, usePictureFit } from '../lib/util.js';
+import { b64, unb64, fmtTime, fmtBytes, langName, sameLang, episodeLabel, releasedOf, sortVideos, escapeHtml, FITS, usePictureFit } from '../lib/util.js';
 import { ENGINE, engineUrl, NATIVE } from '../lib/engine.js';
 import { Video } from '../lib/nativeVideo.jsx';
 import { setNativeFullscreen } from '../lib/platform.js';
@@ -441,7 +441,10 @@ function PlayerCore({ stream, start, announce, sources, pos, onFail, onStarted, 
     const { next } = L.current;
     if (!next || L.current.preview) return;
     saveNow();
-    location.replace(href(['player'], { type, id, video: next.id, bg: stream.behaviorHints?.bingeGroup }));
+    // Resolved before the credits (preNext): the next page starts on that source with no addon round.
+    const pre = preNext.current?.for === next.id ? preNext.current.s : null;
+    sessionStorage.nextAt = Date.now();
+    location.replace(href(['player'], { type, id, video: next.id, bg: stream.behaviorHints?.bingeGroup, s: pre ? b64(pre) : undefined }));
   };
 
   // ---- torrent stats
@@ -521,7 +524,7 @@ function PlayerCore({ stream, start, announce, sources, pos, onFail, onStarted, 
     if (done) return done;
     const en = L.current.tracks.find((x) => sameLang(x.lang, 'eng') && !x.auto && x.url);
     if (!en) return null;
-    const t = { id: 'auto-he', lang: 'heb', url: `${ENGINE}/api/subtitles/translate?` + qs({ url: en.url, lang: en.lang }), origin: AUTO_HE, auto: true, order: 901 };
+    const t = { id: 'auto-he', lang: 'heb', url: `${ENGINE}/api/subtitles/translate?` + qs({ url: en.url, lang: en.lang, id: videoId, title: L.current.meta?.name }), origin: AUTO_HE, auto: true, order: 901 };
     setTracks((prev) => [...prev, t]);
     return t;
   };
@@ -540,7 +543,18 @@ function PlayerCore({ stream, start, announce, sources, pos, onFail, onStarted, 
     const url = selTrack.embedded != null
       ? '/api/subtitles/embedded?' + qs({ url: src.url, index: selTrack.embedded, h })
       : '/api/subtitles?' + qs({ url: selTrack.url, lang: selTrack.lang });
-    getJson(url, 600000).then((c) => {
+    // The engine's translation shows as it is made, from where the viewer is first (polled until done; a seek reorders).
+    const made = selTrack.id === 'auto-he' && (async () => {
+      for (;;) {
+        const r = await getJson(selTrack.url + '&' + qs({ partial: 1, from: Math.round(absTime() || start || 0) }), 60000);
+        if (!live) return [];
+        if (r.error) throw new Error(r.error);
+        if (r.done) return r.cues;
+        setCues(r.cues); if (r.cues.length) setSubState({});
+        await sleep(r.cues.length ? 2000 : 700);
+      }
+    })();
+    (made || getJson(url, 600000)).then((c) => {
       if (!live) return;
       // The translate addon answers "translating…" (a line or two) until its file is ready: the engine translates instead.
       const fallback = selTrack.auto && selTrack.id !== 'auto-he' && c.length < 20 && machineHebrew();
@@ -689,7 +703,7 @@ function PlayerCore({ stream, start, announce, sources, pos, onFail, onStarted, 
     }
   }, [meta, video, next]);
 
-  useEffect(() => { if (toast && !toast.sticky) { const t = setTimeout(() => setToast(null), 6000); return () => clearTimeout(t); } }, [toast]);
+  useEffect(() => { if (toast && !toast.sticky) { const t = setTimeout(() => setToast(null), toast.ms || 6000); return () => clearTimeout(t); } }, [toast]);
 
   const back = () => { saveNow(); history.length > 1 ? history.back() : go(['detail', type, id]); };
   useEffect(() => { if (src.yt) onStarted(); }, []);
@@ -728,14 +742,51 @@ function PlayerCore({ stream, start, announce, sources, pos, onFail, onStarted, 
     getJson('/api/skips?' + qs({ id: videoId, anime: isAnime(meta, id) ? 1 : '', dur: Math.round(duration), url: src.url, h }), 30000).then((m) => live && setMarks(m), () => {});
     return () => { live = false; };
   }, [hasDur, src.url, preview]);
+  const preNext = useRef(null);
   const skipNow = sources.started && marks.find((m) => m.kind !== 'credits' && time >= m.start && time < m.end - 2 && m !== skipUsed);
+  // Auto skip intro (Settings > Playback): intro and recap marks skip by themselves, with Back for 5 s. Credits never
+  // (the Up next card is for those).
+  useEffect(() => {
+    if (!skipNow || !settings.autoSkipIntro || preview) return;
+    const m = skipNow;
+    setSkipUsed(m); seek(Math.min(m.end, duration - 0.5));
+    setToast({ text: m.kind === 'recap' ? 'Recap skipped' : 'Intro skipped', action: 'Back', ms: 5000, onAction: () => seek(m.start) });
+  }, [skipNow]);
+  // The next episode's Hebrew is translated while this one plays (no Hebrew addon file for it: the engine's).
+  useEffect(() => {
+    if (!next || preview || !sources.started || !sameLang(settings.subtitlesLanguage, 'heb')) return;
+    fetch('/api/subtitles/translate/warm', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ type, id: next.id, title: meta?.name }) }).catch(() => {});
+  }, [next?.id, preview, sources.started]);
   const credits = marks.find((m) => m.kind === 'credits' && m.start > 60 && m.start < duration)?.start;
   const upFrom = credits ?? duration - 20;
-  const upNext = !!next && !preview && settings.autoplayNext && duration > 120 && time >= upFrom && time < duration && !upHidden;
+  // Auto skip credits (Settings > Playback): "Next episode in 5 s" at the credits; a click cancels it.
+  const autoCredits = !!settings.autoSkipCredits, nextOn = autoCredits || settings.autoplayNext;
+  const upNext = !!next && !preview && nextOn && duration > 120 && time >= upFrom && time < duration && !upHidden;
+  // Preload: 10 s before the credits (or the end), the next episode's best source (same ranking) is found and checked,
+  // so the countdown's end opens it at once. ponytail: source only, no second <video> buffering; add one if the start lags.
+  const wantPre = !!next && !preview && type !== 'tv' && nextOn && duration > 120 && time >= upFrom - 10 && time < duration && !upHidden;
+  useEffect(() => {
+    if (!wantPre) return;
+    let live = true;
+    const got = [], nid = next.id, t0 = Date.now();
+    const all = fetchAll(addons, 'stream', type, nid, null, ({ addon, res }) => {
+      const o = addons.indexOf(addon);
+      got.push(...(res?.streams || []).filter(playable).map((x, i) => ({ ...x, _addon: addon.transportUrl, _addonName: addon.manifest.name, _o: o, _i: i })));
+    });
+    Promise.race([all, sleep(8000)]).then(async () => {
+      const ranked = rankStreams(got.sort((a, b) => a._o - b._o || a._i - b._i), { bg: stream.behaviorHints?.bingeGroup, maxRes: settings.maxQuality || 0 });
+      for (const s of ranked.filter((x) => !x.ytId).slice(0, 4)) {
+        if (!live) return;
+        // (a torrent is not checked: that would start it beside what plays)
+        if (s.infoHash || await warmCheck(s)) { if (live) preNext.current = { for: nid, s }; console.log(`[player] next episode resolved in ${Date.now() - t0} ms`); return; }
+      }
+    });
+    return () => { live = false; preNext.current = null; };
+  }, [wantPre]);
   // The 15 s count from where the card appeared (a seek deep into the credits still gets the whole count).
   const upStart = useRef(null);
   if (!upNext) upStart.current = null; else upStart.current ??= time;
-  const upAt = Math.min(duration, (upStart.current ?? upFrom) + 15);
+  const upAt = Math.min(duration, (upStart.current ?? upFrom) + (autoCredits ? 5 : 15));
   // On from the credits: this episode counts as watched (saveNow alone would keep it in progress before 90 %).
   const nextFromCredits = () => { if (!finished.current && L.current.meta) { finished.current = true; finishVideo(L.current.meta, videoId, next?.id); } playNext(); };
   useEffect(() => { if (upNext && time >= upAt) nextFromCredits(); }, [upNext && time >= upAt]);
@@ -771,7 +822,7 @@ function PlayerCore({ stream, start, announce, sources, pos, onFail, onStarted, 
           if (debridClip(e.currentTarget.duration)) { e.currentTarget.pause(); onFail(); return; }
           if (p.audio != null) pickAudio(p.audio);
         }}
-        onPlaying={(e) => { setBuffering(false); setFrame(true); onStarted(); e.currentTarget.removeAttribute?.('poster'); }}
+        onPlaying={(e) => { setBuffering(false); setFrame(true); onStarted(); if (sessionStorage.nextAt) { console.log(`[player] next episode playing ${Date.now() - sessionStorage.nextAt} ms after the countdown`); delete sessionStorage.nextAt; } e.currentTarget.removeAttribute?.('poster'); }}
         onCanPlay={() => setBuffering(false)}
         onError={onError}
         onEnded={() => { saveNow(); if (L.current.next && settings.autoplayNext) playNext(); }}
@@ -827,7 +878,14 @@ function PlayerCore({ stream, start, announce, sources, pos, onFail, onStarted, 
           <Icon name="next" size={16} />{skipNow.kind === 'recap' ? 'Skip recap' : 'Skip intro'}
         </button>
       )}
-      {upNext && !skipNow && (
+      {autoCredits && next && !preview && sources.started && time >= upFrom && time < duration && (
+        <button className={`credits-next${upNext ? '' : ' gone'}`} onClick={() => setUpHidden(true)}>
+          <b>Next episode in {Math.max(0, Math.ceil(upAt - time))} s</b>
+          <div className="wide-bar"><i style={{ width: `${Math.min(100, ((time - (upStart.current ?? upFrom)) / Math.max(1, upAt - (upStart.current ?? upFrom))) * 100)}%` }} /></div>
+          <small>Click to keep watching</small>
+        </button>
+      )}
+      {upNext && !skipNow && !autoCredits && (
         <div className="next-card up-next">
           <Still v={next} meta={meta} />
           <div>

@@ -70,7 +70,7 @@ class PlayerActivity : ComponentActivity() {
                     val nav = androidx.navigation.compose.rememberNavController()
                     androidx.navigation.compose.NavHost(nav, "start", enterTransition = { androidx.compose.animation.EnterTransition.None }, exitTransition = { androidx.compose.animation.ExitTransition.None }) {
                         composable("start") {
-                            com.kolnoa.app.ui.screens.PlayerScreen(nav, i.getStringExtra("type")!!, i.getStringExtra("id")!!, i.getStringExtra("video")!!, null, i.getStringExtra("stream"))
+                            com.kolnoa.app.ui.screens.PlayerScreen(nav, i.getStringExtra("type")!!, i.getStringExtra("id")!!, i.getStringExtra("video")!!, i.getDoubleExtra("t", -1.0).takeIf { it >= 0 }, i.getStringExtra("stream"))
                         }
                         com.kolnoa.app.ui.playerRoute(this, nav) // the next episode
                     }

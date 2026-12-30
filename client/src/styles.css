@@ -525,6 +525,9 @@ input[type=range]:focus-visible::-webkit-slider-thumb { box-shadow: 0 0 0 4px rg
 .next-card.up-next > :first-child { width: 190px; flex: none; aspect-ratio: 16 / 9; border-radius: 12px; overflow: hidden; }
 .next-card.up-next > div:last-child { display: grid; gap: 4px; min-width: 0; }
 .next-card.up-next .actions { display: flex; gap: 8px; }
+.credits-next { position: absolute; left: 50%; bottom: 40px; transform: translateX(-50%); width: 360px; display: grid; gap: 8px; text-align: left; padding: 14px 18px; border-radius: 18px; border: 0; color: inherit; font: inherit; cursor: pointer; background: var(--glass); backdrop-filter: blur(30px) saturate(1.4); box-shadow: inset 0 0 0 1px var(--line); transition: transform .35s var(--spring-slow), opacity .35s; animation: slide-in .45s var(--spring-slow) backwards; }
+.credits-next small { color: var(--muted); }
+.credits-next.gone { transform: translate(-50%, 160%); opacity: 0; pointer-events: none; }
 .skip-btn { position: absolute; right: 40px; bottom: 176px; display: flex; align-items: center; gap: 8px; animation: slide-in .3s var(--spring-slow) backwards; }
 .toast { position: absolute; left: 50%; top: 88px; transform: translateX(-50%); min-height: 44px; padding: 0 20px; border-radius: 22px; display: flex; align-items: center; gap: 8px; font-size: 15px; animation: toast-in .4s var(--spring) backwards; }
 @keyframes toast-in { from { opacity: 0; transform: translate(-50%, -12px) scale(.96); } }

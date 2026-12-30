@@ -152,6 +152,8 @@ fun SettingsScreen() {
                 Cycle("Best quality mode", if (best) "On (4K)" else "Off (1080p)") { set("maxQuality", if (best) 1080 else 0) }
                 val next = s.str("autoplayNext") != "false"
                 Cycle("Next episode", if (next) "Automatic" else "Ask") { set("autoplayNext", !next) }
+                Cycle("Auto skip intro", if (s.bool("autoSkipIntro")) "On" else "Off") { set("autoSkipIntro", !s.bool("autoSkipIntro")) }
+                Cycle("Auto skip credits", if (s.bool("autoSkipCredits")) "On" else "Off") { set("autoSkipCredits", !s.bool("autoSkipCredits")) }
                 Cycle("Open on", if (s.bool("startOnLive")) "Last channel" else "Home") { set("startOnLive", !s.bool("startOnLive")) }
                 Group("Home")
                 Cycle("Fourth tab", Cats.label(Cats.fourth(s))) { set("tab4", if (Cats.fourth(s) == "family") "anime" else "family") }
@@ -177,6 +179,7 @@ fun SettingsScreen() {
         item { Column(Modifier.padding(horizontal = 16.dp)) { UpdateSection() } }
         item { Column(Modifier.padding(horizontal = 16.dp)) { Account() } }
         item { Column(Modifier.padding(horizontal = 16.dp)) { Playlists() } }
+        item { Column(Modifier.padding(horizontal = 16.dp)) { GeminiKey() } }
         item { Column(Modifier.padding(horizontal = 16.dp)) { AddonsSection() } }
     }
 }
@@ -332,6 +335,26 @@ private fun Playlists() {
                 busy = false
             }
         }, icon = Icons.Rounded.Add, primary = true)
+        Status(msg)
+    }
+}
+
+/** Hebrew auto-translation by Gemini, in the engine (server/translate.js): the key stays there, never shown again. */
+@Composable
+private fun GeminiKey() {
+    val st by Store.state.collectAsStateWithLifecycle()
+    val has = st.server.bool("hasGeminiKey")
+    val scope = rememberCoroutineScope()
+    var key by remember { mutableStateOf("") }
+    var msg by remember { mutableStateOf<String?>(null) }
+    Section("Gemini API key", "Titles with no Hebrew subtitles get them translated by Gemini, on every device (free key from aistudio.google.com). Without a key a basic free translator is used. Shared by every profile.") {
+        if (has) Status("✓ A key is saved.")
+        OutlinedTextField(key, { key = it.trim() }, label = { Text(if (has) "Replace the key" else "Paste your Gemini API key") }, singleLine = true,
+            visualTransformation = PasswordVisualTransformation(), modifier = Modifier.fillMaxWidth())
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            KButton("Save key", { if (key.isNotBlank()) scope.launch { msg = runCatching { Store.saveServer(mapOf("geminiKey" to key)); key = ""; "✓ Key saved." }.getOrElse { it.message } } }, primary = true)
+            if (has) KButton("Remove", { scope.launch { msg = runCatching { Store.saveServer(mapOf("geminiKey" to "")); "✓ Key removed." }.getOrElse { it.message } } })
+        }
         Status(msg)
     }
 }

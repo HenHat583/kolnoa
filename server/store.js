@@ -25,6 +25,8 @@ export const DEFAULT_SETTINGS = {
   startOnLive: false, // true = open on the last channel watched, like a TV box (Settings)
   seekStep: 10,
   upscale: '1080', // sharpen video below this many lines: 'off' | '1080' | '4k'
+  autoSkipIntro: false, // skip intro and recap marks by themselves (server/skips.js), with Back for 5 s
+  autoSkipCredits: false, // at the credits (or the last 20 s): "Next episode in 5 s", cancelled by a tap; preloaded 10 s ahead
   disabledAddons: [],
 };
 export const DEFAULT_TV = { groupOrder: [], channelOrder: {}, hiddenGroups: [], hidden: [], favorites: [], numbers: {}, recent: [] };
@@ -111,8 +113,10 @@ export const publicState = () => ({
   addons: state.addons,
   profiles: state.profiles.map(({ pinHash, ...p }) => ({ ...p, hasPin: !!pinHash })),
   iptvSources: state.iptv.sources.map(({ password, ...s }) => ({ ...s, hasPassword: !!password })),
-  server: state.server,
+  server: serverPublic(),
 });
+// The Gemini API key never leaves the engine: clients only see that there is one.
+export const serverPublic = () => { const { geminiKey, ...rest } = state.server; return { ...rest, hasGeminiKey: !!geminiKey }; };
 
 export function save() {
   fs.mkdirSync(path.dirname(FILE), { recursive: true });

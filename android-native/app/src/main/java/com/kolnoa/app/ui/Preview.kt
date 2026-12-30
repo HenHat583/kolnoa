@@ -231,6 +231,8 @@ private fun Card(nav: NavHostController, req: Preview.Req) {
     var at by remember { mutableIntStateOf(0) }
     var showing by remember { mutableStateOf(false) }
     var aspect by remember { mutableFloatStateOf(16f / 9f) } // the video's own shape (the card shows it cropped to 16:9)
+    // The card open: its Hebrew is translated ahead by the engine when no addon has Hebrew for it (like its sources).
+    LaunchedEffect(videoId, metaReady) { if (metaReady) videoId?.let { Store.warmTranslation(type, it, meta.str("name")) } }
     LaunchedEffect(videoId, metaReady) {
         // (back from the player: its source, still playing, is this card's; Watch hands it on again)
         if (again != null) return@LaunchedEffect

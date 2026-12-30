@@ -15,7 +15,7 @@ import { toSrt } from './subs.js';
 import { alignPiecewise, retime } from './subsync.js';
 import { rankStreams, isAnime } from './rank.js';
 import { skips } from './skips.js';
-import { translateCues } from './translate.js';
+import { translateCues, translation, translatedCues, warm } from './translate.js';
 import * as downloads from './downloads.js';
 
 const PORT = process.env.PORT != null ? +process.env.PORT : 8787;
@@ -79,10 +79,10 @@ async function api(req, res, url) {
     return json(res, {
       ...store.publicState(),
       profileData: pid && store.profile(pid) ? store.data(pid) : null,
-      server: { ...s.server, lan: HOST === '127.0.0.1' ? [] : lanUrls(), torrents: torrent?.activeCount() ?? 0, torrentSupport: torrentP ? !!torrent : null, liveSessions: live.count() + dvr.count(), epg: iptv.epgStatus(), platform: PLATFORM, ffmpeg: hasFfmpeg(), update: updater?.state() },
+      server: { ...store.serverPublic(), lan: HOST === '127.0.0.1' ? [] : lanUrls(), torrents: torrent?.activeCount() ?? 0, torrentSupport: torrentP ? !!torrent : null, liveSessions: live.count() + dvr.count(), epg: iptv.epgStatus(), platform: PLATFORM, ffmpeg: hasFfmpeg(), update: updater?.state() },
     });
   }
-  if (p === '/api/server' && M === 'PUT') { Object.assign(s.server, await body(req)); store.save(); return json(res, s.server); }
+  if (p === '/api/server' && M === 'PUT') { Object.assign(s.server, await body(req)); if (!s.server.geminiKey) delete s.server.geminiKey; store.save(); return json(res, store.serverPublic()); }
 
   // ---- app updates (desktop)
   if (updater && p === '/api/update' && M === 'GET') return json(res, updater.state());
@@ -230,12 +230,22 @@ async function api(req, res, url) {
     const apply = sync.confident && (sync.scale !== 1 || sync.segments.some((g) => Math.abs(g.offset) >= 0.3));
     return json(res, { cues: apply ? retime(cues, sync) : cues, sync: { ...sync, applied: apply } });
   }
-  // An addon's subtitle file machine-translated (Hebrew by default), as SubRip: for titles with no subtitles in the
-  // viewer's language. Clients read it like any addon file (/api/subtitles?url=<this>), so it is cached and synced the same.
+  // An addon's subtitle file machine-translated into Hebrew (server/translate.js), for titles with no Hebrew made by
+  // people. As SubRip once all of it is done (clients read it like any addon file, /api/subtitles?url=<this>, so it is
+  // synced the same; downloads save it); partial=1: what is done so far as JSON, from=<seconds> translated first.
   if (p === '/api/subtitles/translate') {
-    const cues = await translateCues(await media.subtitles(q.get('url'), q.get('lang') || ''), q.get('to') || 'iw');
+    const job = translation(await media.subtitles(q.get('url'), q.get('lang') || ''), { key: s.server.geminiKey || '', from: +q.get('from') || 0, title: q.get('title') || '', video: q.get('id') || '' });
+    if (q.get('partial') === '1') return json(res, { cues: translatedCues(job), done: job.done, total: job.cues.length, error: job.error });
+    const cues = await translateCues(job.cues, { key: s.server.geminiKey || '', video: q.get('id') || '' });
     res.writeHead(200, { 'Content-Type': 'application/x-subrip; charset=utf-8', 'Access-Control-Allow-Origin': '*' });
     return res.end(toSrt(cues));
+  }
+  // Pre-translation: a title's card opened, or the next episode while one plays (no Hebrew addon file: its English one).
+  if (p === '/api/subtitles/translate/warm' && M === 'POST') {
+    const b = await body(req);
+    const w = await warm(s.addons, { type: b.type, video: b.id });
+    if (w.url) translation(await media.subtitles(w.url, w.lang), { key: s.server.geminiKey || '', title: b.title || '', video: b.id });
+    return json(res, w);
   }
   // Skip intro / recap / credits marks for what is playing (server/skips.js).
   if (p === '/api/skips') {

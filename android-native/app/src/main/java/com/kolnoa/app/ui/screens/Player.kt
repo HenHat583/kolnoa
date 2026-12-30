@@ -44,6 +44,11 @@ import androidx.compose.ui.platform.LocalConfiguration
 import android.content.res.Configuration
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.withTimeoutOrNull
+import kotlinx.coroutines.awaitCancellation
+import androidx.compose.animation.slideOutVertically
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.border
+import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -66,6 +71,7 @@ import kotlinx.coroutines.runInterruptible
 import kotlinx.serialization.json.JsonObject
 import java.net.URLEncoder
 
+private var nextAt = 0L // when the countdown played the next episode (logged against its first frame)
 private const val SWITCH_AFTER = 10 // seconds a source gets to start before the next one is tried
 private const val RACE = 2 // sources checked in the background while one is loading
 /** What the engine's check said about a source: ok true = up, false = dead, null = running or no answer yet (slow, not
@@ -208,10 +214,17 @@ fun PlayerScreen(nav: NavHostController, type: String, id: String, videoId: Stri
     // Listeners and loops outlive a composition: they read these.
     val streamNow by rememberUpdatedState(stream)
     val nextNow by rememberUpdatedState(next)
+    // The next episode made ready before the credits (below): its source, and a player already loading it (not a torrent).
+    val pre = remember { arrayOfNulls<Pair<J, androidx.media3.exoplayer.ExoPlayer?>>(1) }
     val goNext = {
         nextNow?.let { n ->
+            val nid = n.str("id")!!
             PlayerPrefs.bingeGroup = streamNow?.obj("behaviorHints")?.str("bingeGroup")
-            nav.navigate(Routes.player(type, id, n.str("id")!!)) { popUpTo(nav.currentBackStackEntry!!.destination.id) { inclusive = true } }
+            val p = pre[0]?.takeIf { it.first.str("_for") == nid }; pre[0] = null
+            p?.second?.let { Handoff.give(Handoff.Given(it, "$type/$id/$nid", streamKey(p.first), false)) }
+            nextAt = android.os.SystemClock.elapsedRealtime()
+            Log.i(PlayerLog.TAG, "next episode: ${if (p == null) "not preloaded" else if (p.second == null) "source resolved" else "player preloaded state=${p.second!!.playbackState}"}")
+            nav.navigate(Routes.player(type, id, nid, stream = p?.first?.let { b64(it) })) { popUpTo(nav.currentBackStackEntry!!.destination.id) { inclusive = true } }
         }
     }
 
@@ -247,7 +260,7 @@ fun PlayerScreen(nav: NavHostController, type: String, id: String, videoId: Stri
     fun machineHebrew(): Sub? {
         subs.firstOrNull { it.auto && it.origin == AUTO_HE }?.let { return it }
         val en = subs.firstOrNull { sameLang(it.lang, "eng") && !it.auto } ?: return null
-        return Sub(Store.translatedUrl(en.url, en.lang), "heb", AUTO_HE, true).also { subs = subs + it }
+        return Sub(Store.translatedUrl(en.url, en.lang, videoId, meta?.str("name") ?: ""), "heb", AUTO_HE, true).also { subs = subs + it }
     }
     // While an addon file is drawn, the video's own track (English first) keeps decoding, hidden: its cue times, seen as it
     // plays, are the reference the file is lined up with (addon files are often seconds off, or for another frame rate).
@@ -270,7 +283,19 @@ fun PlayerScreen(nav: NavHostController, type: String, id: String, videoId: Stri
             .setOverrideForType(androidx.media3.common.TrackSelectionOverride(ref.first, ref.second)).build()
         refHidden = ref != null
         Log.i(PlayerLog.TAG, "external subtitles lang=${s.lang} origin=${s.origin} reference=${ref?.let { it.first.getFormat(it.second).language }}")
-        cues = runCatching { toCues(Store.subtitleCues(s.url, s.lang)) }.getOrDefault(emptyList())
+        cues = if (s.origin == AUTO_HE) {
+            // The engine's translation shows as it is made, from where the viewer is first (polled; a seek reorders it).
+            var got = emptyList<SubCue>()
+            while (true) {
+                val r = runCatching { Store.translatedSoFar(s.url, player.currentPosition / 1000.0) }.getOrNull() ?: break
+                got = (r["cues"] as? kotlinx.serialization.json.JsonArray)?.let(::toCues) ?: got
+                if (r.bool("done") || r.str("error") != null) break
+                cues = got
+                delay(if (got.isEmpty()) 700 else 2000) // (the first lines are on screen as soon as they exist)
+            }
+            Log.i(PlayerLog.TAG, "engine translation: ${got.size} lines")
+            got
+        } else runCatching { toCues(Store.subtitleCues(s.url, s.lang)) }.getOrDefault(emptyList())
         // The translate addon answers "translating…" (a line or two) until its file is ready: the engine translates instead.
         if (s.auto && s.origin != AUTO_HE && cues.size < 20) machineHebrew()?.let { Log.i(PlayerLog.TAG, "translate addon not ready: engine translation"); subSel = it; return@LaunchedEffect }
         if (ref == null && cues.isNotEmpty()) syncNote = "Subtitles not synced: the video has no subtitles of its own to compare with"
@@ -446,6 +471,7 @@ fun PlayerScreen(nav: NavHostController, type: String, id: String, videoId: Stri
                 if (handedBack) return // (the card's own first frame: this screen is closing)
                 // Audio can advance while the video decoder is stuck. Only a picture stops the timer.
                 if (!debridClip(streamNow, player.duration)) { started = true; frameHere = true }
+                if (nextAt > 0) { Log.i(PlayerLog.TAG, "next episode first frame ${android.os.SystemClock.elapsedRealtime() - nextAt} ms after the countdown"); nextAt = 0 }
                 // A card handed this player on: its picture is on this screen now, the card can go (flown: a few frames
                 // later, the surface shows a frame a little after it was rendered; sooner, the screen went black for two).
                 if (keep) scope.launch { repeat(4) { withFrameNanos {} }; Preview.req = null } else Preview.req = null
@@ -507,16 +533,59 @@ fun PlayerScreen(nav: NavHostController, type: String, id: String, videoId: Stri
     }
     val sec = pos / 1000.0
     val skipNow = if (!started || dur <= 0) null else marks.firstOrNull { it.str("kind") != "credits" && sec >= (it.num("start") ?: 0.0) && sec < (it.num("end") ?: 0.0) - 2 && it != skipUsed }
+    // Auto skip intro (Settings > Playback): intro and recap marks skip by themselves, "Intro skipped · Back" for 5 s.
+    // Credits: Auto skip credits below (or the Up next card).
+    var autoSkipped by remember { mutableStateOf<J?>(null) }
+    LaunchedEffect(skipNow) {
+        val m = skipNow ?: return@LaunchedEffect
+        if (Store.s.settings.str("autoSkipIntro") != "true") return@LaunchedEffect
+        skipUsed = m; autoSkipped = m
+        player.seekTo(((m.num("end") ?: 0.0) * 1000).toLong().coerceAtMost(maxOf(0, player.duration - 500)))
+        Log.i(PlayerLog.TAG, "auto skipped ${m.str("kind")} ${m.num("start")}-${m.num("end")}")
+    }
+    LaunchedEffect(autoSkipped) { if (autoSkipped != null) { delay(5000); autoSkipped = null } }
+    // The next episode's Hebrew is translated while this one plays (when no addon has Hebrew for it).
+    LaunchedEffect(next?.str("id"), started) { if (started) next?.str("id")?.let { Store.warmTranslation(type, it, meta?.str("name")) } }
     // Up next: from the credits mark (else the last 20 s), counting down 15 s of playback, then the next episode.
     val creditsAt = marks.firstOrNull { it.str("kind") == "credits" }?.num("start")?.let { (it * 1000).toLong() }?.takeIf { it in 60_000 until dur }
     val upFrom = creditsAt ?: (dur - 20_000)
-    val upNext = next != null && started && dur > 120_000 && pos in upFrom until dur && !upNextHidden && Store.s.settings.str("autoplayNext") != "false"
+    // Auto skip credits (Settings > Playback): "Next episode in 5 s" at the credits; a tap (OK on TV) cancels it.
+    val autoCredits = Store.s.settings.str("autoSkipCredits") == "true"
+    val nextOn = autoCredits || Store.s.settings.str("autoplayNext") != "false"
+    val upNext = next != null && started && dur > 120_000 && pos in upFrom until dur && !upNextHidden && nextOn
     // The 15 s count from where the card appeared (a seek deep into the credits still gets the whole count).
     val upHeld = remember { longArrayOf(-1) } // (not state: written while composing)
     if (!upNext) upHeld[0] = -1 else if (upHeld[0] < 0) upHeld[0] = pos
     val upStart = upHeld[0].takeIf { it >= 0 }
-    val upAt = minOf(dur, (upStart ?: upFrom) + 15_000)
+    val upAt = minOf(dur, (upStart ?: upFrom) + if (autoCredits) 5_000 else 15_000)
     val upLeft = ((upAt - pos + 999) / 1000).coerceAtLeast(0)
+    // Preload: 10 s before the credits (or the end), the next episode's best source (the same ranking, checked like any)
+    // is loaded on a second player, handed to the next screen like a card's (Handoff): it starts with no loading. A
+    // torrent is only resolved, never loaded (its pieces would compete with what plays). A cancel or a seek back lets it go.
+    val wantPre = next != null && started && dur > 120_000 && pos in (upFrom - 10_000) until dur && !upNextHidden && nextOn && type != "tv"
+    LaunchedEffect(wantPre) {
+        val nid = next?.str("id")?.takeIf { wantPre } ?: return@LaunchedEffect
+        try {
+            val t0 = System.currentTimeMillis()
+            val got = java.util.Collections.synchronizedList(mutableListOf<J>())
+            withTimeoutOrNull(8000) {
+                Addons.all(st.addons, "stream", type, nid) { a, res ->
+                    val o = st.addons.indexOf(a)
+                    res?.objs("streams")?.filter(::playable)?.forEachIndexed { i, s -> got += s.with("_addon" to a.transportUrl, "_addonName" to a.name, "_o" to o, "_i" to i) }
+                }
+            }
+            val ranked = Store.rankStreams(got.toList().sortedWith(compareBy({ it.int("_o") ?: 0 }, { it.int("_i") ?: 0 })), streamNow?.obj("behaviorHints")?.str("bingeGroup"))
+            val s = ranked.take(4).firstOrNull { it.str("ytId") == null && preflight(it) } ?: return@LaunchedEffect
+            val p = if (s.str("infoHash") != null) null else Players.create(ctx).apply {
+                val (u, h) = streamUrl(s)
+                volume = 0f; playWhenReady = false
+                setMediaSource(Players.source(ctx, u, h)); prepare()
+            }
+            pre[0] = s.with("_for" to nid) to p
+            Log.i(PlayerLog.TAG, "next episode preloaded in ${System.currentTimeMillis() - t0} ms: ${streamName(s)}${if (p == null) " (torrent: resolved only)" else ""}")
+            awaitCancellation()
+        } finally { pre[0]?.second?.release(); pre[0] = null }
+    }
     LaunchedEffect(upNext && pos >= upAt) { if (upNext && pos >= upAt) { saveNow(player, meta, videoId, given, streamNow, nextNow, finished = true); goNext() } }
 
     // ---- controls
@@ -715,13 +784,34 @@ fun PlayerScreen(nav: NavHostController, type: String, id: String, videoId: Stri
             }
         }
         val corner = Modifier.align(Alignment.BottomEnd).padding(end = if (tv) 40.dp else 24.dp, bottom = if (controls) (if (tv) 130.dp else 110.dp) else if (tv) 40.dp else 24.dp)
-        if (skipNow != null && !cover) {
+        val skipped = autoSkipped
+        if (skipped != null && !cover) {
+            val f = remember { FocusRequester() }
+            LaunchedEffect(skipped) { if (tv && !controls) runCatching { f.requestFocus() } }
+            Row(corner.clip(RoundedCornerShape(16.dp)).background(K.glass).padding(start = 18.dp, end = 8.dp, top = 6.dp, bottom = 6.dp),
+                horizontalArrangement = Arrangement.spacedBy(12.dp), verticalAlignment = Alignment.CenterVertically) {
+                Text(if (skipped.str("kind") == "recap") "Recap skipped" else "Intro skipped", color = K.text, fontSize = 14.sp, fontWeight = FontWeight.Medium)
+                KButton("Back", { autoSkipped = null; player.seekTo(((skipped.num("start") ?: 0.0) * 1000).toLong()) }, Modifier.focusRequester(f), Icons.Rounded.Replay)
+            }
+        } else if (skipNow != null && !cover) {
             val f = remember { FocusRequester() }
             LaunchedEffect(skipNow, controls) { if (tv && !controls) runCatching { f.requestFocus() } }
             KButton(skipLabel(skipNow.str("kind") ?: ""), { skipUsed = skipNow; player.seekTo(((skipNow.num("end") ?: 0.0) * 1000).toLong().coerceAtMost(maxOf(0, player.duration - 500))) }, corner.focusRequester(f), Icons.Rounded.SkipNext, primary = true)
-        } else if (upNext && next != null && !cover) UpNextCard(meta, next, upLeft, ((pos - (upStart ?: upFrom)).toFloat() / (upAt - (upStart ?: upFrom)).coerceAtLeast(1)).coerceIn(0f, 1f), corner,
+        } else if (upNext && next != null && !cover && !autoCredits) UpNextCard(meta, next, upLeft, ((pos - (upStart ?: upFrom)).toFloat() / (upAt - (upStart ?: upFrom)).coerceAtLeast(1)).coerceIn(0f, 1f), corner,
             { saveNow(player, meta, videoId, given, stream, next, finished = true); goNext() }, { upNextHidden = true })
         else if (dur > 0 && next != null && dur - pos in 1..45_000 && !controls && !upNext) KButton("Next: ${episodeLabel(next)}", { saveNow(player, meta, videoId, given, stream, next); goNext() }, corner, Icons.Rounded.SkipNext, primary = true)
+    }
+
+    if (autoCredits && next != null) {
+        val f = remember { FocusRequester() }
+        val showing = upNext && !cover
+        LaunchedEffect(showing) { if (showing && tv) runCatching { f.requestFocus() } }
+        Box(Modifier.fillMaxSize(), contentAlignment = Alignment.BottomCenter) {
+            AnimatedVisibility(showing, enter = slideInVertically { it } + fadeIn(), exit = slideOutVertically { it } + fadeOut()) {
+                NextCountdown(upLeft, ((pos - (upStart ?: upFrom)).toFloat() / (upAt - (upStart ?: upFrom)).coerceAtLeast(1)).coerceIn(0f, 1f),
+                    Modifier.padding(bottom = if (tv) 40.dp else 24.dp).focusRequester(f)) { upNextHidden = true; Log.i(PlayerLog.TAG, "auto skip credits cancelled") }
+            }
+        }
     }
 
     when (menu) {
@@ -737,6 +827,21 @@ fun PlayerScreen(nav: NavHostController, type: String, id: String, videoId: Stri
         }) { menu = null }
         "audio" -> PickerDialog("Audio", listOf(null to trackChoices(player, C.TRACK_TYPE_AUDIO))) { menu = null }
         "picture" -> PickerDialog("Picture and speed", listOf("Picture" to pictureChoices(), "Speed" to speedChoices(player))) { menu = null }
+    }
+}
+
+/** Auto skip credits: "Next episode in N s" with a filling bar at the bottom; tapping it (OK on TV) cancels. */
+@Composable
+private fun NextCountdown(left: Long, progress: Float, modifier: Modifier, onCancel: () -> Unit) {
+    val tv = LocalTv.current
+    var focused by remember { mutableStateOf(false) }
+    Column(modifier.width(if (tv) 420.dp else 320.dp).clip(RoundedCornerShape(16.dp)).background(K.bg.copy(alpha = 0.92f))
+        .onFocusChanged { focused = it.isFocused }.clickable(onClick = onCancel)
+        .then(if (focused) Modifier.border(2.dp, K.text, RoundedCornerShape(16.dp)) else Modifier).padding(horizontal = 16.dp, vertical = 12.dp),
+        verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        Text("Next episode in $left s", color = K.text, fontSize = 16.sp, fontWeight = FontWeight.SemiBold)
+        Progress(progress, Modifier.fillMaxWidth())
+        Text(if (tv) "Press OK to keep watching" else "Tap to keep watching", color = K.muted, fontSize = 12.sp)
     }
 }
 

@@ -167,7 +167,7 @@ export const subtitles = cache(async (url, lang) => {
     }
     if (!r.ok) throw new Error(`subtitle fetch ${r.status}`);
     const cues = parse(decode(bytes, lang));
-    if (cues.length) keepSubtitle(kept, bytes);
+    if (cues.length && !url.includes('/api/subtitles/translate')) keepSubtitle(kept, bytes); // (translations: their own cache)
     return cues;
   } catch (e) {
     if (!subtitleLimits.has(origin)) {

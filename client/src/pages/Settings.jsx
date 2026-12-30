@@ -37,6 +37,8 @@ export default function Settings() {
         <h2>Playback</h2>
         <Select label="Best quality mode" value={String(s.maxQuality || 0)} options={[{ value: '0', label: 'On (4K)' }, { value: '1080', label: 'Off (1080p)' }]} onChange={(v) => saveSettings({ maxQuality: +v })} />
         <Toggle label="Autoplay next episode" checked={s.autoplayNext} onChange={(v) => saveSettings({ autoplayNext: v })} />
+        <Toggle label="Auto skip intro" checked={s.autoSkipIntro} onChange={(v) => saveSettings({ autoSkipIntro: v })} />
+        <Toggle label="Auto skip credits (next episode in 5 s)" checked={s.autoSkipCredits} onChange={(v) => saveSettings({ autoSkipCredits: v })} />
         <Toggle label="Start on the last TV channel watched" checked={s.startOnLive} onChange={(v) => saveSettings({ startOnLive: v })} />
         <Select label="Seek step" value={String(s.seekStep)} options={['5', '10', '15', '30'].map((v) => ({ value: v, label: `${v} seconds` }))} onChange={(v) => saveSettings({ seekStep: +v })} />
         <Select label="Upscale low-resolution video" value={s.upscale || '1080'} options={[{ value: 'off', label: 'Off' }, { value: '1080', label: 'To 1080p (sharpen 720p and below)' }, { value: '4k', label: 'To 4K (sharpen up to 1080p, needs a strong GPU)' }]} onChange={(v) => saveSettings({ upscale: v })} />
@@ -66,6 +68,7 @@ export default function Settings() {
       </section>
       <Account />
       <IptvSources />
+      <GeminiKey />
       <section>
         <h2>Addons</h2>
         <a className="btn" href="#/addons"><Icon name="addons" size={18} />Manage addons</a>
@@ -81,6 +84,26 @@ export default function Settings() {
         </p>
       </section>
     </div>
+  );
+}
+
+// Hebrew auto-translation by Gemini, in the engine (server/translate.js): the key stays in the engine, never shown again.
+function GeminiKey() {
+  const has = useStore((x) => x.server.hasGeminiKey);
+  const [key, setKey] = useState('');
+  const [st, run] = useAction();
+  return (
+    <section>
+      <h2>Gemini API key <small className="muted">(all profiles)</small></h2>
+      <p className="muted small">Titles with no Hebrew subtitles get them translated by Gemini (free key from aistudio.google.com), on every device. Without a key a basic free translator is used.</p>
+      {has && <p className="ok small">A key is saved.</p>}
+      <div className="actions">
+        <input type="password" autoComplete="off" placeholder={has ? 'Replace the key' : 'Paste your Gemini API key'} value={key} onChange={(e) => setKey(e.target.value.trim())} />
+        <button className="btn primary" disabled={!key || st.busy} onClick={() => run(async () => { await saveServer({ geminiKey: key }); setKey(''); }, 'Key saved.')}>Save</button>
+        {has && <button className="btn danger" disabled={st.busy} onClick={() => run(() => saveServer({ geminiKey: '' }), 'Key removed.')}>Remove</button>}
+      </div>
+      <Status st={st} />
+    </section>
   );
 }
 

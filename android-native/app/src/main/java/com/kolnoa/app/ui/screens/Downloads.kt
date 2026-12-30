@@ -64,7 +64,7 @@ fun DownloadButton(meta: J, type: String, videoId: String, label: String, icon: 
             }
             val want = st.settings.str("subtitlesLanguage")?.takeIf { it.isNotBlank() } ?: "heb"
             val sub = subs.firstOrNull { sameLang(it.second, want) && !it.third }?.let { it.first to it.second }
-                ?: subs.firstOrNull { sameLang(it.second, "eng") && !it.third }?.takeIf { sameLang(want, "heb") }?.let { Store.translatedUrl(it.first, it.second) to "heb" }
+                ?: subs.firstOrNull { sameLang(it.second, "eng") && !it.third }?.takeIf { sameLang(want, "heb") }?.let { Store.translatedUrl(it.first, it.second, videoId, meta.str("name") ?: "") to "heb" }
                 ?: subs.firstOrNull { sameLang(it.second, "eng") }?.let { it.first to it.second }
             val (url, headers) = streamUrl(s)
             runCatching {

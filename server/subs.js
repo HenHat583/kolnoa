@@ -117,6 +117,6 @@ export function fixRtlPunctuation(cues) {
     if (PUNCT.includes(l[l.length - 1])) ends++;
   }
   const reversed = starts >= 3 && starts >= 2 * ends;
-  const fix = (l) => (!RTL.test(l) ? l : reversed ? LRM + l : RLE + l + PDF);
+  const fix = (l) => (!RTL.test(l) || l.startsWith(RLE) ? l : reversed ? LRM + l : RLE + l + PDF); // (already embedded: the engine's translations)
   return cues.map((c) => ({ ...c, text: c.text.split('\n').map(fix).join('\n') }));
 }
