@@ -60,7 +60,8 @@ export function sourceOf(stream) {
 
 const qs = (o) => new URLSearchParams(Object.entries(o).filter(([, v]) => v != null && v !== '')).toString();
 
-const AUTO_HE = 'Hebrew (auto-translated)';
+const AUTO_HE = 'עברית · תרגום אוטומטי'; // until the engine says which translated it (r.by)
+const HOME_ADDON = 'עברית · תוסף התרגום הביתי'; // Hen's translate addon on his PC
 const getJson = async (url, ms = 30000) => {
   const ctrl = new AbortController();
   const t = setTimeout(() => ctrl.abort(), ms);
@@ -479,7 +480,7 @@ function PlayerCore({ stream, start, announce, sources, pos, onFail, onStarted, 
         const order = addons.indexOf(addon);
         // A translate addon's files are machine-translated Hebrew (Hen's "Auto Subtitle Translate"), whatever code they carry.
         const tr = /translat/i.test(addon.manifest.name);
-        setTracks((prev) => [...prev, ...res.subtitles.map((s, i) => ({ id: `${addon.manifest.id}:${s.id ?? i}:${i}`, lang: tr ? 'heb' : s.lang, url: s.url, origin: tr ? `${AUTO_HE} · ${addon.manifest.name}` : addon.manifest.name, auto: tr, order: tr ? 900 : order }))]);
+        setTracks((prev) => [...prev, ...res.subtitles.map((s, i) => ({ id: `${addon.manifest.id}:${s.id ?? i}:${i}`, lang: tr ? 'heb' : s.lang, url: s.url, origin: tr ? HOME_ADDON : addon.manifest.name, auto: tr, order: tr ? 900 : order }))]);
       });
       if (live) setAddonSubsDone(true);
     })();
@@ -549,6 +550,7 @@ function PlayerCore({ stream, start, announce, sources, pos, onFail, onStarted, 
         const r = await getJson(selTrack.url + '&' + qs({ partial: 1, from: Math.round(absTime() || start || 0) }), 60000);
         if (!live) return [];
         if (r.error) throw new Error(r.error);
+        if (r.by) setTracks((prev) => prev.map((x) => (x.id === 'auto-he' && x.origin !== r.by ? { ...x, origin: r.by } : x)));
         if (r.done) return r.cues;
         setCues(r.cues); if (r.cues.length) setSubState({});
         await sleep(r.cues.length ? 2000 : 700);

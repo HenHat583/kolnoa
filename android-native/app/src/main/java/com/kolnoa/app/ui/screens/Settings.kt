@@ -180,6 +180,7 @@ fun SettingsScreen() {
         item { Column(Modifier.padding(horizontal = 16.dp)) { Account() } }
         item { Column(Modifier.padding(horizontal = 16.dp)) { Playlists() } }
         item { Column(Modifier.padding(horizontal = 16.dp)) { TranslationKeys() } }
+        item { Column(Modifier.padding(horizontal = 16.dp)) { Translations() } }
         item { Column(Modifier.padding(horizontal = 16.dp)) { AddonsSection() } }
     }
 }
@@ -351,6 +352,21 @@ private fun keyStatus(v: J): String {
         "network" -> "Network error: the key couldn't be checked. It is tried when translating."
         "unchecked" -> "$name: not checked yet. Press Test."
         else -> "$name error${v.str("detail")?.takeIf { it.isNotBlank() }?.let { " ($it)" } ?: ""}. Test again later."
+    }
+}
+
+/** The last 10 titles this device's engine translated, and by which engine (server/translate.js history). */
+@Composable
+private fun Translations() {
+    var list by remember { mutableStateOf<List<J>>(emptyList()) }
+    LaunchedEffect(Unit) { list = runCatching { (Http.get("${com.kolnoa.app.engine.Engine.BASE}/api/translate/history") as kotlinx.serialization.json.JsonArray).map { it as J } }.getOrDefault(emptyList()) }
+    if (list.isEmpty()) return
+    val fmt = remember { java.text.SimpleDateFormat("d/M HH:mm", java.util.Locale.getDefault()) }
+    Section("Translations") {
+        list.forEach { x ->
+            val ep = Regex(":(\\d+):(\\d+)$").find(x.str("video") ?: "")?.let { " S${it.groupValues[1]}E${it.groupValues[2]}" } ?: ""
+            Text("${x.str("title")?.ifBlank { null } ?: x.str("video") ?: ""}$ep · ${(x.str("label") ?: "").removePrefix("עברית · ")} · ${fmt.format(java.util.Date(x.long("at") ?: 0))}", color = K.text, fontSize = 14.sp)
+        }
     }
 }
 

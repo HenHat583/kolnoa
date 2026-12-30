@@ -69,6 +69,7 @@ export default function Settings() {
       <Account />
       <IptvSources />
       <TranslationKeys />
+      <Translations />
       <section>
         <h2>Addons</h2>
         <a className="btn" href="#/addons"><Icon name="addons" size={18} />Manage addons</a>
@@ -98,6 +99,22 @@ export const keyStatus = (v) => ({
   error: [`${v.name || 'Provider'} error${v.detail ? ` (${v.detail})` : ''}. Test again later.`, 'error'],
   unchecked: [`${v.name}: not checked yet. Press Test.`, 'muted'],
 }[v.status] || [v.status, 'muted']);
+
+// The last 10 titles this device's engine translated, and by which engine (server/translate.js history).
+function Translations() {
+  const [list, setList] = useState(null);
+  useEffect(() => { fetch('/api/translate/history').then((r) => r.json()).then(setList, () => setList([])); }, []);
+  if (!list?.length) return null;
+  const ep = (v) => { const m = String(v || '').match(/:(\d+):(\d+)$/); return m ? ` S${m[1]}E${m[2]}` : ''; };
+  return (
+    <section>
+      <h2>Translations</h2>
+      {list.map((x, i) => (
+        <p key={i} className="small"><span dir="auto">{x.title || x.video}{ep(x.video)}</span> · <span dir="auto">{x.label.replace(/^עברית · /, '')}</span> · <span className="muted">{new Date(x.at).toLocaleString()}</span></p>
+      ))}
+    </section>
+  );
+}
 
 function TranslationKeys() {
   const t = useStore((x) => x.server.translate) || { keys: [], free: false };

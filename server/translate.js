@@ -9,7 +9,7 @@ import path from 'node:path';
 import crypto from 'node:crypto';
 import { DATA } from './paths.js';
 import { isLocalUrl, engineNoRealSubs, inRounds } from './subtitle-quota.js';
-import { chat, deepl, isLlm, modelOf } from './providers.js';
+import { chat, deepl, isLlm, modelOf, PROVIDERS } from './providers.js';
 
 const NIQQUD = /[֑-ׇ]/g; // vowel points machine translators sometimes add ("בַּיִת"); subtitles never have them
 const FALLBACK_MODEL = 'gemini-2.5-flash-lite'; // Gemini's free tier: its own (small) quota when flash is busy
@@ -61,6 +61,7 @@ async function llm(texts, c, title) {
     // A line or two missing from a big chunk: those are asked again (viaKey), not the whole chunk.
     const missing = list.filter((t) => typeof t !== 'string').length;
     if (missing > Math.max(2, texts.length / 10)) throw new Error(`${c.provider} answered ${got.length} of ${texts.length} lines`);
+    list.model = model; // the one that answered (flash-lite when flash was busy)
     return list;
   };
   // Busy (429: Gemini's free tier allows 10 a minute; 503: overloaded): Gemini flash-lite (its own, small daily quota)
@@ -85,6 +86,28 @@ async function viaKey(texts, c, title) {
     bad.forEach((i, j) => { if (typeof fixed[j] === 'string' && (!ARABIC.test(fixed[j]) || typeof list[i] !== 'string')) list[i] = fixed[j]; });
   }
   return list;
+}
+
+// ---- which engine translated a file, for the subtitle menu and Settings: "עברית · Gemini 2.5 Flash"
+const SHORT = { gemini: 'Gemini', anthropic: 'Claude', xai: 'Grok' };
+const modelName = (p, m) => (p === 'gemini' ? m.replace(/-/g, ' ').replace(/\b[a-z]/g, (x) => x.toUpperCase())
+  : isLlm(p) ? `${PROVIDERS[p]?.name || p} ${m}` : PROVIDERS[p]?.name || p);
+/** by: { engines: [{provider, model}], free: some lines by the free translator }. */
+export function byLabel(by) {
+  if (!by) return 'עברית · תרגום אוטומטי'; // a file kept before 1.4.4
+  const e = by.engines || [];
+  if (!e.length) return 'עברית · תרגום חינמי (Google)';
+  if (by.free) return `עברית · ${[...new Set(e.map((x) => SHORT[x.provider] || PROVIDERS[x.provider]?.name || x.provider))].join(' + ')} + חלק בתרגום חינמי`;
+  return `עברית · ${e.map((x) => modelName(x.provider, x.model)).join(' + ')}`;
+}
+const used = (job, provider, model) => { if (!job.by.engines.some((x) => x.provider === provider && x.model === model)) job.by.engines.push({ provider, model }); };
+
+// The last 10 titles translated on this device (Settings > Translations).
+const HISTORY = path.join(DATA, 'translations.json');
+export const history = () => { try { return JSON.parse(fs.readFileSync(HISTORY, 'utf8')); } catch { return []; } };
+function remember(job, title, video) {
+  const list = [{ title, video, label: byLabel(job.by), at: Date.now() }, ...history().filter((x) => !video || x.video !== video)].slice(0, 10);
+  try { fs.mkdirSync(DATA, { recursive: true }); fs.writeFileSync(HISTORY, JSON.stringify(list)); } catch {}
 }
 
 // Right-to-left lines need every line wrapped in an RTL embedding (U+202B ... U+202C), else trailing punctuation and
@@ -129,7 +152,7 @@ function nextChunk(job) {
 }
 
 // The keys to try, in order: { provider, key, model, baseUrl }[]; a key that fails a chunk is left for this job.
-async function run(job, keys, title) {
+async function run(job, keys, title, video) {
   const live = [...keys];
   const worker = async () => {
     for (let idx; (idx = nextChunk(job));) {
@@ -142,12 +165,12 @@ async function run(job, keys, title) {
       let got;
       while (!got && live.length) {
         const c = live[0];
-        try { got = await viaKey(texts, c, title); } catch (e) {
+        try { got = await viaKey(texts, c, title); used(job, c.provider, got.model || modelOf(c)); } catch (e) {
           console.warn('[translate]', c.provider, String(e.message).slice(0, 120), '- next key or the free translator for', idx.length, 'lines');
           if (live[0] === c) live.shift();
         }
       }
-      if (!got) { job.degraded = true; got = await google(texts); }
+      if (!got) { job.degraded = job.by.free = true; got = await google(texts); }
       idx.forEach((k, j) => { job.out[k] = rtl(String(got[j] ?? job.cues[k].text).replace(NIQQUD, '')); job.busy[k] = false; });
     }
   };
@@ -155,8 +178,9 @@ async function run(job, keys, title) {
   await Promise.all([worker(), worker()]);
   job.done = true;
   job.ms = Date.now() - job.t0;
-  console.log(`[translate] ${job.cues.length} lines in ${(job.ms / 1000).toFixed(1)} s (first chunk ${((job.firstMs || 0) / 1000).toFixed(1)} s)${job.degraded ? ', partly free translator' : ''}`);
-  if (!job.degraded) keep(fileOf(job.hash), job.out);
+  console.log(`[translate] ${job.cues.length} lines in ${(job.ms / 1000).toFixed(1)} s (first chunk ${((job.firstMs || 0) / 1000).toFixed(1)} s)${job.degraded ? ', partly free translator' : ''} - ${byLabel(job.by)}`);
+  if (!job.degraded) keep(fileOf(job.hash), { out: job.out, by: job.by });
+  remember(job, title, video);
 }
 
 /**
@@ -169,13 +193,14 @@ export function translation(cues, { keys = [], from = 0, title = '', video = '' 
   let job = jobs.get(hash);
   if (!job && video && byVideo.has(video)) job = jobs.get(byVideo.get(video));
   if (!job) {
-    job = { hash, cues, out: new Array(cues.length).fill(null), busy: [], from, first: true, done: false, t0: Date.now() };
+    job = { hash, cues, out: new Array(cues.length).fill(null), busy: [], from, first: true, done: false, t0: Date.now(), by: { engines: [], free: false } };
     try {
-      const kept = JSON.parse(fs.readFileSync(fileOf(hash), 'utf8'));
-      if (kept.length === cues.length) { job.out = kept; job.done = true; fs.utimesSync(fileOf(hash), new Date(), new Date()); }
+      let kept = JSON.parse(fs.readFileSync(fileOf(hash), 'utf8'));
+      if (Array.isArray(kept)) kept = { out: kept, by: null }; // kept before 1.4.4: engine unknown
+      if (kept.out?.length === cues.length) { job.out = kept.out; job.by = kept.by; job.done = true; fs.utimesSync(fileOf(hash), new Date(), new Date()); }
     } catch {}
     if (!job.done) {
-      job.promise = run(job, keys, title).catch((e) => { job.error = e.message; job.done = true; console.warn('[translate]', e.message); jobs.delete(hash); });
+      job.promise = run(job, keys, title, video).catch((e) => { job.error = e.message; job.done = true; console.warn('[translate]', e.message); jobs.delete(hash); });
       // First Hebrew lines: noted for the logs (time to first line).
       const watch = setInterval(() => { if (job.out.some((t) => t != null) || job.done) { job.firstMs ??= Date.now() - job.t0; clearInterval(watch); } }, 100);
     }

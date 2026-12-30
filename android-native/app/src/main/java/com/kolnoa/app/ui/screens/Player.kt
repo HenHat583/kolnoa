@@ -118,7 +118,8 @@ fun streamUrl(s: J): Pair<String, Map<String, String>> {
 /** auto: machine-translated (Hen's translate addon, or the engine translating an English file). */
 private data class Sub(val url: String, val lang: String, val origin: String, val auto: Boolean = false)
 private val TRANSLATOR = Regex("translat", RegexOption.IGNORE_CASE)
-const val AUTO_HE = "Hebrew (auto-translated)"
+const val AUTO_HE = "עברית · תרגום אוטומטי" // the engine's; the menu shows which engine translated it once it says (autoBy)
+private const val HOME_ADDON = "עברית · תוסף התרגום הביתי" // Hen's translate addon on his PC
 private fun skipLabel(kind: String) = when (kind) { "recap" -> "Skip recap"; "credits" -> "Skip credits"; else -> "Skip intro" }
 
 /**
@@ -234,6 +235,7 @@ fun PlayerScreen(nav: NavHostController, type: String, id: String, videoId: Stri
     var subsDone by remember { mutableStateOf(false) }
     var subSel by remember { mutableStateOf<Sub?>(null) }
     var cues by remember { mutableStateOf<List<SubCue>>(emptyList()) }
+    var autoBy by remember { mutableStateOf<String?>(null) } // "עברית · Gemini 2.5 Flash": who translated the engine's file
     LaunchedEffect(stream?.let(::streamKey), loadedKey) {
         val s = stream ?: return@LaunchedEffect
         subsDone = false
@@ -250,7 +252,7 @@ fun PlayerScreen(nav: NavHostController, type: String, id: String, videoId: Stri
             Addons.all(st.addons, "subtitles", type, videoId, extra) { a, res ->
                 // A translate addon's files are machine-translated Hebrew (Hen's: "Auto Subtitle Translate"), whatever code they carry.
                 val tr = TRANSLATOR.containsMatchIn(a.name)
-                res?.objs("subtitles")?.forEach { x -> x.str("url")?.let { found += if (tr) Sub(it, "heb", "$AUTO_HE · ${a.name}", true) else Sub(it, x.str("lang") ?: "und", a.name) } }
+                res?.objs("subtitles")?.forEach { x -> x.str("url")?.let { found += if (tr) Sub(it, "heb", HOME_ADDON, true) else Sub(it, x.str("lang") ?: "und", a.name) } }
                 subs = found.toList()
             }
         }
@@ -289,11 +291,12 @@ fun PlayerScreen(nav: NavHostController, type: String, id: String, videoId: Stri
             while (true) {
                 val r = runCatching { Store.translatedSoFar(s.url, player.currentPosition / 1000.0) }.getOrNull() ?: break
                 got = (r["cues"] as? kotlinx.serialization.json.JsonArray)?.let(::toCues) ?: got
+                r.str("by")?.let { autoBy = it }
                 if (r.bool("done") || r.str("error") != null) break
                 cues = got
                 delay(if (got.isEmpty()) 700 else 2000) // (the first lines are on screen as soon as they exist)
             }
-            Log.i(PlayerLog.TAG, "engine translation: ${got.size} lines")
+            Log.i(PlayerLog.TAG, "engine translation: ${got.size} lines by $autoBy")
             got
         } else runCatching { toCues(Store.subtitleCues(s.url, s.lang)) }.getOrDefault(emptyList())
         // The translate addon answers "translating…" (a line or two) until its file is ready: the engine translates instead.
@@ -822,7 +825,7 @@ fun PlayerScreen(nav: NavHostController, type: String, id: String, videoId: Stri
             add(null to listOf(TrackChoice("Off", "", false) { subSel = null; disableText(player) }))
             add("In the video" to trackChoices(player, C.TRACK_TYPE_TEXT).map { c -> c.copy(selected = c.selected && subSel == null) { subSel = null; c.apply() } })
             subs.groupBy { langName(it.lang) }.toSortedMap(compareBy({ l -> if (st.settings.str("subtitlesLanguage")?.let { langName(it) } == l) 0 else 1 }, { it })).forEach { (lang, l) ->
-                add(lang to l.map { s -> TrackChoice(s.origin, lang, s == subSel) { subSel = s } })
+                add(lang to l.map { s -> TrackChoice(if (s.origin == AUTO_HE) autoBy ?: s.origin else s.origin, lang, s == subSel) { subSel = s } })
             }
         }) { menu = null }
         "audio" -> PickerDialog("Audio", listOf(null to trackChoices(player, C.TRACK_TYPE_AUDIO))) { menu = null }

@@ -15,7 +15,7 @@ import { toSrt } from './subs.js';
 import { alignPiecewise, retime } from './subsync.js';
 import { rankStreams, isAnime } from './rank.js';
 import { skips } from './skips.js';
-import { translateCues, translation, translatedCues, warm } from './translate.js';
+import { translateCues, translation, translatedCues, warm, byLabel, history } from './translate.js';
 import * as providers from './providers.js';
 
 /** A key's provider (told by its shape, else probed) and one real call: { provider, name, status, model, detail }. */
@@ -123,6 +123,7 @@ async function api(req, res, url) {
       return json(res, { ...v, provider: k.provider, translate: store.translatePublic() });
     }
   }
+  if (p === '/api/translate/history') return json(res, history());
   if (p === '/api/translate' && M === 'PUT') { const b = await body(req); s.server.translate.free = !!b.free; store.save(); return json(res, store.translatePublic()); }
 
   // ---- app updates (desktop)
@@ -276,7 +277,7 @@ async function api(req, res, url) {
   // synced the same; downloads save it); partial=1: what is done so far as JSON, from=<seconds> translated first.
   if (p === '/api/subtitles/translate') {
     const job = translation(await media.subtitles(q.get('url'), q.get('lang') || ''), { keys: store.translateKeys(), from: +q.get('from') || 0, title: q.get('title') || '', video: q.get('id') || '' });
-    if (q.get('partial') === '1') return json(res, { cues: translatedCues(job), done: job.done, total: job.cues.length, error: job.error });
+    if (q.get('partial') === '1') return json(res, { cues: translatedCues(job), done: job.done, total: job.cues.length, error: job.error, by: job.done || job.by?.engines?.length ? byLabel(job.by) : 'עברית · תרגום אוטומטי', engines: job.by?.engines, free: job.by?.free });
     const cues = await translateCues(job.cues, { keys: store.translateKeys(), video: q.get('id') || '' });
     res.writeHead(200, { 'Content-Type': 'application/x-subrip; charset=utf-8', 'Access-Control-Allow-Origin': '*' });
     return res.end(toSrt(cues));
