@@ -16,6 +16,16 @@ import { alignPiecewise, retime } from './subsync.js';
 import { rankStreams, isAnime } from './rank.js';
 import { skips } from './skips.js';
 import { translateCues, translation, translatedCues, warm } from './translate.js';
+import * as providers from './providers.js';
+
+/** A key's provider (told by its shape, else probed) and one real call: { provider, name, status, model, detail }. */
+async function checkKey({ key, provider, model, baseUrl }) {
+  key = String(key || '').trim();
+  if (!key) return { provider: null, status: 'invalid', detail: 'empty' };
+  const c = { key, provider: provider === 'custom' ? 'custom' : providers.detect(key), model, baseUrl };
+  const v = c.provider ? { provider: c.provider, ...(await providers.validate(c)) } : await providers.probe(key);
+  return { ...v, name: providers.PROVIDERS[v.provider]?.name || '', models: providers.PROVIDERS[v.provider]?.models || [] };
+}
 import * as downloads from './downloads.js';
 
 const PORT = process.env.PORT != null ? +process.env.PORT : 8787;
@@ -24,6 +34,10 @@ const DEV = process.argv.includes('--dev');
 const MIME = { '.html': 'text/html', '.js': 'text/javascript', '.css': 'text/css', '.svg': 'image/svg+xml', '.png': 'image/png', '.ico': 'image/x-icon', '.json': 'application/json', '.woff2': 'font/woff2' };
 
 await store.load();
+// Keys never checked (1.4.1's Gemini key, carried over): one real call each, in the background.
+for (const k of store.get().server.translate.keys.filter((x) => x.status === 'unchecked')) {
+  providers.validate(k).then((v) => { Object.assign(k, { status: v.status, detail: v.detail, at: Date.now() }); store.save(); }, () => {});
+}
 // Torrent streaming is optional: its native helpers may be missing on some platforms (Android).
 // Loaded on first use, with a timeout, so it can never hold up the rest of the engine.
 let torrent = null, torrentP = null;
@@ -82,7 +96,34 @@ async function api(req, res, url) {
       server: { ...store.serverPublic(), lan: HOST === '127.0.0.1' ? [] : lanUrls(), torrents: torrent?.activeCount() ?? 0, torrentSupport: torrentP ? !!torrent : null, liveSessions: live.count() + dvr.count(), epg: iptv.epgStatus(), platform: PLATFORM, ffmpeg: hasFfmpeg(), update: updater?.state() },
     });
   }
-  if (p === '/api/server' && M === 'PUT') { Object.assign(s.server, await body(req)); if (!s.server.geminiKey) delete s.server.geminiKey; store.save(); return json(res, store.serverPublic()); }
+  if (p === '/api/server' && M === 'PUT') { const { translate, geminiKey, ...b } = await body(req); Object.assign(s.server, b); store.save(); return json(res, store.serverPublic()); }
+
+  // ---- translation API keys (Settings; shared by every profile). The provider is told by the key and confirmed by one
+  // tiny real call (server/providers.js); keys are never sent back or logged, only the last 4 characters.
+  if (p === '/api/translate/check' && M === 'POST') return json(res, await checkKey(await body(req)));
+  if (p === '/api/translate/keys' && M === 'POST') {
+    const b = await body(req), v = await checkKey(b);
+    // An invalid key is not kept: translation stays on the other keys / the free translator, and the UI says so.
+    if (v.provider && v.status !== 'invalid') { // (a model error is kept: Change model)
+      s.server.translate.keys.push({ id: store.newId(), key: String(b.key).trim(), provider: v.provider, model: b.model || undefined, baseUrl: b.baseUrl || undefined, status: v.status, detail: v.detail, at: Date.now() });
+      s.server.translate.free = false;
+      store.save();
+    }
+    return json(res, { ...v, translate: store.translatePublic() });
+  }
+  if ((m = p.match(/^\/api\/translate\/keys\/(\w+)(\/test)?$/))) {
+    const t = s.server.translate, k = t.keys.find((x) => x.id === m[1]);
+    if (!k) throw bad('unknown key', 404);
+    if (M === 'DELETE') { t.keys = t.keys.filter((x) => x !== k); store.save(); return json(res, store.translatePublic()); }
+    if (M === 'PUT') { const b = await body(req); if (b.model != null) k.model = b.model || undefined; if (b.baseUrl != null) k.baseUrl = b.baseUrl; }
+    if (M === 'PUT' || (M === 'POST' && m[2])) {
+      const v = await providers.validate(k);
+      Object.assign(k, { status: v.status, detail: v.detail, at: Date.now() });
+      store.save();
+      return json(res, { ...v, provider: k.provider, translate: store.translatePublic() });
+    }
+  }
+  if (p === '/api/translate' && M === 'PUT') { const b = await body(req); s.server.translate.free = !!b.free; store.save(); return json(res, store.translatePublic()); }
 
   // ---- app updates (desktop)
   if (updater && p === '/api/update' && M === 'GET') return json(res, updater.state());
@@ -234,9 +275,9 @@ async function api(req, res, url) {
   // people. As SubRip once all of it is done (clients read it like any addon file, /api/subtitles?url=<this>, so it is
   // synced the same; downloads save it); partial=1: what is done so far as JSON, from=<seconds> translated first.
   if (p === '/api/subtitles/translate') {
-    const job = translation(await media.subtitles(q.get('url'), q.get('lang') || ''), { key: s.server.geminiKey || '', from: +q.get('from') || 0, title: q.get('title') || '', video: q.get('id') || '' });
+    const job = translation(await media.subtitles(q.get('url'), q.get('lang') || ''), { keys: store.translateKeys(), from: +q.get('from') || 0, title: q.get('title') || '', video: q.get('id') || '' });
     if (q.get('partial') === '1') return json(res, { cues: translatedCues(job), done: job.done, total: job.cues.length, error: job.error });
-    const cues = await translateCues(job.cues, { key: s.server.geminiKey || '', video: q.get('id') || '' });
+    const cues = await translateCues(job.cues, { keys: store.translateKeys(), video: q.get('id') || '' });
     res.writeHead(200, { 'Content-Type': 'application/x-subrip; charset=utf-8', 'Access-Control-Allow-Origin': '*' });
     return res.end(toSrt(cues));
   }
@@ -244,7 +285,7 @@ async function api(req, res, url) {
   if (p === '/api/subtitles/translate/warm' && M === 'POST') {
     const b = await body(req);
     const w = await warm(s.addons, { type: b.type, video: b.id });
-    if (w.url) translation(await media.subtitles(w.url, w.lang), { key: s.server.geminiKey || '', title: b.title || '', video: b.id });
+    if (w.url) translation(await media.subtitles(w.url, w.lang), { keys: store.translateKeys(), title: b.title || '', video: b.id });
     return json(res, w);
   }
   // Skip intro / recap / credits marks for what is playing (server/skips.js).

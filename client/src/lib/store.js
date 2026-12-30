@@ -119,6 +119,13 @@ export const setAddonEnabled = (transportUrl, on) => {
 
 // ---- settings (per profile) + server settings
 export const saveSettings = (patch) => { set({ settings: { ...state.settings, ...patch } }); return req('PUT', P('settings'), patch); };
+// Translation API keys (server/providers.js): every call answers the keys' new public view, kept in server.translate.
+export async function translateApi(method, path, body) {
+  const r = await req(method, '/api/translate' + path, body);
+  const t = r.translate || (r.keys ? r : null);
+  if (t) set({ server: { ...state.server, translate: t, hasGeminiKey: !t.free && t.keys.some((k) => !['invalid', 'model'].includes(k.status)) } });
+  return r;
+}
 export const saveServer = async (patch) => set({ server: { ...state.server, ...(await req('PUT', '/api/server', patch)) } });
 
 // ---- app updates (desktop engine; the Android app updates itself natively)

@@ -1,5 +1,5 @@
 // Stremio addon protocol client: manifest / catalog / meta / stream / subtitles over HTTP.
-import { isLimitReply, nextUtcMidnight, isLocalUrl } from '../../../server/subtitle-quota.js';
+import { isLimitReply, nextUtcMidnight, isLocalUrl, inRounds } from '../../../server/subtitle-quota.js';
 export { isLimitReply, nextUtcMidnight };
 
 export const baseOf = (transportUrl) => transportUrl.replace(/\/manifest\.json$/, '');
@@ -47,11 +47,12 @@ const SUB_TTL = 6 * 3600e3;
 // Subtitle answers also on disk (localStorage): the last 50, for 24 h, so an app restart never asks again.
 // Set by store.js from the engine (started with KOLNOA_NO_REAL_SUBS=1 for automated tests).
 export const subsGuard = { off: false };
-const LISTS = 'kolnoa:sub-lists', LISTS_KEEP = 50, LISTS_TTL = 864e5;
+// A failed answer (host down, HTTP error) is kept too, for 2 h: a restart doesn't ask a dead addon again at once.
+const LISTS = 'kolnoa:sub-lists', LISTS_KEEP = 50, LISTS_TTL = 864e5, FAILED_TTL = 2 * 3600e3;
 const readLists = () => { try { return JSON.parse(localStorage.getItem(LISTS)) || {}; } catch { return {}; } };
-function keepList(key, data) {
+function keepList(key, data, failed) {
   const all = readLists();
-  all[key] = { at: Date.now(), data };
+  all[key] = failed ? { at: Date.now(), failed: true } : { at: Date.now(), data };
   for (const k of Object.keys(all).sort((a, b) => all[b].at - all[a].at).slice(LISTS_KEEP)) delete all[k];
   try { localStorage.setItem(LISTS, JSON.stringify(all)); } catch {}
 }
@@ -79,7 +80,8 @@ export async function fetchResource(addon, resource, type, id, extra) {
   if (subs && limited[quota] > Date.now()) throw limitError();
   if (subs) {
     const kept = readLists()[key];
-    if (kept && Date.now() - kept.at < LISTS_TTL) { cache.set(key, { p: Promise.resolve(kept.data), until: Date.now() + SUB_TTL }); return kept.data; }
+    if (kept?.failed && Date.now() - kept.at < FAILED_TTL) throw new Error(`${addon.manifest.name}: failed recently, asked again later`);
+    if (kept && !kept.failed && Date.now() - kept.at < LISTS_TTL) { cache.set(key, { p: Promise.resolve(kept.data), until: Date.now() + SUB_TTL }); return kept.data; }
     if (!isLocalUrl(url)) {
       // Automated tests (engine started with KOLNOA_NO_REAL_SUBS=1) never touch the real quotas.
       if (subsGuard.off) throw new Error(`${addon.manifest.name}: real subtitle addons are off (tests)`);
@@ -107,7 +109,7 @@ export async function fetchResource(addon, resource, type, id, extra) {
   cache.set(key, entry);
   p.catch(() => {
     if (cache.get(key) !== entry) return;
-    if (subs && !(limited[quota] > Date.now())) entry.until = Date.now() + TTL;
+    if (subs && !(limited[quota] > Date.now())) { entry.until = Date.now() + TTL; keepList(key, null, true); }
     else cache.delete(key); // use the addon reset time, even just before midnight
   });
   return p;
@@ -146,6 +148,8 @@ export async function getMeta(addons, type, id, { cacheHours = 0 } = {}) {
 // Calls every addon for `resource`, reporting each result as it arrives.
 export function fetchAll(addons, resource, type, id, extra, onResult) {
   const list = addons.filter((a) => supports(a, resource, type, id));
+  if (resource === 'subtitles') return inRounds(list, (addon) => fetchResource(addon, resource, type, id, extra)
+    .then((res) => { onResult({ addon, res }); return res; }, (error) => { onResult({ addon, error }); return null; }));
   return Promise.all(list.map((addon) =>
     fetchResource(addon, resource, type, id, extra)
       .then((res) => onResult({ addon, res }))

@@ -63,6 +63,12 @@ object Store {
         val at = v.substringBefore(' ').toLongOrNull() ?: 0L
         if (System.currentTimeMillis() - at > 86_400_000L) null else runCatching { json.parseToJsonElement(v.substringAfter(' ')) as J }.getOrNull()
     }
+    // A failure (host down, HTTP error) is kept for 2 h: a dead addon isn't asked again on every restart (1.4.2 re-asked
+    // "כתוביות בעברית", whose host no longer resolves, after each restart: only answers were kept).
+    fun subtitleListFailed(key: String) = subLists.getString(key, null)?.let { v ->
+        v.endsWith(" failed") && System.currentTimeMillis() - (v.substringBefore(' ').toLongOrNull() ?: 0L) < 2 * 3600_000L
+    } ?: false
+    fun keepSubtitleFailure(key: String) = subLists.edit().putString(key, "${System.currentTimeMillis()} failed").apply()
     fun keepSubtitleList(key: String, v: J) {
         val old = subLists.all.entries.sortedByDescending { (it.value as? String)?.substringBefore(' ')?.toLongOrNull() ?: 0L }.drop(49)
         subLists.edit().apply { old.forEach { remove(it.key) } }.putString(key, "${System.currentTimeMillis()} $v").apply()
@@ -245,7 +251,14 @@ object Store {
         if (!Regex("^(he|heb|iw)$", RegexOption.IGNORE_CASE).matches(s.settings.str("subtitlesLanguage") ?: "")) return
         scope.launch { runCatching { Http.request("POST", "$E/api/subtitles/translate/warm", jsonOf("type" to type, "id" to videoId, "title" to title)) } }
     }
-    /** Engine-wide settings (all profiles): the Gemini API key ("" removes it; the engine only ever says hasGeminiKey). */
+    /** Translation API keys (engine-wide, server/providers.js): every call answers the keys' public view (provider, model,
+     *  last 4 characters), kept in server.translate. */
+    suspend fun translateApi(method: String, path: String, body: Map<String, Any?>? = null): J {
+        val r = Http.request(method, "$E/api/translate$path", body?.toJson()) as J
+        (r.obj("translate") ?: r.takeIf { it.containsKey("keys") })?.let { t -> _s.update { it.copy(server = it.server.with("translate" to t)) } }
+        return r
+    }
+    /** Engine-wide settings (all profiles). */
     suspend fun saveServer(patch: Map<String, Any?>) {
         val srv = Http.request("PUT", "$E/api/server", patch.toJson()) as J
         _s.update { it.copy(server = JsonObject(it.server + srv)) }

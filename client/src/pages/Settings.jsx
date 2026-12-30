@@ -1,7 +1,7 @@
 import { useEffect, useState } from 'react';
 import { Icon, Select, Spinner, useSettings } from '../components.jsx';
 import {
-  saveSettings, saveServer, useStore, currentProfile, accountLinkCreate, accountLinkPoll, accountLogout, accountSync, importStremioLibrary,
+  saveSettings, saveServer, translateApi, useStore, currentProfile, accountLinkCreate, accountLinkPoll, accountLogout, accountSync, importStremioLibrary,
   addSource, updateSource, removeSource, refreshSource, checkUpdate, downloadUpdate, pollUpdate, installUpdate, recordingsBusy,
 } from '../lib/store.js';
 import { LANGS, langName } from '../lib/util.js';
@@ -68,7 +68,7 @@ export default function Settings() {
       </section>
       <Account />
       <IptvSources />
-      <GeminiKey />
+      <TranslationKeys />
       <section>
         <h2>Addons</h2>
         <a className="btn" href="#/addons"><Icon name="addons" size={18} />Manage addons</a>
@@ -87,22 +87,68 @@ export default function Settings() {
   );
 }
 
-// Hebrew auto-translation by Gemini, in the engine (server/translate.js): the key stays in the engine, never shown again.
-function GeminiKey() {
-  const has = useStore((x) => x.server.hasGeminiKey);
+// Hebrew auto-translation in the engine (server/translate.js) by the viewer's own API keys. One field: the provider is
+// told by the key and confirmed by one tiny real call; keys stay in the engine, only their last 4 characters come back.
+export const keyStatus = (v) => ({
+  valid: [`Detected: ${v.name} ✓${v.model ? ` (${v.model})` : ''}`, 'ok'],
+  invalid: ['Invalid key: not saved, not used.', 'error'],
+  quota: [`${v.name || 'Key'}: no quota or billing on this key. The free translator is used until it has quota.`, 'error'],
+  model: [`${v.name}: the model ${v.model} isn't available for this key. Change model.`, 'error'],
+  network: ["Network error: the key couldn't be checked. It is tried when translating.", 'error'],
+  error: [`${v.name || 'Provider'} error${v.detail ? ` (${v.detail})` : ''}. Test again later.`, 'error'],
+  unchecked: [`${v.name}: not checked yet. Press Test.`, 'muted'],
+}[v.status] || [v.status, 'muted']);
+
+function TranslationKeys() {
+  const t = useStore((x) => x.server.translate) || { keys: [], free: false };
   const [key, setKey] = useState('');
+  const [adv, setAdv] = useState(false);
+  const [custom, setCustom] = useState({ baseUrl: '', model: '' });
+  const [res, setRes] = useState(null); // the last check of the typed key
   const [st, run] = useAction();
+  const body = () => (adv && custom.baseUrl ? { key, provider: 'custom', ...custom } : { key });
+  const check = (save) => run(async () => {
+    const v = await translateApi('POST', save ? '/keys' : '/check', body());
+    setRes(v);
+    if (save && v.status !== 'invalid' && v.provider) setKey('');
+  });
+  const usable = !t.free && t.keys.some((k) => !['invalid', 'model'].includes(k.status));
   return (
     <section>
-      <h2>Gemini API key <small className="muted">(all profiles)</small></h2>
-      <p className="muted small">Titles with no Hebrew subtitles get them translated by Gemini (free key from aistudio.google.com), on every device. Without a key a basic free translator is used.</p>
-      {has && <p className="ok small">A key is saved.</p>}
+      <h2>Translation API key <small className="muted">(all profiles)</small></h2>
+      <p className="muted small">Titles with no Hebrew subtitles get them translated on every device. Paste a key from Google Gemini (free at aistudio.google.com), OpenAI, Anthropic, OpenRouter, Groq, xAI or DeepL: the provider is detected from the key. Several keys: the first that works is used, the others in order if it fails.</p>
       <div className="actions">
-        <input type="password" autoComplete="off" placeholder={has ? 'Replace the key' : 'Paste your Gemini API key'} value={key} onChange={(e) => setKey(e.target.value.trim())} />
-        <button className="btn primary" disabled={!key || st.busy} onClick={() => run(async () => { await saveServer({ geminiKey: key }); setKey(''); }, 'Key saved.')}>Save</button>
-        {has && <button className="btn danger" disabled={st.busy} onClick={() => run(() => saveServer({ geminiKey: '' }), 'Key removed.')}>Remove</button>}
+        <input type="password" autoComplete="off" placeholder="Paste an API key" value={key} onChange={(e) => { setKey(e.target.value.trim()); setRes(null); }} />
+        <button className="btn" disabled={!key || st.busy} onClick={() => check(false)}>Test</button>
+        <button className="btn primary" disabled={!key || st.busy} onClick={() => check(true)}>Save</button>
       </div>
-      <Status st={st} />
+      {st.busy && <p className="muted small">Checking the key…</p>}
+      {res && !st.busy && <p className={keyStatus(res)[1] + ' small'}>{keyStatus(res)[0]}</p>}
+      {st.error && <p className="error small">{st.error}</p>}
+      {t.keys.map((k, i) => {
+        const [text, cls] = keyStatus(k);
+        return (
+          <div key={k.id} className="actions" style={{ alignItems: 'center' }}>
+            <span className="small">{i + 1}. {k.masked}</span>
+            <span className={cls + ' small'}>{text}</span>
+            {k.models.length > 0 && <Select label="Model" value={k.model} options={[...new Set([k.model, ...k.models])].map((m) => ({ value: m, label: m }))} onChange={(v) => run(() => translateApi('PUT', `/keys/${k.id}`, { model: v }))} />}
+            <button className="btn" disabled={st.busy} onClick={() => run(() => translateApi('POST', `/keys/${k.id}/test`))}>Test</button>
+            <button className="btn danger" disabled={st.busy} onClick={() => run(() => translateApi('DELETE', `/keys/${k.id}`))}>Remove</button>
+          </div>
+        );
+      })}
+      {!usable && <p className="muted small">{t.free ? 'Free translator (Google Translate, basic) chosen.' : 'No working key: the free translator (Google Translate, basic) is used.'}</p>}
+      <button className="btn" onClick={() => setAdv(!adv)}>{adv ? 'Hide advanced' : 'Advanced'}</button>
+      {adv && (
+        <div>
+          <p className="muted small">Custom (OpenAI-compatible): fill these, then paste its key above and Save.</p>
+          <div className="actions">
+            <input placeholder="Base URL (https://…/v1)" value={custom.baseUrl} onChange={(e) => setCustom({ ...custom, baseUrl: e.target.value.trim() })} />
+            <input placeholder="Model" value={custom.model} onChange={(e) => setCustom({ ...custom, model: e.target.value.trim() })} />
+          </div>
+          <Toggle label="Free only (Google Translate, basic): ignore the keys" checked={t.free} onChange={(v) => run(() => translateApi('PUT', '', { free: v }))} />
+        </div>
+      )}
     </section>
   );
 }

@@ -86,6 +86,7 @@ object Addons {
             cache[key]?.let { (at, v) -> if (now - at < (if (subs) SUB_TTL else TTL)) return v }
             if (!subs) return@withLock null
             Store.keptSubtitleList(key)?.let { cache[key] = now to it; return it }
+            if (Store.subtitleListFailed(key)) throw java.io.IOException("Subtitle addon failed recently, asked again later")
             if (noRealSubs && !isLocal(url)) {
                 android.util.Log.i("KolnoaPlayer", "subtitle request blocked ${addon.manifest.str("name") ?: "unknown"}")
                 throw java.io.IOException("Real subtitle addons are off (debug.kolnoa.nosubs)")
@@ -103,7 +104,7 @@ object Addons {
                         v
                     } catch (e: Exception) {
                         if (e is HttpError && e.status == 429) Store.pauseSubtitles(addon.base, nextUtcMidnight())
-                        else lock.withLock { failed[key] = System.currentTimeMillis() }
+                        else { lock.withLock { failed[key] = System.currentTimeMillis() }; Store.keepSubtitleFailure(key) }
                         throw e
                     } finally {
                         lock.withLock { pending.remove(key) }
@@ -134,10 +135,29 @@ object Addons {
         throw err
     }
 
-    /** Asks every capable addon at once; results arrive through [onResult] as each one answers. */
+    // Addons that spend Hen's Wyzie key (1,000 a day): SubSense, or a manifest / URL (also a base64 config segment) that
+    // points at wyzie. Asked only when no other subtitle addon has Hebrew made by people for the title.
+    private val wyzie = Regex("wyzie", RegexOption.IGNORE_CASE)
+    fun isLastResort(a: Addon): Boolean {
+        val path = runCatching { java.net.URLDecoder.decode(a.transportUrl, "UTF-8") }.getOrDefault(a.transportUrl)
+        if (Regex("subsense", RegexOption.IGNORE_CASE).containsMatchIn("${a.manifest.str("id")} ${a.name}") || wyzie.containsMatchIn(path + a.manifest)) return true
+        return path.split('/', '?', '=', '&').any { seg ->
+            seg.length > 12 && runCatching { wyzie.containsMatchIn(String(android.util.Base64.decode(seg, android.util.Base64.URL_SAFE or android.util.Base64.NO_WRAP))) }.getOrDefault(false)
+        }
+    }
+    private val hebrew = Regex("^(he|heb|iw)$", RegexOption.IGNORE_CASE)
+    fun hasHumanHebrew(a: Addon, res: J?) = !Regex("translat", RegexOption.IGNORE_CASE).containsMatchIn(a.name) &&
+        res?.objs("subtitles")?.any { hebrew.matches(it.str("lang") ?: "") && it.str("url") != null } == true
+
+    /** Asks every capable addon at once; results arrive through [onResult] as each one answers. Subtitles: the
+     *  last-resort addons ([isLastResort]) only after the others, and only when none of them had Hebrew. */
     suspend fun all(addons: List<Addon>, resource: String, type: String, id: String, extra: Map<String, String> = emptyMap(), onResult: suspend (Addon, J?) -> Unit) = coroutineScope {
-        addons.filter { it.supports(resource, type, id) }.map { a ->
-            async { onResult(a, runCatching { fetch(a, resource, type, id, extra) }.getOrNull()) }
+        val list = addons.filter { it.supports(resource, type, id) }
+        val (late, first) = if (resource == "subtitles") list.partition(::isLastResort) else emptyList<Addon>() to list
+        suspend fun ask(group: List<Addon>) = group.map { a ->
+            async { runCatching { fetch(a, resource, type, id, extra) }.getOrNull().also { onResult(a, it) } }
         }.awaitAll()
+        val got = ask(first)
+        if (late.isNotEmpty() && first.indices.none { hasHumanHebrew(first[it], got[it]) }) ask(late)
     }
 }

@@ -23,8 +23,8 @@ android {
         applicationId 'com.kolnoa.app'
         minSdk 24
         targetSdk 36
-        versionCode 37
-        versionName '1.4.2'
+        versionCode 38
+        versionName '1.4.3'
         externalNativeBuild {
             cmake { arguments '-DANDROID_STL=c++_shared', "-DLIBNODE=$libnode" }
         }

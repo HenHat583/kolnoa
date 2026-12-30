@@ -179,7 +179,7 @@ fun SettingsScreen() {
         item { Column(Modifier.padding(horizontal = 16.dp)) { UpdateSection() } }
         item { Column(Modifier.padding(horizontal = 16.dp)) { Account() } }
         item { Column(Modifier.padding(horizontal = 16.dp)) { Playlists() } }
-        item { Column(Modifier.padding(horizontal = 16.dp)) { GeminiKey() } }
+        item { Column(Modifier.padding(horizontal = 16.dp)) { TranslationKeys() } }
         item { Column(Modifier.padding(horizontal = 16.dp)) { AddonsSection() } }
     }
 }
@@ -339,23 +339,75 @@ private fun Playlists() {
     }
 }
 
-/** Hebrew auto-translation by Gemini, in the engine (server/translate.js): the key stays there, never shown again. */
+/** What a key check came to (server/providers.js validate), as Status text: "✓ …" when it works. */
+private fun keyStatus(v: J): String {
+    val name = v.str("name")?.takeIf { it.isNotBlank() } ?: "Key"
+    val model = v.str("model")?.takeIf { it.isNotBlank() }
+    return when (v.str("status")) {
+        "valid" -> "✓ Detected: $name${model?.let { " ($it)" } ?: ""}"
+        "invalid" -> "Invalid key: not saved, not used."
+        "quota" -> "$name: no quota or billing on this key. The free translator is used until it has quota."
+        "model" -> "$name: the model $model isn't available for this key. Change model."
+        "network" -> "Network error: the key couldn't be checked. It is tried when translating."
+        "unchecked" -> "$name: not checked yet. Press Test."
+        else -> "$name error${v.str("detail")?.takeIf { it.isNotBlank() }?.let { " ($it)" } ?: ""}. Test again later."
+    }
+}
+
+/** Hebrew auto-translation in the engine (server/translate.js) by the viewer's own API keys: one field, the provider is
+ *  told by the key and confirmed by one tiny real call. Keys stay in the engine; only their last 4 characters come back. */
 @Composable
-private fun GeminiKey() {
+@OptIn(androidx.compose.foundation.layout.ExperimentalLayoutApi::class)
+private fun TranslationKeys() {
     val st by Store.state.collectAsStateWithLifecycle()
-    val has = st.server.bool("hasGeminiKey")
+    val t = st.server.obj("translate")
+    val keys = t?.objs("keys").orEmpty()
+    val free = t?.bool("free") == true
     val scope = rememberCoroutineScope()
     var key by remember { mutableStateOf("") }
     var msg by remember { mutableStateOf<String?>(null) }
-    Section("Gemini API key", "Titles with no Hebrew subtitles get them translated by Gemini, on every device (free key from aistudio.google.com). Without a key a basic free translator is used. Shared by every profile.") {
-        if (has) Status("✓ A key is saved.")
-        OutlinedTextField(key, { key = it.trim() }, label = { Text(if (has) "Replace the key" else "Paste your Gemini API key") }, singleLine = true,
+    var busy by remember { mutableStateOf(false) }
+    var adv by remember { mutableStateOf(false) }
+    var baseUrl by remember { mutableStateOf("") }
+    var customModel by remember { mutableStateOf("") }
+    // Presses while busy are ignored, never disabled: on TV a disabled focused button throws focus out of Settings.
+    fun act(block: suspend () -> String?) { if (!busy) scope.launch { busy = true; msg = null; msg = runCatching { block() }.getOrElse { it.message }; busy = false } }
+    fun body() = if (adv && baseUrl.isNotBlank()) mapOf("key" to key, "provider" to "custom", "baseUrl" to baseUrl, "model" to customModel) else mapOf("key" to key)
+    Section("Translation API key", "Titles with no Hebrew subtitles get them translated on every device. Paste a key from Google Gemini (free at aistudio.google.com), OpenAI, Anthropic, OpenRouter, Groq, xAI or DeepL: the provider is detected from the key. Several keys: the first that works is used, the others in order. Shared by every profile.") {
+        OutlinedTextField(key, { key = it.trim() }, label = { Text("Paste an API key") }, singleLine = true,
             visualTransformation = PasswordVisualTransformation(), modifier = Modifier.fillMaxWidth())
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            KButton("Save key", { if (key.isNotBlank()) scope.launch { msg = runCatching { Store.saveServer(mapOf("geminiKey" to key)); key = ""; "✓ Key saved." }.getOrElse { it.message } } }, primary = true)
-            if (has) KButton("Remove", { scope.launch { msg = runCatching { Store.saveServer(mapOf("geminiKey" to "")); "✓ Key removed." }.getOrElse { it.message } } })
+            KButton("Test", { if (key.isNotBlank()) act { keyStatus(Store.translateApi("POST", "/check", body())) } })
+            KButton("Save", { if (key.isNotBlank()) act { Store.translateApi("POST", "/keys", body()).also { if (it.str("status") != "invalid" && it.str("provider") != null) key = "" }.let(::keyStatus) } }, primary = true)
         }
+        if (busy) Text("Checking the key…", color = K.dim, fontSize = 14.sp)
         Status(msg)
+        keys.forEachIndexed { n, k ->
+            val id = k.str("id") ?: return@forEachIndexed
+            val models = k.strs("models")
+            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                Text("${n + 1}. ${k.str("masked") ?: ""}", color = K.text, fontSize = 15.sp)
+                Status(keyStatus(k))
+                androidx.compose.foundation.layout.FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    // Change model: each press moves to the next model (one button, the same with a finger and a remote).
+                    if (models.isNotEmpty()) KButton("Model: ${k.str("model")}", {
+                        val next = models[(models.indexOf(k.str("model")) + 1) % models.size]
+                        act { keyStatus(Store.translateApi("PUT", "/keys/$id", mapOf("model" to next))) }
+                    })
+                    KButton("Test", { act { keyStatus(Store.translateApi("POST", "/keys/$id/test")) } })
+                    KButton("Remove", { act { Store.translateApi("DELETE", "/keys/$id"); "✓ Key removed." } })
+                }
+            }
+        }
+        if (free || keys.none { it.str("status") !in setOf("invalid", "model") })
+            Text(if (free) "Free translator (Google Translate, basic) chosen." else "No working key: the free translator (Google Translate, basic) is used.", color = K.dim, fontSize = 14.sp)
+        KButton(if (adv) "Hide advanced" else "Advanced", { adv = !adv })
+        if (adv) {
+            Text("Custom (OpenAI-compatible): fill these, then paste its key above and Save.", color = K.dim, fontSize = 14.sp)
+            OutlinedTextField(baseUrl, { baseUrl = it.trim() }, label = { Text("Base URL (https://…/v1)") }, singleLine = true, modifier = Modifier.fillMaxWidth(), keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Uri))
+            OutlinedTextField(customModel, { customModel = it.trim() }, label = { Text("Model") }, singleLine = true, modifier = Modifier.fillMaxWidth())
+            ToggleLine("Free only (Google Translate, basic)", free, { on -> act { Store.translateApi("PUT", "", mapOf("free" to on)); null } }, detail = "Ignore the keys")
+        }
     }
 }
 

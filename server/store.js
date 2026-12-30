@@ -9,6 +9,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import crypto from 'node:crypto';
 import { DATA } from './paths.js';
+import { PROVIDERS, mask, modelOf } from './providers.js';
 
 const FILE = path.join(DATA, 'state.json');
 const DEFAULT_ADDONS = ['https://v3-cinemeta.strem.io/manifest.json', 'https://opensubtitles-v3.strem.io/manifest.json'];
@@ -69,6 +70,12 @@ export async function load() {
     state.version = 3;
   }
   for (const p of state.profiles) state.data[p.id] = profileData(state.data[p.id]);
+  // Translation API keys (shared by every profile): 1.4.1's single Gemini key becomes the first of the list.
+  state.server.translate ||= { keys: [], free: false };
+  if (state.server.geminiKey) {
+    state.server.translate.keys.push({ id: newId(), key: state.server.geminiKey, provider: 'gemini', status: 'unchecked' });
+    delete state.server.geminiKey;
+  }
   save();
   return state;
 }
@@ -115,8 +122,25 @@ export const publicState = () => ({
   iptvSources: state.iptv.sources.map(({ password, ...s }) => ({ ...s, hasPassword: !!password })),
   server: serverPublic(),
 });
-// The Gemini API key never leaves the engine: clients only see that there is one.
-export const serverPublic = () => { const { geminiKey, ...rest } = state.server; return { ...rest, hasGeminiKey: !!geminiKey, noRealSubs: process.env.KOLNOA_NO_REAL_SUBS === '1' }; };
+// Translation API keys never leave the engine: clients see the provider, the model and the last 4 characters.
+export const translatePublic = () => {
+  const t = state.server.translate;
+  return {
+    free: !!t.free,
+    keys: t.keys.map(({ key, ...k }) => ({ ...k, masked: mask(key), name: PROVIDERS[k.provider]?.name || k.provider, model: k.model || modelOf(k), models: PROVIDERS[k.provider]?.models || [] })),
+  };
+};
+export const serverPublic = () => {
+  const { translate, geminiKey, ...rest } = state.server;
+  return { ...rest, translate: translatePublic(), hasGeminiKey: translateKeys().length > 0, noRealSubs: process.env.KOLNOA_NO_REAL_SUBS === '1' };
+};
+/** The keys translation tries, in order: confirmed ones first, then unconfirmed (network, quota); never an invalid one. */
+export const translateKeys = () => {
+  const t = state.server.translate;
+  if (!t || t.free) return [];
+  const ok = t.keys.filter((k) => !['invalid', 'model'].includes(k.status));
+  return [...ok.filter((k) => k.status === 'valid'), ...ok.filter((k) => k.status !== 'valid')];
+};
 
 export function save() {
   fs.mkdirSync(path.dirname(FILE), { recursive: true });

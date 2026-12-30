@@ -1,17 +1,18 @@
 // Machine translation of subtitle cues into Hebrew, for titles that have no Hebrew subtitles made by people.
-// Gemini (gemini-2.5-flash, the viewer's own API key, Settings > Account and sources) with the native-Hebrew subtitle
-// translator prompt of Hen's translate addon; Google's free web endpoint when there is no key or Gemini fails.
+// The viewer's own translation API keys (Settings: any LLM provider, told by the key, server/providers.js; or DeepL), the
+// first that works, with the native-Hebrew subtitle translator prompt of Hen's translate addon; Google's free web
+// endpoint when there is no key or every key fails.
 // A file is translated in big chunks from where the viewer is first (the first chunk is small, so Hebrew shows within
-// seconds), the rest fills in behind; finished Gemini translations are kept on disk (the subtitle cache, counted apart).
+// seconds), the rest fills in behind; finished translations by a key are kept on disk (the subtitle cache, counted apart).
 import fs from 'node:fs';
 import path from 'node:path';
 import crypto from 'node:crypto';
 import { DATA } from './paths.js';
-import { isLocalUrl, engineNoRealSubs } from './subtitle-quota.js';
+import { isLocalUrl, engineNoRealSubs, inRounds } from './subtitle-quota.js';
+import { chat, deepl, isLlm, modelOf } from './providers.js';
 
 const NIQQUD = /[֑-ׇ]/g; // vowel points machine translators sometimes add ("בַּיִת"); subtitles never have them
-const GEMINI = 'https://generativelanguage.googleapis.com/v1beta/openai/chat/completions';
-const MODEL = 'gemini-2.5-flash', FALLBACK_MODEL = 'gemini-2.5-flash-lite';
+const FALLBACK_MODEL = 'gemini-2.5-flash-lite'; // Gemini's free tier: its own (small) quota when flash is busy
 const FIRST = 20, CHUNK = 220; // lines: a fast first chunk, then 2 requests for the rest of a ~400-line episode
 const DIR = path.join(DATA, 'subtitle-cache', 'he-auto'), KEEP = 20;
 
@@ -31,7 +32,7 @@ async function google(texts) {
   return out;
 }
 
-// ---- Gemini, the prompt of Hen's translate addon (stremio-translate-subtitle-by-geanpn translateProvider.js)
+// ---- LLMs: the prompt of Hen's translate addon (stremio-translate-subtitle-by-geanpn translateProvider.js)
 const PERSONA = 'You are a world-class native-Hebrew subtitle translator with 15+ years of professional and fansub experience: deep command of on-screen dialogue, subtext, wordplay, emotion, pacing and localization nuance. You are equally fluent in anime conventions (honorifics, otaku slang, shonen/seinen/slice-of-life/isekai/romcom/psychological dialogue patterns, onomatopoeia, Japanese cultural references) and in live-action drama, crime, comedy, sci-fi, fantasy, period pieces, sitcoms and procedurals from any country, including their dialects, registers and legal/medical/police/military/religious terminology.';
 const GUIDELINES = `Translation guidelines:
 ${PERSONA}
@@ -46,46 +47,41 @@ ${PERSONA}
 - Before finalizing, mentally re-check each translation against the original: fix awkward phrasing, inconsistent terminology, overly literal lines, or anything too long to read comfortably.
 - Never merge, split, add or drop entries.`;
 
-async function gemini(texts, key, title) {
+async function llm(texts, c, title) {
   const context = title ? `The dialogue is from "${title}".` : '';
   const prompt = `Translate each subtitle in the "texts" array of the JSON object below into natural, fluent Hebrew. ${context}\n\n${GUIDELINES}\n\n**Output requirements:**\n- Valid JSON object with the same structure as the input: {"texts": [{"index": <original index>, "text": "<Hebrew translation>"}]}\n- Exactly ${texts.length} elements, indices 0 to ${texts.length - 1}\n\nInput:\n${JSON.stringify({ texts: texts.map((text, index) => ({ index, text })) })}\n`;
   const ask = async (model) => {
-    const r = await fetch(GEMINI, {
-      method: 'POST', signal: AbortSignal.timeout(180000),
-      headers: { Authorization: `Bearer ${key}`, 'Content-Type': 'application/json' },
-      // No thinking: a chunk comes back in seconds instead of a minute, and the prompt already asks for a re-check.
-      body: JSON.stringify({ model, messages: [{ role: 'user', content: prompt }], response_format: { type: 'json_object' }, temperature: 0.3, reasoning_effort: 'none' }),
-    });
-    if (!r.ok) throw Object.assign(new Error(`gemini ${r.status}`), { status: r.status });
-    const d = await r.json();
-    const got = (JSON.parse(d.choices[0].message.content).texts || []).map((x) => (typeof x === 'string' ? { text: x } : x));
+    const text = await chat({ ...c, model }, prompt);
+    // Answers without JSON mode (Claude, some custom servers) may wrap the object in prose or a code fence.
+    const got = (JSON.parse(text.slice(text.indexOf('{'), text.lastIndexOf('}') + 1)).texts || []).map((x) => (typeof x === 'string' ? { text: x } : x));
     // By index when the indices are the ones asked for (some answers count from 1), else in order when the count matches.
     const byIndex = new Map(got.map((x) => [Number(x.index), x.text]));
     let list = texts.map((_, i) => byIndex.get(i));
     if (list.some((t) => typeof t !== 'string') && got.length === texts.length) list = got.map((x) => x.text);
-    // A line or two missing from a big chunk: those are asked again (geminiChecked), not the whole chunk.
+    // A line or two missing from a big chunk: those are asked again (viaKey), not the whole chunk.
     const missing = list.filter((t) => typeof t !== 'string').length;
-    if (missing > Math.max(2, texts.length / 10)) throw new Error(`gemini answered ${got.length} of ${texts.length} lines`);
+    if (missing > Math.max(2, texts.length / 10)) throw new Error(`${c.provider} answered ${got.length} of ${texts.length} lines`);
     return list;
   };
-  // Busy (429: the free tier's 10 a minute; 503: overloaded): flash-lite (its own, small daily quota) at once, then
-  // flash again after 15 s (the minute's quota back), then flash-lite once more. Then the caller's free translator.
+  // Busy (429: Gemini's free tier allows 10 a minute; 503: overloaded): Gemini flash-lite (its own, small daily quota)
+  // at once, then the model again after 15 s (the minute's quota back), then once more. Then the next key / free one.
+  const model = modelOf(c), lite = c.provider === 'gemini' && model === 'gemini-2.5-flash';
   for (let attempt = 1; ; attempt++) {
-    const model = attempt % 2 ? MODEL : FALLBACK_MODEL;
-    try { return await ask(model); } catch (e) {
-      if (attempt >= 4 || [400, 401, 403].includes(e.status)) throw e;
+    try { return await ask(attempt % 2 || !lite ? model : FALLBACK_MODEL); } catch (e) {
+      if (attempt >= 4 || [400, 401, 402, 403, 404, 456].includes(e.status)) throw e;
       await new Promise((r) => setTimeout(r, attempt === 2 ? 15000 : 300));
     }
   }
 }
 const ARABIC = /[\u0600-\u06FF]/; // without thinking, flash now and then slips an Arabic word into a Hebrew line
 
-/** Gemini, with the odd line that came back in mixed script asked once more on its own. */
-async function geminiChecked(texts, key, title) {
-  const list = await gemini(texts, key, title);
+/** One key's translation: DeepL line for line, an LLM with the odd line that came back in mixed script asked once more. */
+async function viaKey(texts, c, title) {
+  if (!isLlm(c.provider)) return deepl(c, texts);
+  const list = await llm(texts, c, title);
   const bad = list.flatMap((t, i) => (typeof t !== 'string' || ARABIC.test(t) ? [i] : []));
   if (bad.length) {
-    const fixed = await gemini(bad.map((i) => texts[i]), key, title).catch(() => google(bad.map((i) => texts[i])));
+    const fixed = await llm(bad.map((i) => texts[i]), c, title).catch(() => google(bad.map((i) => texts[i])));
     bad.forEach((i, j) => { if (typeof fixed[j] === 'string' && (!ARABIC.test(fixed[j]) || typeof list[i] !== 'string')) list[i] = fixed[j]; });
   }
   return list;
@@ -119,7 +115,7 @@ function nextChunk(job) {
   const n = job.cues.length;
   let at = job.cues.findIndex((c) => c.end >= job.from);
   if (at < 0) at = 0;
-  const free = (i) => job.out[i] == null && !job.busy[i]; // (a previewed line is busy until Gemini's comes)
+  const free = (i) => job.out[i] == null && !job.busy[i]; // (a previewed line is busy until the key's comes)
   let i = at;
   while (i < n && !free(i)) i++;
   if (i >= n) { i = 0; while (i < n && !free(i)) i++; }
@@ -132,24 +128,30 @@ function nextChunk(job) {
   return idx;
 }
 
-async function run(job, key, title) {
+// The keys to try, in order: { provider, key, model, baseUrl }[]; a key that fails a chunk is left for this job.
+async function run(job, keys, title) {
+  const live = [...keys];
   const worker = async () => {
     for (let idx; (idx = nextChunk(job));) {
       const texts = idx.map((k) => job.cues[k].text);
-      // The first chunk shows at once in the free translator's words (~1 s); Gemini's replace them seconds later.
-      if (key && idx.length === FIRST && !job.previewed) {
+      // The first chunk shows at once in the free translator's words (~1 s); the key's replace them seconds later.
+      if (live.length && idx.length === FIRST && !job.previewed) {
         job.previewed = true;
         google(texts).then((g) => idx.forEach((k, j) => { if (job.out[k] == null && typeof g[j] === 'string') job.out[k] = rtl(g[j].replace(NIQQUD, '')); }), () => {});
       }
       let got;
-      if (key) {
-        try { got = await geminiChecked(texts, key, title); } catch (e) { console.warn('[translate] gemini:', e.message, '- free translator for', idx.length, 'lines'); }
+      while (!got && live.length) {
+        const c = live[0];
+        try { got = await viaKey(texts, c, title); } catch (e) {
+          console.warn('[translate]', c.provider, String(e.message).slice(0, 120), '- next key or the free translator for', idx.length, 'lines');
+          if (live[0] === c) live.shift();
+        }
       }
       if (!got) { job.degraded = true; got = await google(texts); }
       idx.forEach((k, j) => { job.out[k] = rtl(String(got[j] ?? job.cues[k].text).replace(NIQQUD, '')); job.busy[k] = false; });
     }
   };
-  // Two at a time: the first chunk and the one after it start together; the free tier allows 10 requests a minute.
+  // Two at a time: the first chunk and the one after it start together; Gemini's free tier allows 10 requests a minute.
   await Promise.all([worker(), worker()]);
   job.done = true;
   job.ms = Date.now() - job.t0;
@@ -159,10 +161,10 @@ async function run(job, key, title) {
 
 /**
  * The Hebrew translation of source cues, started (or found) for them: { cues, out[], done, promise }.
- * opts: key (Gemini API key, '' = free translator only), from (seconds, where the viewer is), title, video (the episode /
+ * opts: keys (translation API keys to try in order, [] = free translator only), from (seconds, where the viewer is), title, video (the episode /
  * film id: a warm-up's job for it is used when this exact file has none yet).
  */
-export function translation(cues, { key = '', from = 0, title = '', video = '' } = {}) {
+export function translation(cues, { keys = [], from = 0, title = '', video = '' } = {}) {
   const hash = hashOf(cues);
   let job = jobs.get(hash);
   if (!job && video && byVideo.has(video)) job = jobs.get(byVideo.get(video));
@@ -173,7 +175,7 @@ export function translation(cues, { key = '', from = 0, title = '', video = '' }
       if (kept.length === cues.length) { job.out = kept; job.done = true; fs.utimesSync(fileOf(hash), new Date(), new Date()); }
     } catch {}
     if (!job.done) {
-      job.promise = run(job, key, title).catch((e) => { job.error = e.message; job.done = true; console.warn('[translate]', e.message); jobs.delete(hash); });
+      job.promise = run(job, keys, title).catch((e) => { job.error = e.message; job.done = true; console.warn('[translate]', e.message); jobs.delete(hash); });
       // First Hebrew lines: noted for the logs (time to first line).
       const watch = setInterval(() => { if (job.out.some((t) => t != null) || job.done) { job.firstMs ??= Date.now() - job.t0; clearInterval(watch); } }, 100);
     }
@@ -199,24 +201,32 @@ export async function translateCues(cues, opts) {
 
 // Subtitle addon answers (the list of files for a title) on disk: the last 50, for 24 h, so an engine restart never asks
 // the free quotas (Wyzie: 1,000 a day) again.
-const LISTS = path.join(DATA, 'subtitle-lists.json'), LISTS_KEEP = 50, LISTS_TTL = 864e5;
+// A failure (host down, HTTP error) is kept too, for 2 h, so a dead addon isn't asked again on every restart.
+const LISTS = path.join(DATA, 'subtitle-lists.json'), LISTS_KEEP = 50, LISTS_TTL = 864e5, FAILED_TTL = 2 * 3600e3;
 let lists;
 const readLists = () => { try { return JSON.parse(fs.readFileSync(LISTS, 'utf8')); } catch { return {}; } };
+function keepList(url, v) {
+  lists[url] = { at: Date.now(), ...v };
+  for (const k of Object.keys(lists).sort((x, y) => lists[y].at - lists[x].at).slice(LISTS_KEEP)) delete lists[k];
+  try { fs.mkdirSync(DATA, { recursive: true }); fs.writeFileSync(LISTS, JSON.stringify(lists)); } catch {}
+}
 export async function subtitleList(a, type, video) {
   const base = a.transportUrl.replace(/\/manifest\.json$/, '');
   const url = `${base}/subtitles/${encodeURIComponent(type)}/${encodeURIComponent(video).replace(/%3A/gi, ':')}.json`;
   lists ||= readLists();
   const hit = lists[url];
-  if (hit && Date.now() - hit.at < LISTS_TTL) return hit.subtitles;
+  if (hit?.failed && Date.now() - hit.at < FAILED_TTL) throw new Error('subtitle addon failed recently');
+  if (hit && !hit.failed && Date.now() - hit.at < LISTS_TTL) return hit.subtitles;
   const local = isLocalUrl(url);
   if (!local && engineNoRealSubs()) throw new Error('Real subtitle addons are off (KOLNOA_NO_REAL_SUBS)');
   if (!local) console.info('subtitle request list', a.manifest?.name || 'unknown');
-  const r = await fetch(url, { signal: AbortSignal.timeout(15000) });
-  if (!r.ok) throw new Error(`subtitles HTTP ${r.status}`);
-  const subtitles = (await r.json()).subtitles || [];
-  lists[url] = { at: Date.now(), subtitles };
-  for (const k of Object.keys(lists).sort((x, y) => lists[y].at - lists[x].at).slice(LISTS_KEEP)) delete lists[k];
-  try { fs.mkdirSync(DATA, { recursive: true }); fs.writeFileSync(LISTS, JSON.stringify(lists)); } catch {}
+  let subtitles;
+  try {
+    const r = await fetch(url, { signal: AbortSignal.timeout(15000) });
+    if (!r.ok) throw new Error(`subtitles HTTP ${r.status}`);
+    subtitles = (await r.json()).subtitles || [];
+  } catch (e) { keepList(url, { failed: true }); throw e; }
+  keepList(url, { subtitles });
   return subtitles;
 }
 
@@ -231,12 +241,14 @@ export async function warm(addons, { type, video, title, key }) {
     const prefixes = r?.idPrefixes || m.idPrefixes;
     return r && (r.types || m.types || []).includes(type) && (!prefixes || prefixes.some((p) => video.startsWith(p))) && !/translat/i.test(m.name || '');
   };
-  const found = [];
-  await Promise.all(addons.filter(supports).map(async (a, o) => {
+  const found = [], list = addons.filter(supports);
+  await inRounds(list, async (a) => {
     try {
-      for (const s of await subtitleList(a, type, video)) found.push({ ...s, o });
-    } catch {}
-  }));
+      const subtitles = await subtitleList(a, type, video);
+      for (const s of subtitles) found.push({ ...s, o: list.indexOf(a) });
+      return { subtitles };
+    } catch { return null; }
+  });
   const he = (l) => /^(he|heb|iw)$/i.test(l || ''), en = (l) => /^(en|eng)$/i.test(l || '');
   if (found.some((s) => he(s.lang))) return { ok: true, hebrew: true };
   const src = found.filter((s) => en(s.lang) && s.url).sort((a, b) => a.o - b.o)[0];

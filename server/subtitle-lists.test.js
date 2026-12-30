@@ -22,3 +22,12 @@ test('subtitle lists are kept on disk and the kill switch keeps real hosts out',
   assert.equal(calls.mock.callCount(), 2);
   delete process.env.KOLNOA_NO_REAL_SUBS;
 });
+
+test('a failed subtitle addon (host gone) is kept on disk too: not asked again after a restart', async (t) => {
+  const calls = t.mock.method(globalThis, 'fetch', async () => { throw new TypeError('fetch failed'); });
+  const a = { transportUrl: 'https://gone.example/manifest.json', manifest: { name: 'Gone' } };
+  await assert.rejects(subtitleList(a, 'movie', 'tt7'));
+  const fresh = await import('./translate.js?restart');
+  await assert.rejects(fresh.subtitleList(a, 'movie', 'tt7'), /failed recently/);
+  assert.equal(calls.mock.callCount(), 1);
+});
