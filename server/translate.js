@@ -4,7 +4,9 @@
 // Each request knows the work (Cinemeta meta, a series-wide name glossary with genders, the 10 lines before), and each
 // chunk's Hebrew is checked by a second request that fixes lines only (1.4.5).
 // A file is translated in big chunks from where the viewer is first (the first chunk is small, so Hebrew shows within
-// seconds), the rest fills in behind; finished translations by a key are kept on disk (the subtitle cache, counted apart).
+// seconds), the rest fills in behind. Progress is kept on disk chunk by chunk (the subtitle cache, last 100 files, under
+// the engine's data folder, which app updates and restarts keep): a file left half-way resumes from the lines still
+// missing, and lines a fallback engine did are asked of the key again; the key's lines are never asked twice (1.4.7).
 import fs from 'node:fs';
 import path from 'node:path';
 import crypto from 'node:crypto';
@@ -14,7 +16,7 @@ import { chat, deepl, isLlm, modelOf, PROVIDERS } from './providers.js';
 
 const NIQQUD = /[֑-ׇ]/g; // vowel points machine translators sometimes add ("בַּיִת"); subtitles never have them
 const FIRST = 20, CHUNK = 220; // lines: a fast first chunk, then 2 requests for the rest of a ~400-line episode
-const DIR = path.join(DATA, 'subtitle-cache', 'he-auto'), KEEP = 20;
+const DIR = path.join(DATA, 'subtitle-cache', 'he-auto'), KEEP = 100;
 
 // ---- free fallback: Google's web endpoint, one request takes many lines and answers line for line
 async function google(texts) {
@@ -252,6 +254,22 @@ function keep(file, data) {
   } catch {}
 }
 
+/** A job's progress on disk: every line done so far, and whether the key did it ('key') or a fallback engine. */
+export function save(job) {
+  keep(fileOf(job.hash), { out: job.out, src: job.out.map((t, k) => (t == null ? null : job.src[k] === 'key' ? 'key' : 'free')), by: job.by });
+}
+/**
+ * A kept file into a job: the key's lines stay; with a key, a fallback engine's lines are shown and asked again (as
+ * 'preview', in order from where the viewer is); without one they stay as they are. Done when nothing is left to ask.
+ * (A file kept before 1.4.7 has no src: it was only kept when finished by the key.)
+ */
+export function resume(job, kept, hasKey) {
+  job.out = kept.out; job.by = kept.by || job.by;
+  job.src = kept.src ? kept.src.map((s, k) => (kept.out[k] == null ? undefined : s === 'key' ? 'key' : hasKey ? 'preview' : 'free')) : kept.out.map(() => 'key');
+  job.done = job.out.every((t, k) => t != null && (job.src[k] === 'key' || !hasKey));
+  if (!job.done) console.log(`[translate] resuming: ${job.src.filter((s) => s === 'key').length} of ${job.out.length} lines kept on disk`);
+}
+
 /** Picks the next chunk: the first line not yet asked for from where the viewer is (job.from), else from the start. */
 function nextChunk(job) {
   const n = job.cues.length;
@@ -314,9 +332,12 @@ async function run(job, keys, title, video) {
       // (the free translator down too: what is shown stays, the lines are left for the second chance, never the whole job)
       got = await google(texts).catch((e) => { console.warn('[translate] free translator', String(e.message).slice(0, 120)); return []; });
       idx.forEach((k, j) => { if (job.src[k] !== 'key') { if (typeof got[j] === 'string') { job.out[k] = clean(got[j]); job.src[k] = 'free'; } else job.src[k] = 'failed'; } job.busy[k] = false; });
+      save(job);
       return false;
     }
+    console.log(`[translate] chunk ${idx[0]}-${idx[idx.length - 1]} (${idx.length} lines) by ${c.provider}`);
     idx.forEach((k, j) => { job.out[k] = clean(got[j] ?? job.cues[k].text); job.src[k] = 'key'; job.busy[k] = false; });
+    save(job); // (before the check: an app closed meanwhile keeps the key's lines)
     // The QA pass: one request more per chunk, line-level corrections only.
     if (isLlm(c.provider)) {
       try {
@@ -325,6 +346,7 @@ async function run(job, keys, title, video) {
         job.fixed += fixes.length;
       } catch (e) { console.warn('[translate] review', String(e.message).slice(0, 120)); }
     }
+    save(job);
     return true;
   };
   const worker = async () => { for (let idx; (idx = nextChunk(job));) await chunk(idx); };
@@ -337,9 +359,9 @@ async function run(job, keys, title, video) {
   job.done = true;
   job.ms = Date.now() - job.t0;
   console.log(`[translate] ${job.cues.length} lines in ${(job.ms / 1000).toFixed(1)} s (first chunk ${((job.firstMs || 0) / 1000).toFixed(1)} s), glossary ${job.glossary}, ${job.fixed} lines fixed by the check${job.degraded ? `, ${weak().length} lines free translator` : ''} - ${byLabel(job.by)}`);
-  if (!job.degraded) keep(fileOf(job.hash), { out: job.out, by: job.by });
+  save(job);
   // Partly by the free translator while a key was busy: the next opening (after 2 min) asks the key again.
-  else if (keys.length) setTimeout(() => { if (jobs.get(job.hash) === job) jobs.delete(job.hash); }, 120000).unref?.();
+  if (job.degraded && keys.length) setTimeout(() => { if (jobs.get(job.hash) === job) jobs.delete(job.hash); }, 120000).unref?.();
   remember(job, title, video);
 }
 
@@ -355,8 +377,8 @@ export function translation(cues, { keys = [], from = 0, title = '', video = '' 
   if (!job) {
     job = { hash, cues, out: new Array(cues.length).fill(null), src: [], busy: [], fixed: 0, from, first: true, done: false, t0: Date.now(), by: { engines: [], free: false } };
     try {
-      let kept = JSON.parse(fs.readFileSync(fileOf(hash), 'utf8'));
-      if (kept.out?.length === cues.length) { job.out = kept.out; job.by = kept.by; job.done = true; fs.utimesSync(fileOf(hash), new Date(), new Date()); }
+      const kept = JSON.parse(fs.readFileSync(fileOf(hash), 'utf8'));
+      if (kept.out?.length === cues.length) { resume(job, kept, keys.length > 0); fs.utimesSync(fileOf(hash), new Date(), new Date()); }
     } catch {}
     if (!job.done) {
       job.promise = run(job, keys, title, video).catch((e) => { job.error = e.message; job.done = true; console.warn('[translate]', e.message); jobs.delete(hash); });

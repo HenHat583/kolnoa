@@ -45,3 +45,17 @@ test('free preview lines fill a chunk at once; a dead free translator leaves the
     assert.equal(j2.out[0], null);
   } finally { globalThis.fetch = real; }
 });
+
+test('a file left half-way resumes: the key lines stay, fallback lines are asked again only with a key', async () => {
+  const { resume } = await import('./translate.js');
+  const kept = { out: ['א', 'ב', null], src: ['key', 'free', null], by: { engines: [], free: false } };
+  const job = { out: [], src: [], by: null };
+  resume(job, kept, true);
+  assert.deepEqual([job.src[0], job.src[1], job.src[2], job.done], ['key', 'preview', undefined, false]);
+  const nokey = { out: [], src: [] };
+  resume(nokey, { out: ['א', 'ב', 'ג'], src: ['key', 'free', 'free'] }, false);
+  assert.equal(nokey.done, true);
+  const old = { out: [], src: [] };
+  resume(old, { out: ['א', 'ב'], by: null }, true); // kept before 1.4.7: finished by the key
+  assert.equal(old.done, true);
+});
