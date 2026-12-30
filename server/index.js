@@ -124,7 +124,7 @@ async function api(req, res, url) {
     }
   }
   if (p === '/api/translate/history') return json(res, history());
-  if (p === '/api/translate' && M === 'PUT') { const b = await body(req); s.server.translate.free = !!b.free; store.save(); return json(res, store.translatePublic()); }
+  if (p === '/api/translate' && M === 'PUT') { const b = await body(req); if ('free' in b) s.server.translate.free = !!b.free; if (b.quality) s.server.translate.quality = b.quality === 'best' ? 'best' : 'fast'; store.save(); return json(res, store.translatePublic()); }
 
   // ---- app updates (desktop)
   if (updater && p === '/api/update' && M === 'GET') return json(res, updater.state());

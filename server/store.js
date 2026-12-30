@@ -127,6 +127,7 @@ export const translatePublic = () => {
   const t = state.server.translate;
   return {
     free: !!t.free,
+    quality: t.quality === 'best' ? 'best' : 'fast',
     keys: t.keys.map(({ key, ...k }) => ({ ...k, masked: mask(key), name: PROVIDERS[k.provider]?.name || k.provider, model: k.model || modelOf(k), models: PROVIDERS[k.provider]?.models || [] })),
   };
 };
@@ -139,7 +140,9 @@ export const translateKeys = () => {
   const t = state.server.translate;
   if (!t || t.free) return [];
   const ok = t.keys.filter((k) => !['invalid', 'model'].includes(k.status));
-  return [...ok.filter((k) => k.status === 'valid'), ...ok.filter((k) => k.status !== 'valid')];
+  const list = [...ok.filter((k) => k.status === 'valid'), ...ok.filter((k) => k.status !== 'valid')];
+  // Quality Best: the provider's strongest model, the key's own (Fast) one when it is busy.
+  return t.quality === 'best' ? list.map((k) => ({ ...k, model: PROVIDERS[k.provider]?.best || modelOf(k), fast: modelOf(k), best: true })) : list;
 };
 
 export function save() {

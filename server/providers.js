@@ -8,12 +8,13 @@ const OPENAI_COMPAT = {
   xai: 'https://api.x.ai/v1',
 };
 export const PROVIDERS = {
-  gemini: { name: 'Google Gemini', models: ['gemini-2.5-flash', 'gemini-2.5-flash-lite', 'gemini-2.5-pro'] },
-  openai: { name: 'OpenAI', models: ['gpt-4o-mini', 'gpt-4.1-mini', 'gpt-5-mini', 'gpt-4.1'] },
-  anthropic: { name: 'Anthropic Claude', models: ['claude-haiku-5-5', 'claude-haiku-4-5', 'claude-sonnet-5-5'] },
-  openrouter: { name: 'OpenRouter', models: ['google/gemini-2.5-flash', 'openai/gpt-4o-mini', 'anthropic/claude-haiku-4.5', 'deepseek/deepseek-chat-v3.1'] },
-  groq: { name: 'Groq', models: ['llama-3.3-70b-versatile', 'openai/gpt-oss-120b'] },
-  xai: { name: 'xAI Grok', models: ['grok-3-mini', 'grok-4-fast-non-reasoning'] },
+  // best: the model of "Translation quality: Best" (Settings), the strongest of the provider for Hebrew subtitles.
+  gemini: { name: 'Google Gemini', models: ['gemini-2.5-flash', 'gemini-2.5-flash-lite', 'gemini-2.5-pro'], best: 'gemini-pro-latest' }, // (2.5 Pro: 404 for new keys since late 2026; the alias follows the newest Pro)
+  openai: { name: 'OpenAI', models: ['gpt-4o-mini', 'gpt-4.1-mini', 'gpt-5-mini', 'gpt-4.1'], best: 'gpt-4.1' },
+  anthropic: { name: 'Anthropic Claude', models: ['claude-haiku-5-5', 'claude-haiku-4-5', 'claude-sonnet-5-5'], best: 'claude-sonnet-5-5' },
+  openrouter: { name: 'OpenRouter', models: ['google/gemini-2.5-flash', 'openai/gpt-4o-mini', 'anthropic/claude-haiku-4.5', 'deepseek/deepseek-chat-v3.1', 'google/gemini-2.5-pro'], best: 'google/gemini-2.5-pro' },
+  groq: { name: 'Groq', models: ['llama-3.3-70b-versatile', 'openai/gpt-oss-120b'], best: 'openai/gpt-oss-120b' },
+  xai: { name: 'xAI Grok', models: ['grok-3-mini', 'grok-4-fast-non-reasoning', 'grok-4'], best: 'grok-4' },
   deepl: { name: 'DeepL', models: [] },
   'deepl-pro': { name: 'DeepL Pro', models: [] },
   custom: { name: 'Custom (OpenAI-compatible)', models: [] },
@@ -38,7 +39,7 @@ const deeplBase = (provider) => (provider === 'deepl' ? 'https://api-free.deepl.
 const compatBase = (c) => (c.provider === 'custom' ? String(c.baseUrl || '').replace(/\/+$/, '').replace(/\/chat\/completions$/, '') : OPENAI_COMPAT[c.provider]);
 export const modelOf = (c) => c.model || PROVIDERS[c.provider]?.models[0] || '';
 
-async function call(c, messages, maxTokens, json, signal) {
+async function call(c, messages, maxTokens, json, signal, think) {
   if (c.provider === 'anthropic') {
     const r = await fetch('https://api.anthropic.com/v1/messages', {
       method: 'POST', signal,
@@ -51,8 +52,9 @@ async function call(c, messages, maxTokens, json, signal) {
   }
   const body = { model: modelOf(c), messages, temperature: 0.3, max_tokens: maxTokens };
   if (json) body.response_format = { type: 'json_object' };
-  // Gemini: no thinking, a chunk comes back in seconds instead of a minute (the prompt already asks for a re-check).
-  if (c.provider === 'gemini') body.reasoning_effort = 'none';
+  // Gemini: no thinking unless asked for (think: "low", a few seconds more; Pro can't turn it off). Without it, a
+  // subtitle chunk comes back in seconds instead of a minute, but with more wrong words.
+  if (c.provider === 'gemini') body.reasoning_effort = think || /pro/.test(body.model) ? 'low' : 'none';
   // OpenAI's gpt-5 family takes max_completion_tokens and only the default temperature.
   if (/^gpt-5|^o\d/.test(body.model)) { delete body.max_tokens; delete body.temperature; body.max_completion_tokens = maxTokens; }
   const send = (b) => fetch(`${compatBase(c)}/chat/completions`, {
@@ -66,13 +68,13 @@ async function call(c, messages, maxTokens, json, signal) {
   return d.choices?.[0]?.message?.content || '';
 }
 function httpError(status, d) {
-  const msg = JSON.stringify(d?.error ?? d ?? '').slice(0, 300);
+  const msg = JSON.stringify(d?.error ?? d ?? '').slice(0, 3000); // (Gemini's quota ids come late in the answer)
   return Object.assign(new Error(`${status} ${msg}`), { status, msg });
 }
 
 /** One LLM chat turn, the answer's text. */
-export const chat = (c, prompt, { json = true, maxTokens = 16000, signal = AbortSignal.timeout(180000) } = {}) =>
-  call(c, [{ role: 'user', content: prompt }], maxTokens, json, signal);
+export const chat = (c, prompt, { json = true, maxTokens = 16000, signal = AbortSignal.timeout(180000), think = false } = {}) =>
+  call(c, [{ role: 'user', content: prompt }], maxTokens, json, signal, think);
 
 /** DeepL, line for line (50 a request), Hebrew, informal where DeepL supports it. */
 export async function deepl(c, texts) {

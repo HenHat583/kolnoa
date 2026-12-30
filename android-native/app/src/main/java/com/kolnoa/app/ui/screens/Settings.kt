@@ -415,6 +415,13 @@ private fun TranslationKeys() {
                 }
             }
         }
+        // Translation quality (server/translate.js): Fast = the key's model; Best = the provider's strongest (Gemini Pro needs a
+        // paid key: on a free one, Flash with more checking). One button that switches, the same with a finger and a remote.
+        if (keys.isNotEmpty() && !free) {
+            val best = t?.str("quality") == "best"
+            KButton("Translation quality: ${if (best) "Best" else "Fast"}", { act { Store.translateApi("PUT", "", mapOf("quality" to if (best) "fast" else "best")); null } })
+            Text(if (best) "Best: the provider's strongest model (Gemini Pro needs a paid key; a free key uses Flash). Slower." else "Fast: the key's model (Gemini 2.5 Flash), checked line by line.", color = K.dim, fontSize = 14.sp)
+        }
         if (free || keys.none { it.str("status") !in setOf("invalid", "model") })
             Text(if (free) "Free translator (Google Translate, basic) chosen." else "No working key: the free translator (Google Translate, basic) is used.", color = K.dim, fontSize = 14.sp)
         KButton(if (adv) "Hide advanced" else "Advanced", { adv = !adv })

@@ -154,6 +154,7 @@ function TranslationKeys() {
           </div>
         );
       })}
+      {t.keys.length > 0 && !t.free && <Select label="Translation quality" value={t.quality || 'fast'} options={[{ value: 'fast', label: "Fast (the key's model, Gemini 2.5 Flash)" }, { value: 'best', label: 'Best (strongest model: Gemini Pro needs a paid key)' }]} onChange={(v) => run(() => translateApi('PUT', '', { quality: v }))} />}
       {!usable && <p className="muted small">{t.free ? 'Free translator (Google Translate, basic) chosen.' : 'No working key: the free translator (Google Translate, basic) is used.'}</p>}
       <button className="btn" onClick={() => setAdv(!adv)}>{adv ? 'Hide advanced' : 'Advanced'}</button>
       {adv && (

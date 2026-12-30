@@ -264,7 +264,8 @@ fun Immersive() {
         onDispose {
             w?.let { it.attributes = it.attributes.apply { screenBrightness = WindowManager.LayoutParams.BRIGHTNESS_OVERRIDE_NONE } } // undo swipe brightness
             if (!tv && act != null) turnNow(act, false) // (already upright when left by Back)
-            c?.show(WindowInsetsCompat.Type.systemBars())
+            // (PlayerActivity: its next episode replaces this screen in the same window, which stays immersive)
+            if (act !is com.kolnoa.app.PlayerActivity) c?.show(WindowInsetsCompat.Type.systemBars())
         }
     }
     // Turn once the card's dialog window is gone and this screen (the backdrop, never the video: see PlayerScreen) has been

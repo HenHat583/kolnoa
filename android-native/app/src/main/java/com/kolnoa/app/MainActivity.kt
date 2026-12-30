@@ -59,10 +59,7 @@ class PlayerActivity : ComponentActivity() {
             rotationAnimation = android.view.WindowManager.LayoutParams.ROTATION_ANIMATION_JUMPCUT
             if (android.os.Build.VERSION.SDK_INT >= 28) layoutInDisplayCutoutMode = android.view.WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES
         }
-        androidx.core.view.WindowCompat.getInsetsController(window, window.decorView).apply {
-            systemBarsBehavior = androidx.core.view.WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
-            hide(androidx.core.view.WindowInsetsCompat.Type.systemBars())
-        }
+        hideBars(this)
         val i = intent
         setContent {
             KolnoaTheme {
@@ -79,12 +76,22 @@ class PlayerActivity : ComponentActivity() {
         }
     }
 
+    // Immersive the whole time: the bars Android brings back after a dialog or menu (focus back), a return from the
+    // background (resume) or a swipe are hidden again. They come back with the page (MainActivity's window keeps its own).
+    override fun onResume() { super.onResume(); hideBars(this) }
+    override fun onWindowFocusChanged(hasFocus: Boolean) { super.onWindowFocusChanged(hasFocus); if (hasFocus) hideBars(this) }
+
     override fun finish() {
         super.finish()
         @Suppress("DEPRECATION") overridePendingTransition(0, 0)
     }
 
     companion object {
+        /** Status and navigation bars hidden (a swipe shows them for a moment). */
+        fun hideBars(a: android.app.Activity) = androidx.core.view.WindowCompat.getInsetsController(a.window, a.window.decorView).run {
+            systemBarsBehavior = androidx.core.view.WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
+            hide(androidx.core.view.WindowInsetsCompat.Type.systemBars())
+        }
         fun open(a: android.app.Activity, type: String, id: String, video: String, stream: String?) {
             a.startActivity(android.content.Intent(a, PlayerActivity::class.java).putExtra("type", type).putExtra("id", id).putExtra("video", video)
                 .putExtra("stream", stream).addFlags(android.content.Intent.FLAG_ACTIVITY_NO_ANIMATION))

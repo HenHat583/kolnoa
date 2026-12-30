@@ -292,6 +292,9 @@ fun PlayerScreen(nav: NavHostController, type: String, id: String, videoId: Stri
                 val r = runCatching { Store.translatedSoFar(s.url, player.currentPosition / 1000.0) }.getOrNull() ?: break
                 got = (r["cues"] as? kotlinx.serialization.json.JsonArray)?.let(::toCues) ?: got
                 r.str("by")?.let { autoBy = it }
+                // A weaker engine did part of it (the key busy or out of quota): said once, the menu names it too.
+                if (r.bool("done") && r.bool("free") && (r["engines"] as? kotlinx.serialization.json.JsonArray)?.isNotEmpty() == true)
+                    android.widget.Toast.makeText(ctx, "חלק מהכתוביות תורגמו בתרגום החינמי (Gemini עמוס). יתורגם שוב בפתיחה הבאה.", android.widget.Toast.LENGTH_LONG).show()
                 if (r.bool("done") || r.str("error") != null) break
                 cues = got
                 delay(if (got.isEmpty()) 700 else 2000) // (the first lines are on screen as soon as they exist)
@@ -609,6 +612,8 @@ fun PlayerScreen(nav: NavHostController, type: String, id: String, videoId: Stri
     val root = remember { FocusRequester() }
     val playBtn = remember { FocusRequester() }
     LaunchedEffect(controls) { runCatching { if (controls && tv) playBtn.requestFocus() else root.requestFocus() } }
+    // Phone: the bars a swipe or a menu brought back go again once the controls hide or the menu closes.
+    LaunchedEffect(controls, menu) { if (!tv && (!controls || menu == null)) (ctx.findActivity() as? com.kolnoa.app.PlayerActivity)?.let { com.kolnoa.app.PlayerActivity.hideBars(it) } }
     val swipe = remember { SwipeLevel() }
     val seekBy = { d: Long -> player.seekTo((player.currentPosition + d).coerceIn(0, if (player.duration > 0) player.duration - 1000 else Long.MAX_VALUE)); bump() }
     val toggle = { if (player.isPlaying) player.pause() else player.play(); bump() }

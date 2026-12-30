@@ -19,3 +19,13 @@ test('the subtitle menu names the engine that translated a file', () => {
   assert.equal(byLabel({ engines: [{ provider: 'deepl', model: '' }] }), 'עברית · DeepL');
   assert.equal(byLabel(null), 'עברית · תרגום אוטומטי');
 });
+
+test('a busy key is asked again, a refused one is not; broken Hebrew acronyms in JSON still parse', async () => {
+  const { isFatal, json } = await import('./translate.js');
+  assert.equal(isFatal({ status: 429, msg: 'quotaId GenerateRequestsPerMinutePerProjectPerModel-FreeTier' }), false);
+  assert.equal(isFatal({ status: 503, msg: 'high demand' }), false);
+  assert.equal(isFatal({ status: 429, msg: 'GenerateRequestsPerDayPerProjectPerModel-FreeTier' }), true);
+  assert.equal(isFatal({ status: 429, msg: 'Quota exceeded for metric: x, limit: 0, model: gemini-3.1-pro' }), true);
+  assert.equal(isFatal({ status: 404, msg: 'no longer available' }), true);
+  assert.equal(json('```json\n{"texts":[{"index":0,"text":"ביה"ס"}]}\n```').texts[0].text, 'ביה״ס');
+});

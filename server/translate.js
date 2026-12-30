@@ -1,7 +1,8 @@
 // Machine translation of subtitle cues into Hebrew, for titles that have no Hebrew subtitles made by people.
 // The viewer's own translation API keys (Settings: any LLM provider, told by the key, server/providers.js; or DeepL), the
-// first that works, with the native-Hebrew subtitle translator prompt of Hen's translate addon; Google's free web
-// endpoint when there is no key or every key fails.
+// first that works; Google's free web endpoint when there is no key or every key fails (the subtitle menu says so).
+// Each request knows the work (Cinemeta meta, a series-wide name glossary with genders, the 10 lines before), and each
+// chunk's Hebrew is checked by a second request that fixes lines only (1.4.5).
 // A file is translated in big chunks from where the viewer is first (the first chunk is small, so Hebrew shows within
 // seconds), the rest fills in behind; finished translations by a key are kept on disk (the subtitle cache, counted apart).
 import fs from 'node:fs';
@@ -12,7 +13,6 @@ import { isLocalUrl, engineNoRealSubs, inRounds } from './subtitle-quota.js';
 import { chat, deepl, isLlm, modelOf, PROVIDERS } from './providers.js';
 
 const NIQQUD = /[֑-ׇ]/g; // vowel points machine translators sometimes add ("בַּיִת"); subtitles never have them
-const FALLBACK_MODEL = 'gemini-2.5-flash-lite'; // Gemini's free tier: its own (small) quota when flash is busy
 const FIRST = 20, CHUNK = 220; // lines: a fast first chunk, then 2 requests for the rest of a ~400-line episode
 const DIR = path.join(DATA, 'subtitle-cache', 'he-auto'), KEEP = 20;
 
@@ -32,57 +32,174 @@ async function google(texts) {
   return out;
 }
 
-// ---- LLMs: the prompt of Hen's translate addon (stremio-translate-subtitle-by-geanpn translateProvider.js)
-const PERSONA = 'You are a world-class native-Hebrew subtitle translator with 15+ years of professional and fansub experience: deep command of on-screen dialogue, subtext, wordplay, emotion, pacing and localization nuance. You are equally fluent in anime conventions (honorifics, otaku slang, shonen/seinen/slice-of-life/isekai/romcom/psychological dialogue patterns, onomatopoeia, Japanese cultural references) and in live-action drama, crime, comedy, sci-fi, fantasy, period pieces, sitcoms and procedurals from any country, including their dialects, registers and legal/medical/police/military/religious terminology.';
-const GUIDELINES = `Translation guidelines:
-${PERSONA}
-- This is one chunk of a larger episode/movie. Keep character names, terminology, recurring phrases and catchphrases consistent with how they would naturally appear elsewhere in the same work.
-- Convey meaning naturally — never translate word-for-word. Idioms, slang, jokes, sarcasm and irony become natural Hebrew equivalents that land the same way; if a phrase doesn't work literally, translate the effect, not the words.
-- Proper nouns (character names, places, named techniques, abilities, ranks, organizations): transliterate them consistently into Hebrew or keep the widely-known original form. Never translate them literally.
-- Match each speaker's tone, register and personality (casual, formal, angry, playful, professional, crude, etc.). Match the strength of profanity/slang to what a native Hebrew audience would expect — don't over-soften or overdo it.
-- If this is anime: keep honorifics (-kun, -chan, -senpai, -sama, etc.) either naturally localized or transliterated when they matter to character dynamics, and keep Japanese-origin terms, attack/technique names and onomatopoeia consistent. Don't strip the show's Japanese feel.
-- If this is NOT anime: do not introduce Japanese honorifics, anime fansub style or otaku slang that isn't present in the source. Preserve the show's own cultural setting (American, British, Korean, etc.) and register (street, legal, military, clergy, academic, period). If a character has an accent or dialect, convey their voice through natural word choice, not by caricaturing the accent.
-- Infer speaker and addressee gender from context and use correctly gendered Hebrew verbs/adjectives. Use natural Hebrew punctuation and phrasing — avoid stiff, literal "translationese."
-- Keep subtitles concise and readable on screen (ideally up to 2 short lines); preserve the line breaks (\\n) inside each entry.
-- Before finalizing, mentally re-check each translation against the original: fix awkward phrasing, inconsistent terminology, overly literal lines, or anything too long to read comfortably.
+// ---- LLMs. Each request carries the work's context (title, synopsis, genre, era, the episode's name glossary with
+// genders) and the 10 lines before the chunk; a second request per chunk checks the Hebrew and fixes lines only.
+const GUIDELINES = `You are a top native-Israeli subtitle translator (Hebrew fansub and broadcast experience, anime and live action).
+Write the way Israelis actually talk today, not translationese:
+- Translate meaning, never word for word. Idioms, slang, jokes and insults become natural Hebrew that lands the same way.
+- Profanity as strong as the source, not stronger or softer.
+- Spoken register for dialogue: casual speech stays casual ("תסתכל/י", "מה קורה", "די כבר", "יאללה"), formal or period narration may be literary. Never stiff ("הבט", "הנך", "אנוכי") unless the character is formal.
+- Short lines that can be read in a second or two: drop filler, keep at most 2 short lines, keep the \\n line breaks of each entry.
+- Correct modern spelling without niqqud (כתיב מלא: "תקווה", "שמיים", "אנחנו"). Every word must be a real Hebrew word; re-read each line for typos.
+- Gender: verbs, adjectives and "you" agree with the speaker and the addressee (use the glossary's genders; when unknown, infer from context).
+- Names: always the glossary's Hebrew spelling, the same in every line. Nicknames that are words keep their nickname sense as the glossary says. Japanese honorifics only if the source has them.
+- Keep the formatting tags (<i>, <b>, <u>) exactly around the matching words. Music notes and sound labels stay short.
+- Acronyms take the Hebrew gershayim ״ (ביה״ס), never a bare " inside the JSON.
 - Never merge, split, add or drop entries.`;
 
-async function llm(texts, c, title) {
-  const context = title ? `The dialogue is from "${title}".` : '';
-  const prompt = `Translate each subtitle in the "texts" array of the JSON object below into natural, fluent Hebrew. ${context}\n\n${GUIDELINES}\n\n**Output requirements:**\n- Valid JSON object with the same structure as the input: {"texts": [{"index": <original index>, "text": "<Hebrew translation>"}]}\n- Exactly ${texts.length} elements, indices 0 to ${texts.length - 1}\n\nInput:\n${JSON.stringify({ texts: texts.map((text, index) => ({ index, text })) })}\n`;
-  const ask = async (model) => {
-    const text = await chat({ ...c, model }, prompt);
-    // Answers without JSON mode (Claude, some custom servers) may wrap the object in prose or a code fence.
-    const got = (JSON.parse(text.slice(text.indexOf('{'), text.lastIndexOf('}') + 1)).texts || []).map((x) => (typeof x === 'string' ? { text: x } : x));
-    // By index when the indices are the ones asked for (some answers count from 1), else in order when the count matches.
-    const byIndex = new Map(got.map((x) => [Number(x.index), x.text]));
-    let list = texts.map((_, i) => byIndex.get(i));
-    if (list.some((t) => typeof t !== 'string') && got.length === texts.length) list = got.map((x) => x.text);
-    // A line or two missing from a big chunk: those are asked again (viaKey), not the whole chunk.
-    const missing = list.filter((t) => typeof t !== 'string').length;
-    if (missing > Math.max(2, texts.length / 10)) throw new Error(`${c.provider} answered ${got.length} of ${texts.length} lines`);
-    list.model = model; // the one that answered (flash-lite when flash was busy)
-    return list;
-  };
-  // Busy (429: Gemini's free tier allows 10 a minute; 503: overloaded): Gemini flash-lite (its own, small daily quota)
-  // at once, then the model again after 15 s (the minute's quota back), then once more. Then the next key / free one.
-  const model = modelOf(c), lite = c.provider === 'gemini' && model === 'gemini-2.5-flash';
-  for (let attempt = 1; ; attempt++) {
-    try { return await ask(attempt % 2 || !lite ? model : FALLBACK_MODEL); } catch (e) {
-      if (attempt >= 4 || [400, 401, 402, 403, 404, 456].includes(e.status)) throw e;
-      await new Promise((r) => setTimeout(r, attempt === 2 ? 15000 : 300));
+const strip = (t) => String(t).replace(/<[^>]+>/g, '').replace(/[‪-‮‏]/g, '');
+// Hebrew acronyms (ביה"ס, צה"ל) put a bare quote inside a JSON string: read as gershayim (״) when the JSON breaks.
+export const json = (text) => {
+  const t = text.slice(text.indexOf('{'), text.lastIndexOf('}') + 1);
+  try { return JSON.parse(t); } catch { return JSON.parse(t.replace(/([\u05D0-\u05EA])"(?=[\u05D0-\u05EA])/g, '$1״')); }
+};
+const warned = new Set(), refused = new Set();
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+// Refused for good (this job): auth, no such model, a day's quota spent, a model the key has no quota for at all (Gemini
+// Pro on the free tier: "limit: 0"). A minute's quota (429 PerMinute) or an overloaded model (503) is only busy.
+export const isFatal = (e) => [400, 401, 402, 403, 404, 456].includes(e.status) || e.status === 429 && /PerDay|limit: 0\b|insufficient_quota|credit/i.test(e.msg || '');
+
+/**
+ * One request with backoff: busy (429 a minute's quota, 503 overloaded, network) is asked again after 4, 10, 20, 40 s
+ * (or the wait Gemini names), never silently a weaker model. Quality Best: the key's own (Fast) model when Best stays busy.
+ */
+async function ask(c, prompt, think = false) {
+  const models = [modelOf(c), ...(c.fast && c.fast !== modelOf(c) ? [c.fast] : [])];
+  let last;
+  for (const model of models) {
+    if (refused.has(c.key + model) && model !== models.at(-1)) continue; // (refused for good once: not asked again while the engine runs)
+    // (Best on its Fast model: that model thinks a little, the Best that is possible on this key)
+    if (model !== models[0]) { think = true; if (!warned.has(c.key + model)) { warned.add(c.key + model); console.warn('[translate]', modelOf(c), 'refused:', String(last?.msg || last?.message).slice(0, 100), '- Best on', model); } }
+    for (let attempt = 0; attempt < 5; attempt++) {
+      try { const text = await chat({ ...c, model }, prompt, { think }); return { text, model }; } catch (e) {
+        last = e;
+        if (isFatal(e)) { if (model !== models.at(-1) && ![401, 403].includes(e.status)) { refused.add(c.key + model); break; } throw e; }
+        if (attempt === 4) break;
+        const named = +(String(e.msg || '').match(/retryDelay\W+(\d+)s/) || [])[1];
+        await sleep(Math.min(60, named || [4, 10, 20, 40][attempt]) * 1000);
+      }
     }
   }
+  throw last;
 }
-const ARABIC = /[\u0600-\u06FF]/; // without thinking, flash now and then slips an Arabic word into a Hebrew line
 
-/** One key's translation: DeepL line for line, an LLM with the odd line that came back in mixed script asked once more. */
-async function viaKey(texts, c, title) {
+/** The context block of a request: the work, its glossary and the lines just before. */
+function contextOf(ctx, before = []) {
+  const m = ctx.meta || {}, out = [];
+  if (ctx.title || m.name) out.push(`Work: "${m.name || ctx.title}"${m.year ? ` (${m.year})` : ''}${m.genres?.length ? `, ${m.genres.join(', ')}` : ''}.`);
+  if (m.description) out.push(`Synopsis: ${m.description}`);
+  if (m.episode) out.push(`This episode: ${m.episode}`);
+  if (ctx.gloss?.setting) out.push(`Setting and tone: ${ctx.gloss.setting}`);
+  if (ctx.gloss?.names?.length) out.push(`Glossary (use exactly these Hebrew forms and genders):\n${ctx.gloss.names.map((n) => `- ${n.en} = ${n.he}${n.gender ? ` (${n.gender})` : ''}${n.note ? `: ${n.note}` : ''}`).join('\n')}`);
+  if (before.length) out.push(`The lines just before this chunk (context only, don't translate):\n${before.map((x) => `${strip(x.en)}${x.he ? ` => ${strip(x.he)}` : ''}`).join('\n')}`);
+  return out.join('\n\n');
+}
+
+async function llm(texts, c, ctx, before) {
+  const prompt = `Translate each subtitle in the "texts" array into Hebrew.\n\n${contextOf(ctx, before)}\n\n${GUIDELINES}\n\nAnswer with a JSON object only: {"texts": [{"index": <index>, "text": "<Hebrew>"}]}, exactly ${texts.length} elements, indices 0 to ${texts.length - 1}.\n\nInput:\n${JSON.stringify({ texts: texts.map((text, index) => ({ index, text })) })}\n`;
+  // A little thinking (Gemini Flash: "low"): measured on a real episode, far fewer wrong words for a few seconds more.
+  let { text, model } = await ask(c, prompt, true);
+  try { json(text); } catch { ({ text, model } = await ask(c, prompt, true)); } // a broken answer: asked once more
+  // Answers without JSON mode (Claude, some custom servers) may wrap the object in prose or a code fence.
+  const got = (json(text).texts || []).map((x) => (typeof x === 'string' ? { text: x } : x));
+  // By index when the indices are the ones asked for (some answers count from 1), else in order when the count matches.
+  const byIndex = new Map(got.map((x) => [Number(x.index), x.text]));
+  let list = texts.map((_, i) => byIndex.get(i));
+  if (list.some((t) => typeof t !== 'string') && got.length === texts.length) list = got.map((x) => x.text);
+  // A line or two missing from a big chunk: those are asked again (viaKey), not the whole chunk.
+  const missing = list.filter((t) => typeof t !== 'string').length;
+  if (missing > Math.max(2, texts.length / 10)) throw new Error(`${c.provider} answered ${got.length} of ${texts.length} lines`);
+  list.model = model;
+  return list;
+}
+
+/**
+ * The QA pass: the Hebrew back with the English; every line comes back, corrected where needed (asked line by line: a
+ * "list only the fixes" answer misses most of them in a big chunk). [{i, text}] for the lines that changed.
+ */
+export async function review(texts, he, c, ctx) {
+  const prompt = `You are a strict Israeli subtitle editor proofreading a Hebrew translation line by line.\n\n${contextOf(ctx)}\n\nFor EVERY line, compare the Hebrew with the English and output the final Hebrew. Fix: spelling mistakes and non-words, words that don't fit (a wrong verb, a false friend), grammar and prepositions (את/איתך/אותך, ל/ב), gender agreement of verbs, adjectives and "you" (glossary genders), names not spelled as in the glossary, stiff or literal phrasing an Israeli wouldn't say, lines too long to read. If a line is already good, output it unchanged. Keep the meaning, the formatting tags and the \\n breaks.\n\nAnswer with a JSON object only: {"texts": [{"index": <index>, "text": "<final Hebrew>"}]}, exactly ${texts.length} elements.\n\nInput:\n${JSON.stringify({ lines: texts.map((en, index) => ({ index, en, he: he[index] })) })}\n`;
+  const { text } = await ask(c, prompt, true);
+  const norm = (t) => strip(t).replace(/\s+/g, ' ').trim();
+  return (json(text).texts || []).filter((f) => Number.isInteger(+f.index) && typeof he[+f.index] === 'string' && typeof f.text === 'string' && f.text.trim()
+    && !ARABIC.test(f.text) && norm(f.text) !== norm(he[+f.index]) && f.text.length < 3 * Math.max(20, he[+f.index].length)).map((f) => ({ i: +f.index, text: f.text }));
+}
+
+/** The episode's glossary: characters (Hebrew spelling, gender), recurring terms, setting and tone; the series' kept one first. */
+async function glossary(cues, c, ctx) {
+  const kept = ctx.gloss?.names || [];
+  const dialogue = cues.map((x) => strip(x.text).replace(/\n/g, ' ')).join('\n').slice(0, 30000);
+  const prompt = `Prepare a Hebrew subtitle glossary for this episode.\n\n${contextOf({ ...ctx, gloss: null })}\n${ctx.meta?.cast?.length ? `\nCast (actors): ${ctx.meta.cast.join(', ')}\n` : ''}${kept.length ? `\nAlready decided for this series (keep these exactly, add new ones):\n${kept.map((n) => `- ${n.en} = ${n.he} (${n.gender || '?'})`).join('\n')}\n` : ''}
+List every character name, nickname and recurring proper noun or term in the dialogue: its standard Hebrew spelling (transliterate names the way Israeli fans and dubs write them; nicknames that are words, like "Cabbage", get their Hebrew meaning when the show uses them as nicknames), and each character's gender. Also one line on setting, era and how the characters talk (register).
+
+Answer with a JSON object only: {"setting": "...", "names": [{"en": "...", "he": "...", "gender": "male|female|group|unknown", "note": "<few words, optional>"}]}
+
+Dialogue:\n${dialogue}\n`;
+  const { text } = await ask(c, prompt, true);
+  const g = json(text), names = [...kept];
+  // (a Hebrew form in another script now and then: left out, the translation decides then)
+  for (const n of g.names || []) if (n?.en && /^[\u05D0-\u05EA'"״׳\s.-]+$/.test(n?.he || '') && !names.some((k) => k.en.toLowerCase() === String(n.en).toLowerCase())) names.push({ en: String(n.en), he: String(n.he), gender: n.gender, note: n.note });
+  return { setting: ctx.gloss?.setting || g.setting || '', names: names.slice(0, 80) };
+}
+
+// The work's meta (Cinemeta, by the IMDb id of the episode / film; no subtitle quota), kept while the engine runs.
+const metas = new Map();
+async function metaOf(video, title) {
+  const m = String(video || '').match(/^(tt\d+)(?::(\d+):(\d+))?/);
+  if (!m) return { name: title };
+  if (!metas.has(m[1])) {
+    metas.set(m[1], (async () => {
+      for (const type of m[2] ? ['series', 'movie'] : ['movie', 'series']) {
+        const r = await fetch(`https://v3-cinemeta.strem.io/meta/${type}/${m[1]}.json`, { signal: AbortSignal.timeout(8000) }).catch(() => null);
+        const d = (await r?.json().catch(() => null))?.meta;
+        if (d?.name) return d;
+      }
+      return null;
+    })());
+  }
+  const d = await metas.get(m[1]) || {};
+  const ep = m[2] && (d.videos || []).find((v) => v.season === +m[2] && (v.episode ?? v.number) === +m[3]);
+  return { name: d.name || title, year: d.year || d.releaseInfo, genres: d.genres || d.genre, description: d.description, cast: d.cast, series: m[1],
+    episode: ep ? `S${m[2]}E${m[3]} "${ep.name || ep.title || ''}": ${ep.overview || ep.description || ''}`.slice(0, 1200) : '' };
+}
+
+// The series' glossary on disk (subtitle-cache/glossary, the last 30 series): one Hebrew spelling for a name in every episode.
+const GLOSS = path.join(DATA, 'subtitle-cache', 'glossary');
+const glossFile = (id) => path.join(GLOSS, `${id.replace(/\W/g, '_')}.json`);
+const readGloss = (id) => { try { return JSON.parse(fs.readFileSync(glossFile(id), 'utf8')); } catch { return null; } };
+function keepGloss(id, g) {
+  try {
+    fs.mkdirSync(GLOSS, { recursive: true });
+    fs.writeFileSync(glossFile(id), JSON.stringify(g));
+    const all = fs.readdirSync(GLOSS).map((n) => path.join(GLOSS, n)).map((f) => [f, fs.statSync(f).mtimeMs]).sort((a, b) => b[1] - a[1]);
+    for (const [f] of all.slice(30)) fs.rmSync(f, { force: true });
+  } catch {}
+}
+
+/** The context of a job: meta, then the glossary (kept for the series, extended by this episode). Never fails. */
+async function prepare(job, c, title, video) {
+  const ctx = { title, meta: await metaOf(video, title).catch(() => ({ name: title })) };
+  const id = ctx.meta.series || (title && `t-${title}`);
+  ctx.gloss = id ? readGloss(id) : null;
+  if (c && isLlm(c.provider) && !(ctx.gloss?.videos || []).includes(video || job.hash)) {
+    try {
+      const g = await glossary(job.cues, c, ctx);
+      ctx.gloss = { ...g, videos: [...(ctx.gloss?.videos || []), video || job.hash].slice(-50) };
+      if (id) keepGloss(id, ctx.gloss);
+    } catch (e) { console.warn('[translate] glossary', String(e.message).slice(0, 120)); }
+  }
+  return ctx;
+}
+
+const ARABIC = /[؀-ۿ]/; // without thinking, flash now and then slips an Arabic word into a Hebrew line
+
+/** One key's translation: DeepL line for line; an LLM with the odd line that came back in mixed script asked once more. */
+async function viaKey(texts, c, ctx, before) {
   if (!isLlm(c.provider)) return deepl(c, texts);
-  const list = await llm(texts, c, title);
+  const list = await llm(texts, c, ctx, before);
   const bad = list.flatMap((t, i) => (typeof t !== 'string' || ARABIC.test(t) ? [i] : []));
   if (bad.length) {
-    const fixed = await llm(bad.map((i) => texts[i]), c, title).catch(() => google(bad.map((i) => texts[i])));
+    const fixed = await llm(bad.map((i) => texts[i]), c, ctx).catch(() => google(bad.map((i) => texts[i])));
     bad.forEach((i, j) => { if (typeof fixed[j] === 'string' && (!ARABIC.test(fixed[j]) || typeof list[i] !== 'string')) list[i] = fixed[j]; });
   }
   return list;
@@ -120,7 +237,9 @@ export const rtl = (text) => String(text).split('\n').map((l) => {
 
 // ---- jobs: one per source file, shared by every client and the warm-ups
 const jobs = new Map(), byVideo = new Map();
-const hashOf = (cues) => crypto.createHash('sha1').update(JSON.stringify(cues.map((c) => [c.start, c.end, c.text]))).digest('hex');
+// v2 (1.4.5): files of the old pipeline (no context, no check) are translated again when opened; Fast and Best apart.
+const VERSION = 'v2';
+const hashOf = (cues, tier) => crypto.createHash('sha1').update(VERSION + tier + JSON.stringify(cues.map((c) => [c.start, c.end, c.text]))).digest('hex');
 const fileOf = (hash) => path.join(DIR, `${hash}-he-auto.json`);
 
 function keep(file, data) {
@@ -138,7 +257,7 @@ function nextChunk(job) {
   const n = job.cues.length;
   let at = job.cues.findIndex((c) => c.end >= job.from);
   if (at < 0) at = 0;
-  const free = (i) => job.out[i] == null && !job.busy[i]; // (a previewed line is busy until the key's comes)
+  const free = (i) => !job.src[i] || job.src[i] === 'preview' ? !job.busy[i] : false; // (a previewed line still needs the key's)
   let i = at;
   while (i < n && !free(i)) i++;
   if (i >= n) { i = 0; while (i < n && !free(i)) i++; }
@@ -151,35 +270,63 @@ function nextChunk(job) {
   return idx;
 }
 
-// The keys to try, in order: { provider, key, model, baseUrl }[]; a key that fails a chunk is left for this job.
+const clean = (t) => rtl(String(t).replace(NIQQUD, ''));
+
+// The keys to try, in order: { provider, key, model, baseUrl }[]. A key that is refused (invalid, out of its daily quota)
+// is left for this job; a key that is only busy is asked again with backoff, and a chunk it still can't do is shown in the
+// free translator's words, asked of the key once more at the end, and named in the subtitle menu if that fails too.
 async function run(job, keys, title, video) {
   const live = [...keys];
-  const worker = async () => {
-    for (let idx; (idx = nextChunk(job));) {
-      const texts = idx.map((k) => job.cues[k].text);
-      // The first chunk shows at once in the free translator's words (~1 s); the key's replace them seconds later.
-      if (live.length && idx.length === FIRST && !job.previewed) {
-        job.previewed = true;
-        google(texts).then((g) => idx.forEach((k, j) => { if (job.out[k] == null && typeof g[j] === 'string') job.out[k] = rtl(g[j].replace(NIQQUD, '')); }), () => {});
+  // The first lines show at once in the free translator's words (~1 s) while the context is prepared; the key's replace them.
+  if (live.length) {
+    let at = Math.max(0, job.cues.findIndex((c) => c.end >= job.from));
+    const idx = []; for (let k = at; k < job.cues.length && idx.length < FIRST; k++) idx.push(k);
+    google(idx.map((k) => job.cues[k].text)).then((g) => idx.forEach((k, j) => { if (job.out[k] == null && typeof g[j] === 'string') { job.out[k] = clean(g[j]); job.src[k] = 'preview'; } }), () => {});
+  }
+  const ctx = await prepare(job, live.find((c) => isLlm(c.provider)), title, video);
+  job.glossary = ctx.gloss?.names?.length || 0;
+  // Running context: the 10 lines before a chunk, with the key's Hebrew where it is done.
+  const before = (i0) => job.cues.slice(Math.max(0, i0 - 10), i0).map((c, j) => { const k = Math.max(0, i0 - 10) + j; return { en: c.text, he: job.src[k] === 'key' ? job.out[k] : null }; });
+  const chunk = async (idx) => {
+    const texts = idx.map((k) => job.cues[k].text);
+    let got, c;
+    while (!got && live.length) {
+      c = live[0];
+      try { got = await viaKey(texts, c, ctx, before(idx[0])); used(job, c.provider, got.model || modelOf(c)); } catch (e) {
+        console.warn('[translate]', c.provider, String(e.message).slice(0, 160), isFatal(e) ? '- next key' : '- busy: the free translator for now for', idx.length, 'lines');
+        if (!isFatal(e)) break;
+        if (live[0] === c) live.shift();
       }
-      let got;
-      while (!got && live.length) {
-        const c = live[0];
-        try { got = await viaKey(texts, c, title); used(job, c.provider, got.model || modelOf(c)); } catch (e) {
-          console.warn('[translate]', c.provider, String(e.message).slice(0, 120), '- next key or the free translator for', idx.length, 'lines');
-          if (live[0] === c) live.shift();
-        }
-      }
-      if (!got) { job.degraded = job.by.free = true; got = await google(texts); }
-      idx.forEach((k, j) => { job.out[k] = rtl(String(got[j] ?? job.cues[k].text).replace(NIQQUD, '')); job.busy[k] = false; });
     }
+    if (!got) {
+      got = await google(texts);
+      idx.forEach((k, j) => { if (job.src[k] !== 'key') { job.out[k] = clean(got[j] ?? job.cues[k].text); job.src[k] = 'free'; } job.busy[k] = false; });
+      return false;
+    }
+    idx.forEach((k, j) => { job.out[k] = clean(got[j] ?? job.cues[k].text); job.src[k] = 'key'; job.busy[k] = false; });
+    // The QA pass: one request more per chunk, line-level corrections only.
+    if (isLlm(c.provider)) {
+      try {
+        const fixes = await review(texts, got, c, ctx);
+        for (const f of fixes) job.out[idx[f.i]] = clean(f.text);
+        job.fixed += fixes.length;
+      } catch (e) { console.warn('[translate] review', String(e.message).slice(0, 120)); }
+    }
+    return true;
   };
-  // Two at a time: the first chunk and the one after it start together; Gemini's free tier allows 10 requests a minute.
+  const worker = async () => { for (let idx; (idx = nextChunk(job));) await chunk(idx); };
+  // Two at a time: the first chunk and the one after it start together (Gemini's free tier allows 10 requests a minute).
   await Promise.all([worker(), worker()]);
+  // A second chance for the lines the free translator did while the key was busy.
+  const weak = () => job.out.flatMap((_, k) => (job.src[k] === 'key' ? [] : [k]));
+  for (let i = 0, w = weak(); live.length && i < w.length; i += CHUNK) await chunk(w.slice(i, i + CHUNK));
+  job.degraded = job.by.free = weak().length > 0;
   job.done = true;
   job.ms = Date.now() - job.t0;
-  console.log(`[translate] ${job.cues.length} lines in ${(job.ms / 1000).toFixed(1)} s (first chunk ${((job.firstMs || 0) / 1000).toFixed(1)} s)${job.degraded ? ', partly free translator' : ''} - ${byLabel(job.by)}`);
+  console.log(`[translate] ${job.cues.length} lines in ${(job.ms / 1000).toFixed(1)} s (first chunk ${((job.firstMs || 0) / 1000).toFixed(1)} s), glossary ${job.glossary}, ${job.fixed} lines fixed by the check${job.degraded ? `, ${weak().length} lines free translator` : ''} - ${byLabel(job.by)}`);
   if (!job.degraded) keep(fileOf(job.hash), { out: job.out, by: job.by });
+  // Partly by the free translator while a key was busy: the next opening (after 2 min) asks the key again.
+  else if (keys.length) setTimeout(() => { if (jobs.get(job.hash) === job) jobs.delete(job.hash); }, 120000).unref?.();
   remember(job, title, video);
 }
 
@@ -189,14 +336,13 @@ async function run(job, keys, title, video) {
  * film id: a warm-up's job for it is used when this exact file has none yet).
  */
 export function translation(cues, { keys = [], from = 0, title = '', video = '' } = {}) {
-  const hash = hashOf(cues);
+  const hash = hashOf(cues, keys[0]?.best ? 'best' : 'fast');
   let job = jobs.get(hash);
   if (!job && video && byVideo.has(video)) job = jobs.get(byVideo.get(video));
   if (!job) {
-    job = { hash, cues, out: new Array(cues.length).fill(null), busy: [], from, first: true, done: false, t0: Date.now(), by: { engines: [], free: false } };
+    job = { hash, cues, out: new Array(cues.length).fill(null), src: [], busy: [], fixed: 0, from, first: true, done: false, t0: Date.now(), by: { engines: [], free: false } };
     try {
       let kept = JSON.parse(fs.readFileSync(fileOf(hash), 'utf8'));
-      if (Array.isArray(kept)) kept = { out: kept, by: null }; // kept before 1.4.4: engine unknown
       if (kept.out?.length === cues.length) { job.out = kept.out; job.by = kept.by; job.done = true; fs.utimesSync(fileOf(hash), new Date(), new Date()); }
     } catch {}
     if (!job.done) {
