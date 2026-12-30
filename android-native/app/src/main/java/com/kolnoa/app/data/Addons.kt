@@ -30,7 +30,10 @@ data class Addon(val transportUrl: String, val manifest: J, val flags: J? = null
     fun supports(res: String, type: String, id: String? = null): Boolean {
         val r = resource(res) ?: return false
         val types = r.strs("types").ifEmpty { manifest.strs("types") }
-        val prefixes = if (r.containsKey("idPrefixes")) r.strs("idPrefixes") else if (manifest.containsKey("idPrefixes")) manifest.strs("idPrefixes") else null
+        // "idPrefixes": null (Wizdom, the translate addon) means any id, like missing: it was read as "no id", so those
+        // addons were never asked on phone and TV (1.4.6).
+        fun pre(o: J) = (o["idPrefixes"] as? kotlinx.serialization.json.JsonArray)?.let { o.strs("idPrefixes") }
+        val prefixes = pre(r) ?: pre(manifest)
         return type in types && (id == null || prefixes == null || prefixes.any { id.startsWith(it) })
     }
 
@@ -154,10 +157,15 @@ object Addons {
     suspend fun all(addons: List<Addon>, resource: String, type: String, id: String, extra: Map<String, String> = emptyMap(), onResult: suspend (Addon, J?) -> Unit) = coroutineScope {
         val list = addons.filter { it.supports(resource, type, id) }
         val (late, first) = if (resource == "subtitles") list.partition(::isLastResort) else emptyList<Addon>() to list
-        suspend fun ask(group: List<Addon>) = group.map { a ->
+        fun ask(group: List<Addon>) = group.map { a ->
             async { runCatching { fetch(a, resource, type, id, extra) }.getOrNull().also { onResult(a, it) } }
-        }.awaitAll()
-        val got = ask(first)
-        if (late.isNotEmpty() && first.indices.none { hasHumanHebrew(first[it], got[it]) }) ask(late)
+        }
+        // (a translate addon never has Hebrew made by people: the last resort doesn't wait for it, often on a home PC that
+        // a phone on 4G can't reach)
+        val asked = ask(first)
+        val decisive = first.indices.filter { !Regex("translat", RegexOption.IGNORE_CASE).containsMatchIn(first[it].name) }
+        val got = decisive.associateWith { asked[it].await() }
+        if (late.isNotEmpty() && decisive.none { hasHumanHebrew(first[it], got[it]) }) ask(late).awaitAll()
+        asked.awaitAll()
     }
 }

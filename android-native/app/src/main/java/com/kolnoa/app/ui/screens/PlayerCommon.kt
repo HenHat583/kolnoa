@@ -259,9 +259,24 @@ fun Immersive() {
         val act = view.context as? Activity
         val w = act?.window
         val c = w?.let { WindowCompat.getInsetsController(it, view) }
-        c?.hide(WindowInsetsCompat.Type.systemBars())
-        c?.systemBarsBehavior = WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
+        // 1.4.6: the player in the page's own window (Continue watching, a title's page, Downloads) was hidden once only,
+        // and Android (Samsung One UI above all) brings the status bar back after the turn, a menu, Recents or a swipe.
+        // Both windows now re-hide on focus back and on resume, draw under the bars and into the camera cutout.
+        val cutout = w?.attributes?.layoutInDisplayCutoutMode
+        if (w != null) {
+            WindowCompat.setDecorFitsSystemWindows(w, false)
+            if (android.os.Build.VERSION.SDK_INT >= 28) w.attributes = w.attributes.apply { layoutInDisplayCutoutMode = WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES }
+        }
+        if (act != null) com.kolnoa.app.PlayerActivity.hideBars(act)
+        val focus = android.view.ViewTreeObserver.OnWindowFocusChangeListener { if (it && act != null) com.kolnoa.app.PlayerActivity.hideBars(act) }
+        view.viewTreeObserver.addOnWindowFocusChangeListener(focus)
+        val owner = act as? androidx.lifecycle.LifecycleOwner
+        val resume = androidx.lifecycle.LifecycleEventObserver { _, e -> if (e == androidx.lifecycle.Lifecycle.Event.ON_RESUME && act != null) com.kolnoa.app.PlayerActivity.hideBars(act) }
+        owner?.lifecycle?.addObserver(resume)
         onDispose {
+            view.viewTreeObserver.takeIf { it.isAlive }?.removeOnWindowFocusChangeListener(focus)
+            owner?.lifecycle?.removeObserver(resume)
+            if (act !is com.kolnoa.app.PlayerActivity && cutout != null && android.os.Build.VERSION.SDK_INT >= 28) w.attributes = w.attributes.apply { layoutInDisplayCutoutMode = cutout }
             w?.let { it.attributes = it.attributes.apply { screenBrightness = WindowManager.LayoutParams.BRIGHTNESS_OVERRIDE_NONE } } // undo swipe brightness
             if (!tv && act != null) turnNow(act, false) // (already upright when left by Back)
             // (PlayerActivity: its next episode replaces this screen in the same window, which stays immersive)

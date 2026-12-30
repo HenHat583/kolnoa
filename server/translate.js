@@ -275,20 +275,32 @@ const clean = (t) => rtl(String(t).replace(NIQQUD, ''));
 // The keys to try, in order: { provider, key, model, baseUrl }[]. A key that is refused (invalid, out of its daily quota)
 // is left for this job; a key that is only busy is asked again with backoff, and a chunk it still can't do is shown in the
 // free translator's words, asked of the key once more at the end, and named in the subtitle menu if that fails too.
+/**
+ * Lines shown at once in the free translator's words (~1 s) until the key's replace them (1.4.6): the viewer's position
+ * when a job starts or is joined / seeked, and every chunk as the key starts on it. A key that is slow, busy (backoff,
+ * minutes on a free tier) or still preparing the glossary never leaves the screen without Hebrew.
+ */
+export function preview(job, idx) {
+  idx = idx.filter((k) => job.out[k] == null);
+  if (!idx.length) return Promise.resolve();
+  return google(idx.map((k) => job.cues[k].text)).then((g) => idx.forEach((k, j) => { if (job.out[k] == null && typeof g[j] === 'string') { job.out[k] = clean(g[j]); job.src[k] = 'preview'; } }), () => {});
+}
+const around = (job, from) => {
+  const at = Math.max(0, job.cues.findIndex((c) => c.end >= from)), idx = [];
+  for (let k = at; k < job.cues.length && idx.length < FIRST; k++) idx.push(k);
+  return idx;
+};
+
 async function run(job, keys, title, video) {
   const live = [...keys];
-  // The first lines show at once in the free translator's words (~1 s) while the context is prepared; the key's replace them.
-  if (live.length) {
-    let at = Math.max(0, job.cues.findIndex((c) => c.end >= job.from));
-    const idx = []; for (let k = at; k < job.cues.length && idx.length < FIRST; k++) idx.push(k);
-    google(idx.map((k) => job.cues[k].text)).then((g) => idx.forEach((k, j) => { if (job.out[k] == null && typeof g[j] === 'string') { job.out[k] = clean(g[j]); job.src[k] = 'preview'; } }), () => {});
-  }
+  if (live.length) preview(job, around(job, job.from));
   const ctx = await prepare(job, live.find((c) => isLlm(c.provider)), title, video);
   job.glossary = ctx.gloss?.names?.length || 0;
   // Running context: the 10 lines before a chunk, with the key's Hebrew where it is done.
   const before = (i0) => job.cues.slice(Math.max(0, i0 - 10), i0).map((c, j) => { const k = Math.max(0, i0 - 10) + j; return { en: c.text, he: job.src[k] === 'key' ? job.out[k] : null }; });
   const chunk = async (idx) => {
     const texts = idx.map((k) => job.cues[k].text);
+    preview(job, idx);
     let got, c;
     while (!got && live.length) {
       c = live[0];
@@ -299,8 +311,9 @@ async function run(job, keys, title, video) {
       }
     }
     if (!got) {
-      got = await google(texts);
-      idx.forEach((k, j) => { if (job.src[k] !== 'key') { job.out[k] = clean(got[j] ?? job.cues[k].text); job.src[k] = 'free'; } job.busy[k] = false; });
+      // (the free translator down too: what is shown stays, the lines are left for the second chance, never the whole job)
+      got = await google(texts).catch((e) => { console.warn('[translate] free translator', String(e.message).slice(0, 120)); return []; });
+      idx.forEach((k, j) => { if (job.src[k] !== 'key') { if (typeof got[j] === 'string') { job.out[k] = clean(got[j]); job.src[k] = 'free'; } else job.src[k] = 'failed'; } job.busy[k] = false; });
       return false;
     }
     idx.forEach((k, j) => { job.out[k] = clean(got[j] ?? job.cues[k].text); job.src[k] = 'key'; job.busy[k] = false; });
@@ -354,7 +367,9 @@ export function translation(cues, { keys = [], from = 0, title = '', video = '' 
     if (jobs.size > 30) jobs.delete(jobs.keys().next().value);
   }
   if (video) { byVideo.set(video, job.hash); if (byVideo.size > 100) byVideo.delete(byVideo.keys().next().value); }
-  if (!job.done && from) job.from = from; // a seek: what is next from there goes first
+  // A seek, or a job joined later (a card's warm-up started at 0:00): what is next from there goes first, and its lines
+  // show at once in the free translator's words.
+  if (!job.done && from && Math.abs(from - job.from) > 5) { job.from = from; if (keys.length) preview(job, around(job, from)); }
   job.promise ??= Promise.resolve();
   return job;
 }

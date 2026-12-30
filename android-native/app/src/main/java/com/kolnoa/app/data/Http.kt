@@ -25,6 +25,7 @@ object Http {
         .readTimeout(60, TimeUnit.SECONDS)
         .build()
 
+    private val subtitleClient by lazy { client.newBuilder().connectTimeout(5, TimeUnit.SECONDS).build() }
     private val JSON = "application/json".toMediaType()
 
     private suspend fun Call.await(): Response = suspendCancellableCoroutine { c ->
@@ -40,7 +41,8 @@ object Http {
         headers.forEach { (k, v) -> b.header(k, v) }
         val rb = body?.toString()?.toRequestBody(JSON) ?: if (method == "GET" || method == "DELETE") null else "".toRequestBody(JSON)
         b.method(method, rb)
-        val res = client.newCall(b.build()).await()
+        // Subtitle addons: 5 s to connect (an addon on a home PC, unreachable on 4G, held the whole list for 15 s).
+        val res = (if (subtitleAddon) subtitleClient else client).newCall(b.build()).await()
         val text = withContext(Dispatchers.IO) { res.body?.string().orEmpty() }
         val parsed = runCatching { json.parseToJsonElement(text) }.getOrNull()
         if (subtitleAddon) {

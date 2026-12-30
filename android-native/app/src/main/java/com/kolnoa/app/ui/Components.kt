@@ -1,5 +1,7 @@
 package com.kolnoa.app.ui
 
+import com.kolnoa.app.ui.screens.findActivity
+
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.interaction.collectIsDraggedAsState
 import androidx.compose.foundation.interaction.collectIsPressedAsState
@@ -384,7 +386,16 @@ fun Modifier.onTap(f: () -> Unit) = composed { val now by rememberUpdatedState(f
 @Composable
 fun BareWindow() {
     val w = (LocalView.current.parent as? DialogWindowProvider)?.window
-    SideEffect { w?.setDimAmount(0f); w?.setWindowAnimations(0) }
+    val host = androidx.compose.ui.platform.LocalContext.current.findActivity()?.window
+    SideEffect {
+        w?.setDimAmount(0f); w?.setWindowAnimations(0)
+        // Over a full-screen player (its bars hidden) the menu's own window keeps them hidden too (OLED, 1.4.6).
+        if (w != null && host != null && androidx.core.view.ViewCompat.getRootWindowInsets(host.decorView)?.isVisible(androidx.core.view.WindowInsetsCompat.Type.statusBars()) == false)
+            androidx.core.view.WindowCompat.getInsetsController(w, w.decorView).run {
+                systemBarsBehavior = androidx.core.view.WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
+                hide(androidx.core.view.WindowInsetsCompat.Type.systemBars())
+            }
+    }
 }
 
 /** Choices and options: in from the right on a TV, where the picture stays in view; up from the bottom on a phone. It leaves

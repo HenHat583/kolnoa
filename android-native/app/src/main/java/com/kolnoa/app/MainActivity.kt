@@ -55,6 +55,7 @@ class PlayerActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
+        androidx.core.view.WindowCompat.setDecorFitsSystemWindows(window, false)
         window.attributes = window.attributes.apply {
             rotationAnimation = android.view.WindowManager.LayoutParams.ROTATION_ANIMATION_JUMPCUT
             if (android.os.Build.VERSION.SDK_INT >= 28) layoutInDisplayCutoutMode = android.view.WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES
@@ -87,10 +88,17 @@ class PlayerActivity : ComponentActivity() {
     }
 
     companion object {
-        /** Status and navigation bars hidden (a swipe shows them for a moment). */
-        fun hideBars(a: android.app.Activity) = androidx.core.view.WindowCompat.getInsetsController(a.window, a.window.decorView).run {
-            systemBarsBehavior = androidx.core.view.WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
-            hide(androidx.core.view.WindowInsetsCompat.Type.systemBars())
+        /** Status and navigation bars (and the gesture pill) hidden; a swipe shows them for a moment. Also called before
+         *  the window is attached (onCreate): posted once more so it applies to the attached window. */
+        fun hideBars(a: android.app.Activity) {
+            val hide = {
+                androidx.core.view.WindowCompat.getInsetsController(a.window, a.window.decorView).run {
+                    systemBarsBehavior = androidx.core.view.WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
+                    hide(androidx.core.view.WindowInsetsCompat.Type.systemBars())
+                }
+            }
+            hide()
+            a.window.decorView.post(hide)
         }
         fun open(a: android.app.Activity, type: String, id: String, video: String, stream: String?) {
             a.startActivity(android.content.Intent(a, PlayerActivity::class.java).putExtra("type", type).putExtra("id", id).putExtra("video", video)

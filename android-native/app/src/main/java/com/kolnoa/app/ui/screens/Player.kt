@@ -120,6 +120,7 @@ private data class Sub(val url: String, val lang: String, val origin: String, va
 private val TRANSLATOR = Regex("translat", RegexOption.IGNORE_CASE)
 const val AUTO_HE = "עברית · תרגום אוטומטי" // the engine's; the menu shows which engine translated it once it says (autoBy)
 private const val HOME_ADDON = "עברית · תוסף התרגום הביתי" // Hen's translate addon on his PC
+private val DRIFT = listOf(0 to 0, 3 to 2, -2 to 3, -3 to -2, 2 to -3)
 private fun skipLabel(kind: String) = when (kind) { "recap" -> "Skip recap"; "credits" -> "Skip credits"; else -> "Skip intro" }
 
 /**
@@ -236,6 +237,8 @@ fun PlayerScreen(nav: NavHostController, type: String, id: String, videoId: Stri
     var subSel by remember { mutableStateOf<Sub?>(null) }
     var cues by remember { mutableStateOf<List<SubCue>>(emptyList()) }
     var autoBy by remember { mutableStateOf<String?>(null) } // "עברית · Gemini 2.5 Flash": who translated the engine's file
+    var subError by remember { mutableStateOf<String?>(null) } // why the chosen subtitles show nothing (the menu says it, Try again)
+    var subRetry by remember { mutableIntStateOf(0) }
     LaunchedEffect(stream?.let(::streamKey), loadedKey) {
         val s = stream ?: return@LaunchedEffect
         subsDone = false
@@ -272,7 +275,7 @@ fun PlayerScreen(nav: NavHostController, type: String, id: String, videoId: Stri
     fun toCues(a: kotlinx.serialization.json.JsonArray) = a.map { it as J }.map { c ->
         SubCue(((c.num("start") ?: 0.0) * 1000).toLong(), ((c.num("end") ?: 0.0) * 1000).toLong(), (c.str("text") ?: "").replace(Regex("</?[ibu]>"), ""))
     }
-    LaunchedEffect(subSel, loadedKey) { // a new source (the start-up race) has its own tracks and file to read
+    LaunchedEffect(subSel, loadedKey, subRetry) { // a new source (the start-up race) has its own tracks and file to read
         cues = emptyList(); refCues.clear()
         // Off, or the file's own track picked: the reference track (if any) stays selected and simply shows.
         val s = subSel ?: run { refHidden = false; Log.i(PlayerLog.TAG, "external subtitles off"); return@LaunchedEffect }
@@ -288,8 +291,13 @@ fun PlayerScreen(nav: NavHostController, type: String, id: String, videoId: Stri
         cues = if (s.origin == AUTO_HE) {
             // The engine's translation shows as it is made, from where the viewer is first (polled; a seek reorders it).
             var got = emptyList<SubCue>()
+            var fails = 0; var err: String? = null
             while (true) {
-                val r = runCatching { Store.translatedSoFar(s.url, player.currentPosition / 1000.0) }.getOrNull() ?: break
+                // (an engine that doesn't answer for a moment, busy downloading the file: asked again, given up after ~10 s)
+                val r = runCatching { Store.translatedSoFar(s.url, player.currentPosition / 1000.0) }
+                    .onFailure { err = it.message }.getOrNull() ?: if (++fails < 5) { delay(2000); continue } else break
+                fails = 0
+                r.str("error")?.let { err = it }
                 got = (r["cues"] as? kotlinx.serialization.json.JsonArray)?.let(::toCues) ?: got
                 r.str("by")?.let { autoBy = it }
                 // A weaker engine did part of it (the key busy or out of quota): said once, the menu names it too.
@@ -299,11 +307,22 @@ fun PlayerScreen(nav: NavHostController, type: String, id: String, videoId: Stri
                 cues = got
                 delay(if (got.isEmpty()) 700 else 2000) // (the first lines are on screen as soon as they exist)
             }
-            Log.i(PlayerLog.TAG, "engine translation: ${got.size} lines by $autoBy")
+            Log.i(PlayerLog.TAG, "engine translation: ${got.size} lines by $autoBy${err?.let { " error=$it" } ?: ""}")
+            if (got.isEmpty()) subError = "The Hebrew translation failed${err?.let { ": $it" } ?: ""}"
             got
         } else runCatching { toCues(Store.subtitleCues(s.url, s.lang)) }.getOrDefault(emptyList())
         // The translate addon answers "translating…" (a line or two) until its file is ready: the engine translates instead.
         if (s.auto && s.origin != AUTO_HE && cues.size < 20) machineHebrew()?.let { Log.i(PlayerLog.TAG, "translate addon not ready: engine translation"); subSel = it; return@LaunchedEffect }
+        // 1.4.6: never nothing on screen while something exists. The translation failed: the English file it was made from;
+        // any file that can't be read: the video's own track (the hidden reference) shows. The menu says what happened.
+        if (cues.isEmpty()) {
+            if (subError == null) subError = "Couldn't load ${s.origin}"
+            val en = subs.firstOrNull { sameLang(it.lang, "eng") && !it.auto }
+            if (s.origin == AUTO_HE && en != null) { Log.i(PlayerLog.TAG, "translation failed: English shown"); subSel = en; return@LaunchedEffect }
+            refHidden = false
+            return@LaunchedEffect
+        }
+        if (s.origin == AUTO_HE || !s.auto) subError = null
         if (ref == null && cues.isNotEmpty()) syncNote = "Subtitles not synced: the video has no subtitles of its own to compare with"
         if (ref == null || cues.isEmpty()) return@LaunchedEffect
         // The reference is read from the file itself, from the loading screen on and a few minutes ahead of the picture
@@ -411,6 +430,7 @@ fun PlayerScreen(nav: NavHostController, type: String, id: String, videoId: Stri
         autoSubDone = true
         // No Hebrew made by people: machine-translated Hebrew (the translate addon's, else the engine's from English).
         if (sameLang(primary, "heb")) (subs.firstOrNull { it.auto } ?: machineHebrew())?.let { subSel = it; return@LaunchedEffect }
+            ?: run { subError = "No Hebrew subtitles, and no English file to translate"; Log.i(PlayerLog.TAG, "no Hebrew and nothing to translate: ${subs.map { it.lang }}") }
         if (secondary == null) return@LaunchedEffect
         if (embedded.any { sameLang(it, secondary) }) player.trackSelectionParameters = player.trackSelectionParameters.buildUpon().setPreferredTextLanguage(secondary).build()
         else subs.firstOrNull { sameLang(it.lang, secondary) }?.let { subSel = it }
@@ -613,7 +633,22 @@ fun PlayerScreen(nav: NavHostController, type: String, id: String, videoId: Stri
     val playBtn = remember { FocusRequester() }
     LaunchedEffect(controls) { runCatching { if (controls && tv) playBtn.requestFocus() else root.requestFocus() } }
     // Phone: the bars a swipe or a menu brought back go again once the controls hide or the menu closes.
-    LaunchedEffect(controls, menu) { if (!tv && (!controls || menu == null)) (ctx.findActivity() as? com.kolnoa.app.PlayerActivity)?.let { com.kolnoa.app.PlayerActivity.hideBars(it) } }
+    LaunchedEffect(controls, menu) { if (!tv && (!controls || menu == null)) ctx.findActivity()?.let { com.kolnoa.app.PlayerActivity.hideBars(it) } }
+    // OLED (phone): controls left on a paused picture dim after 10 s and drift a few pixels every 20 s (any touch resets).
+    var dim by remember { mutableStateOf(false) }
+    var drift by remember { mutableIntStateOf(0) }
+    LaunchedEffect(playing, lastInput, controls, menu) {
+        dim = false; drift = 0
+        if (tv || playing || !controls) return@LaunchedEffect
+        delay(10_000); dim = true
+        while (true) { delay(20_000); drift++ }
+    }
+    val oled = Modifier.graphicsLayer {
+        if (!dim) return@graphicsLayer
+        alpha = 0.35f
+        val (x, y) = DRIFT[drift % DRIFT.size]
+        translationX = x * density; translationY = y * density
+    }
     val swipe = remember { SwipeLevel() }
     val seekBy = { d: Long -> player.seekTo((player.currentPosition + d).coerceIn(0, if (player.duration > 0) player.duration - 1000 else Long.MAX_VALUE)); bump() }
     val toggle = { if (player.isPlaying) player.pause() else player.play(); bump() }
@@ -755,7 +790,7 @@ fun PlayerScreen(nav: NavHostController, type: String, id: String, videoId: Stri
         }
 
         AnimatedVisibility(controls && !cover, Modifier.fillMaxSize(), enter = fadeIn(tween(160)), exit = fadeOut(tween(220))) {
-            Box(Modifier.fillMaxSize()) {
+            Box(Modifier.fillMaxSize().then(oled)) {
                 Row(
                     Modifier.fillMaxWidth().background(Brush.verticalGradient(listOf(Color(0xB30A0B0E), Color.Transparent))).padding(start = if (tv) 40.dp else 12.dp, end = 40.dp, top = if (tv) 26.dp else 14.dp, bottom = 40.dp),
                     verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp),
@@ -791,9 +826,15 @@ fun PlayerScreen(nav: NavHostController, type: String, id: String, videoId: Stri
                 nav.navigate(Routes.player(type, id, v.str("id")!!)) { popUpTo(nav.currentBackStackEntry!!.destination.id) { inclusive = true } }
             }
         }
-        val corner = Modifier.align(Alignment.BottomEnd).padding(end = if (tv) 40.dp else 24.dp, bottom = if (controls) (if (tv) 130.dp else 110.dp) else if (tv) 40.dp else 24.dp)
+        val corner = Modifier.align(Alignment.BottomEnd).padding(end = if (tv) 40.dp else 24.dp, bottom = if (controls) (if (tv) 130.dp else 110.dp) else if (tv) 40.dp else 24.dp).then(oled)
         val skipped = autoSkipped
-        if (skipped != null && !cover) {
+        // OLED (phone, 1.4.6): nothing static stays on the picture. A corner button (Skip intro, Next, Up next) gets 3 s
+        // once the controls are hidden, then goes with them; a tap brings both back.
+        val cornerKey = when { skipped != null -> "a"; skipNow != null -> "s${skipNow.num("start")}"; upNext -> "u"; else -> "n" }
+        var cornerOn by remember(cornerKey) { mutableStateOf(true) }
+        LaunchedEffect(cornerKey, controls) { cornerOn = true; if (!tv && !controls) { delay(3000); cornerOn = false } }
+        if (!tv && !controls && !cornerOn) Unit
+        else if (skipped != null && !cover) {
             val f = remember { FocusRequester() }
             LaunchedEffect(skipped) { if (tv && !controls) runCatching { f.requestFocus() } }
             Row(corner.clip(RoundedCornerShape(16.dp)).background(K.glass).padding(start = 18.dp, end = 8.dp, top = 6.dp, bottom = 6.dp),
@@ -827,6 +868,7 @@ fun PlayerScreen(nav: NavHostController, type: String, id: String, videoId: Stri
             TrackChoice(streamName(s), streamDetail(s), i == idx) { if (i != idx) pick(i, false) }
         })) { menu = null }
         "subs" -> PickerDialog("Subtitles", buildList {
+            subError?.let { add(it to listOf(TrackChoice("Try again", "", false) { subError = null; machineHebrew()?.let { m -> subSel = m }; subRetry++ })) }
             add(null to listOf(TrackChoice("Off", "", false) { subSel = null; disableText(player) }))
             add("In the video" to trackChoices(player, C.TRACK_TYPE_TEXT).map { c -> c.copy(selected = c.selected && subSel == null) { subSel = null; c.apply() } })
             subs.groupBy { langName(it.lang) }.toSortedMap(compareBy({ l -> if (st.settings.str("subtitlesLanguage")?.let { langName(it) } == l) 0 else 1 }, { it })).forEach { (lang, l) ->

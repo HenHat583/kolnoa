@@ -29,3 +29,19 @@ test('a busy key is asked again, a refused one is not; broken Hebrew acronyms in
   assert.equal(isFatal({ status: 404, msg: 'no longer available' }), true);
   assert.equal(json('```json\n{"texts":[{"index":0,"text":"ביה"ס"}]}\n```').texts[0].text, 'ביה״ס');
 });
+
+test('free preview lines fill a chunk at once; a dead free translator leaves the lines, never fails the job', async () => {
+  const { preview } = await import('./translate.js');
+  const real = globalThis.fetch;
+  try {
+    globalThis.fetch = async (_u, o) => ({ ok: true, json: async () => o.body.getAll('q').map((t) => [`ה${t}`]) });
+    const job = { cues: [{ text: 'a' }, { text: 'b' }, { text: 'c' }], out: [null, 'מוכן', null], src: [] };
+    await preview(job, [0, 1, 2]);
+    assert.deepEqual([job.src[0], job.src[1], job.src[2]], ['preview', undefined, 'preview']);
+    assert.equal(job.out[1], 'מוכן');
+    globalThis.fetch = async () => { throw new Error('offline'); };
+    const j2 = { cues: [{ text: 'a' }], out: [null], src: [] };
+    await preview(j2, [0]); // swallowed
+    assert.equal(j2.out[0], null);
+  } finally { globalThis.fetch = real; }
+});
